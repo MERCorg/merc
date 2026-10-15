@@ -425,8 +425,11 @@ impl PbesSrfLps {
                 // enumerator: after unification every summand assigns the whole
                 // parameter vector, and rewriting and interning the identity
                 // arguments for every solution dominates learning otherwise.
-                let write_parameter_positions: Vec<usize> =
-                    write_positions.iter().copied().filter(|&position| position != 0).collect();
+                let write_parameter_positions: Vec<usize> = write_positions
+                    .iter()
+                    .copied()
+                    .filter(|&position| position != 0)
+                    .collect();
                 let write_assignments = ATermList::from_double_iter(
                     all_assignments
                         .iter()
