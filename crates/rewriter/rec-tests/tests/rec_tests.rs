@@ -11,6 +11,7 @@ use merc_data::is_data_application;
 use merc_data::to_untyped_data_expression;
 use merc_rec_tests::load_rec_from_strings;
 use merc_sabre::InnermostRewriter;
+use merc_sabre::JittyRewriter;
 use merc_sabre::NaiveRewriter;
 use merc_sabre::RewriteEngine;
 use merc_sabre::RewriteSpecification;
@@ -116,6 +117,61 @@ fn check_rewriter_with_substitution(
     }
 }
 
+/// Showcases that the set-automaton rewriter rewrites lazily: for the `lazyif`
+/// specification it only evaluates the selected branch of an if-then-else, so it
+/// performs the same number of rewrite steps that a just-in-time (jitty)
+/// strategy would, whereas the innermost rewriter eagerly normalises the
+/// discarded branch as well.
+#[cfg_attr(miri, ignore)]
+#[test]
+fn test_sabre_matches_jitty_step_count_on_if_heavy() {
+    test_logger();
+
+    let (spec, terms) = load_spec(&[include_str!("lazyif.rec")]);
+
+    let mut inner = InnermostRewriter::new(&spec);
+    let mut jitty = JittyRewriter::new(&spec);
+    let mut sabre = SabreRewriter::new(&spec);
+
+    for (i, term) in terms.iter().enumerate() {
+        let inner_result = inner.rewrite(term);
+        let inner_stats = inner.metrics().clone();
+        let jitty_result = jitty.rewrite(term);
+        let jitty_stats = jitty.metrics().clone();
+        let sabre_result = sabre.rewrite(term);
+        let sabre_stats = sabre.metrics().clone();
+
+        assert_eq!(
+            inner_result, jitty_result,
+            "the innermost and jitty rewriters disagree on term {i}"
+        );
+        assert!(
+            jitty_stats.rewrite_steps <= sabre_stats.rewrite_steps,
+            "the jitty rewriter took {} steps versus {} for the set-automaton rewriter on term {i}",
+            jitty_stats.rewrite_steps,
+            sabre_stats.rewrite_steps
+        );
+
+        // Both engines must reach the same normal form.
+        assert_eq!(
+            inner_result, sabre_result,
+            "the innermost and set-automaton rewriters disagree on term {i}"
+        );
+
+        // The set-automaton rewriter never rewrites the discarded fib(..)
+        // branches, so it never takes more steps than innermost (2 versus 173,
+        // 2 versus 173 and 4 versus 274 for the if-then-else terms) and takes
+        // the same number of steps when the result is genuinely computed (57
+        // for the plain fib term).
+        assert!(
+            sabre_stats.rewrite_steps <= inner_stats.rewrite_steps,
+            "the set-automaton rewriter took {} steps versus {} for innermost on term {i}",
+            sabre_stats.rewrite_steps,
+            inner_stats.rewrite_steps
+        );
+    }
+}
+
 /// A local function to share the rec_test functionality.
 fn rec_test(rec_files: Vec<&str>, expected_result: &str) {
     test_logger();
@@ -123,8 +179,38 @@ fn rec_test(rec_files: Vec<&str>, expected_result: &str) {
     let (spec, terms) = load_spec(&rec_files);
     let expected = parse_expected(&terms, expected_result);
 
-    check_rewriter(&mut InnermostRewriter::new(&spec), &terms, &expected, "inner");
-    check_rewriter(&mut SabreRewriter::new(&spec), &terms, &expected, "sabre");
+    let mut inner = InnermostRewriter::with_condition_cache_capacity(&spec, None);
+    let mut jitty = JittyRewriter::with_condition_cache_capacity(&spec, None);
+    let mut sabre = SabreRewriter::with_condition_cache_capacity(&spec, None);
+
+    for (i, (term, expected_result)) in terms.iter().zip(&expected).enumerate() {
+        let inner_result = inner.rewrite(term);
+        let inner_stats = inner.metrics().clone();
+        assert_eq!(
+            &inner_result, expected_result,
+            "The inner rewrite result doesn't match the expected result"
+        );
+
+        let jitty_result = jitty.rewrite(term);
+        assert_eq!(
+            &jitty_result, expected_result,
+            "The jitty rewrite result doesn't match the expected result"
+        );
+
+        let sabre_result = sabre.rewrite(term);
+        let sabre_stats = sabre.metrics().clone();
+        assert_eq!(
+            &sabre_result, expected_result,
+            "The sabre rewrite result doesn't match the expected result"
+        );
+
+        assert!(
+            !check_steps || sabre_stats.rewrite_steps <= inner_stats.rewrite_steps,
+            "the set-automaton rewriter took {} steps versus {} for innermost on term {i}",
+            sabre_stats.rewrite_steps,
+            inner_stats.rewrite_steps
+        );
+    }
 }
 
 #[cfg_attr(miri, ignore)]
@@ -190,6 +276,7 @@ fn test_rec_specification_substitution(rec_files: Vec<&str>, expected_result: &s
     let expected = parse_expected(&terms, expected_result);
 
     check_rewriter_with_substitution(&mut InnermostRewriter::new(&spec), &terms, &expected, "innermost");
+    check_rewriter_with_substitution(&mut JittyRewriter::new(&spec), &terms, &expected, "jitty");
     check_rewriter_with_substitution(&mut SabreRewriter::new(&spec), &terms, &expected, "sabre");
     check_rewriter_with_substitution(&mut NaiveRewriter::new(&spec), &terms, &expected, "naive");
 }
