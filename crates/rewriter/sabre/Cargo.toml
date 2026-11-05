@@ -16,8 +16,8 @@ rust-version.workspace = true
 workspace = true
 
 [features]
-# Derives the `clap::ValueEnum` trait.
-clap = ["dep:clap"]
+# Counts what the rewriters do, see `RewriteMetrics`.
+metrics = []
 
 [dependencies]
 merc_aterm.workspace = true
@@ -36,6 +36,8 @@ rand.workspace = true
 clap = { workspace = true, optional = true }
 
 [dev-dependencies]
+# The tests compare rewriters by their metrics.
+merc_sabre = { path = ".", features = ["metrics"] }
 merc_syntax.workspace = true
 merc_lowering.workspace = true
 merc_typecheck.workspace = true
