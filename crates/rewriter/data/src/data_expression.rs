@@ -157,15 +157,12 @@ mod inner {
 
         /// Returns the sort of a data expression.
         ///
-        /// Only defined for function symbols and variables. Panics for applications (the result
-        /// sort requires traversing the SortArrow chain), machine numbers, binders, and where
-        /// clauses.
+        /// # Panics
+        ///
+        /// Panics when [DataExpression::try_sort] returns `None`.
         pub fn data_sort(&self) -> SortExpression {
-            match self.kind() {
-                DataExpressionKind::FunctionSymbol(symbol) => symbol.sort().protect(),
-                DataExpressionKind::Variable(variable) => variable.sort().protect(),
-                _ => panic!("data_sort not implemented for {self}"),
-            }
+            self.try_sort()
+                .unwrap_or_else(|| panic!("data_sort not defined for {self}"))
         }
 
         /// Returns the sort of a data expression, or `None` if it cannot be determined from the
@@ -873,11 +870,15 @@ mod tests {
     use crate::is_data_machine_number;
     use crate::is_data_variable;
 
+    use super::DataAbstraction;
     use super::DataApplication;
     use super::DataEquation;
     use super::DataExpression;
     use super::DataFunctionSymbol;
     use super::DataVariable;
+    use super::MachineNumber;
+    use crate::BinderType;
+    use crate::SortArrow;
 
     #[test]
     fn test_function_symbol_with_sort() {
@@ -952,6 +953,24 @@ mod tests {
         assert!(is_data_variable(&expr));
         assert_eq!(expr.data_sort().name(), "@no_value@");
         assert_eq!(expr.data_arguments().count(), 0);
+    }
+
+    #[test]
+    fn test_try_sort() {
+        let one = DataFunctionSymbol::with_sort("1", SortExpression::pos().copy());
+        let f = DataFunctionSymbol::with_signature("f", &[SortExpression::pos()], &SortExpression::nat());
+        let application: DataExpression = DataApplication::with_args(&f, &[DataExpression::from(one)]).into();
+        assert_eq!(application.try_sort(), Some(SortExpression::nat()));
+
+        let x = DataVariable::with_sort("x", SortExpression::pos().copy());
+        let lambda: DataExpression = DataAbstraction::new(BinderType::Lambda, &[x], application).into();
+        assert_eq!(
+            lambda.try_sort(),
+            Some(SortArrow::new(&[SortExpression::pos()], &SortExpression::nat()).into())
+        );
+
+        let number: DataExpression = MachineNumber::new(42).into();
+        assert_eq!(number.try_sort(), None);
     }
 
     #[test]
