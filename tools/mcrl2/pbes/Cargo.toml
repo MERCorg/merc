@@ -34,3 +34,6 @@ which.workspace = true
 # The compiling rewriter is only supported on unix platforms, so it is enabled by default on those.
 [target.'cfg(any(target_os = "linux", target_os = "macos"))'.dependencies]
 mcrl2 = { workspace = true, features = ["jittyc"] }
+
+[build-dependencies]
+merc_tools.workspace = true

@@ -108,6 +108,7 @@ smallvec = "1.16"
 thiserror = "2.0"
 toml = "1.2"
 winapi = { version = "0.3", features = ["consoleapi", "wincon"] }
+winresource = { version = "0.1", default-features = false }
 
 # Used for the compiling rewriter
 libloading = "0.9"
@@ -160,7 +161,7 @@ merc_collections = { version = "3.0", path = "crates/core/collections" }
 merc_io = { version = "3.0", path = "crates/core/io" }
 merc_number = { version = "3.0", path = "crates/core/number" }
 merc_sharedmutex = { version = "3.0", path = "crates/core/sharedmutex" }
-merc_tools = { version = "2.0", path = "crates/core/tools" }
+merc_tools = { version = "3.0", path = "crates/core/tools" }
 merc_unsafety = { version = "3.0", path = "crates/core/unsafety" }
 merc_utilities = { version = "4.0", path = "crates/core/utilities" }
 
