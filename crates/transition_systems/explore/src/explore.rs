@@ -153,9 +153,8 @@ where
 /// # State numbering
 ///
 /// The [`StateIndex`] values passed to the closures come from the shared
-/// discovered set, whose backing store hands each worker a whole block of
-/// consecutive indices at once to keep index allocation contention-free. This
-/// means that the returned state indices are not dense.
+/// discovered set, so they are dense: `n` states get exactly the indices
+/// `0..n`, in the order in which the workers discovered them.
 ///
 /// # Errors
 ///

@@ -7,8 +7,8 @@ use crate::Tree;
 
 /// A stable handle to a state stored in a [`DiscoveredSet`].
 ///
-/// Handles are stable and unique per state, but the underlying indices may be
-/// sparse rather than a contiguous `0..n`.
+/// Handles are stable and unique per state, and the underlying indices are
+/// dense: `n` states get exactly the indices `0..n`.
 #[repr(transparent)]
 #[derive(Copy, Clone, PartialEq, Eq, Hash, PartialOrd, Ord, Debug)]
 pub(crate) struct StateRef(usize);

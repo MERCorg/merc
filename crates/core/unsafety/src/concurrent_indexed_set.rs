@@ -10,14 +10,12 @@ use crate::ShardedHashMap;
 /// `usize` index.
 ///
 /// The set is thread-safe: values can be inserted and looked up concurrently
-/// through `&self` from multiple threads. To keep concurrent insertion
-/// contention-free the indices are unique and stable but **not dense**, so walk
-/// [`ConcurrentIndexedSet::iter`] rather than `0..len`. There is no removal; an
-/// index stays valid for the lifetime of the set (until
+/// through `&self` from multiple threads. The indices are dense: `n` distinct
+/// values get exactly the indices `0..n`. There is no removal; an index stays
+/// valid for the lifetime of the set (until
 /// [`ConcurrentIndexedSet::clear`], which requires `&mut self`).
 pub struct ConcurrentIndexedSet<T, S = FxBuildHasher> {
-    /// Stores each distinct value at the index handed out for it. Indices are
-    /// stable but may be sparse.
+    /// Stores each distinct value at the index handed out for it.
     values: ConcurrentAppendVec<T>,
     /// Hash index from a value's hash to its index in `values`. Stores only the
     /// index; the hash and equality closures dereference `values`, so the
@@ -95,13 +93,12 @@ where
 
 impl<T, S> ConcurrentIndexedSet<T, S> {
     /// Returns a reference to the value at `index`, or `None` if the index was
-    /// never handed out (out of range or a sparse gap).
+    /// not handed out (yet).
     pub fn get_by_index(&self, index: usize) -> Option<&T> {
         self.values.get(index)
     }
 
-    /// Returns an iterator over the resident values. Order is unspecified, and
-    /// indices are not exposed because they may be sparse.
+    /// Returns an iterator over the values in index order.
     pub fn iter(&self) -> impl Iterator<Item = &T> {
         self.values.iter()
     }
@@ -219,8 +216,7 @@ mod tests {
             "every fresh insertion is a distinct resident value"
         );
 
-        // Indices may be sparse, so iterate the resident values rather than
-        // `0..len`. Each must be in range and round-trip through `index` and
+        // Every resident value must be in range and round-trip through `index` and
         // `get_by_index`.
         let mut residents = HashSet::new();
         for &value in set.iter() {
@@ -230,5 +226,9 @@ mod tests {
             assert_eq!(set.get_by_index(index), Some(&value), "index is the inverse of lookup");
         }
         assert_eq!(residents.len(), set.len(), "iter visits every resident value once");
+        assert!(
+            (0..set.len()).all(|index| set.get_by_index(index).is_some()),
+            "indices are dense"
+        );
     }
 }
