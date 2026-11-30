@@ -1,6 +1,7 @@
 mod cache_lps;
 mod combine;
 mod cpu_topology;
+mod direct_mapped_cache;
 mod discovered_set;
 mod explore;
 mod lps;
@@ -8,6 +9,7 @@ mod permuted_lps;
 mod sequence_forest;
 mod thread_affinity;
 
+pub(crate) use direct_mapped_cache::*;
 pub(crate) use discovered_set::*;
 pub(crate) use sequence_forest::*;
 

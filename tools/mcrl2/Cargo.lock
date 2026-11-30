@@ -967,6 +967,7 @@ dependencies = [
  "core_affinity2",
  "crossbeam-deque",
  "crossbeam-utils",
+ "equivalent",
  "hashbrown 0.17.1",
  "itertools",
  "log",

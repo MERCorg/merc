@@ -1,16 +1,26 @@
 use std::hash::BuildHasher;
 use std::hash::Hash;
 use std::mem;
+use std::sync::atomic::AtomicU64;
+use std::sync::atomic::Ordering;
 
+use equivalent::Equivalent;
 use merc_unsafety::ConcurrentAppendVec;
 use merc_unsafety::ShardedHashMap;
 use rustc_hash::FxBuildHasher;
 
+use crate::DirectMappedCache;
+
 /// The default branching factor, matches a standard cache line of words.
 const DEFAULT_BRANCHING: usize = 8;
 
-/// Shards in the per-height interning tables.
-const FOREST_SHARDS: usize = 16;
+/// Number of entries in the per-thread intern cache of a [`SequenceForestContext`], as a
+/// power of two.
+const INTERN_CACHE_BITS: u32 = 12;
+
+/// Hands out the identities of forests, so that a context can tell which forest its intern
+/// cache belongs to.
+static NEXT_FOREST_ID: AtomicU64 = AtomicU64::new(1);
 
 /// A value that can be stored in a `SequenceForest` node slot.
 ///
@@ -158,10 +168,13 @@ where
     /// `nodes`. Avoids duplicating the `nodes` information by passing the hash
     /// and equality functions as closures.
     tables: Vec<ShardedHashMap<usize, S>>,
+    /// Identifies this forest, and its contents since the last clear, to the intern caches of
+    /// the contexts used with it.
+    id: u64,
 }
 
 /// Reusable scratch buffers so repeated inserts on a hot path do not
-/// reallocate.
+/// reallocate, and a cache of recently interned nodes.
 ///
 /// The buffers only hold node indices, so a single context works for any
 /// [`SequenceForest`] regardless of its value type or branching factor.
@@ -171,6 +184,51 @@ pub(crate) struct SequenceForestContext {
     src: Vec<usize>,
     /// Child indices of the level currently being built.
     dst: Vec<usize>,
+    /// The forest that `intern_cache` belongs to, or zero if it belongs to none.
+    cache_owner: u64,
+    /// A cache of recently interned nodes, mapping a tag made from the node's height and hash to
+    /// its index.
+    ///
+    /// The nodes near the leaves recur in almost every sequence, so every thread keeps looking
+    /// up the same few nodes in the shared tables. Each lookup takes a shard's read lock, and
+    /// with many threads the lock word of these few shards bounces between the cores. Nodes are
+    /// immutable and keep their index, so a cached index stays valid and a hit avoids the shared
+    /// table altogether.
+    ///
+    /// This is a workaround for the shared tables scaling badly, see
+    /// `docs/concurrent-interning-tables.md`.
+    intern_cache: DirectMappedCache<u64>,
+}
+
+/// A node that is being interned, as the key of the intern cache.
+///
+/// The cache stores a node as its index with its height in the top [`MAX_HEIGHT_BITS`] bits, so
+/// that nodes with equal data at different heights are never confused.
+struct NodeKey<'a, V: Copy, const N: usize, S> {
+    forest: &'a SequenceForest<V, N, S>,
+    height: u8,
+    data: [V; N],
+}
+
+impl<V: Slot, const N: usize, S> NodeKey<'_, V, N, S> {
+    /// Packs `index`, the index of this node, into a value for the intern cache.
+    fn pack(&self, index: usize) -> u64 {
+        (u64::from(self.height) << (u64::BITS - MAX_HEIGHT_BITS)) | index as u64
+    }
+}
+
+impl<V: Slot, const N: usize, S> Hash for NodeKey<'_, V, N, S> {
+    fn hash<H: std::hash::Hasher>(&self, state: &mut H) {
+        self.height.hash(state);
+        self.data.hash(state);
+    }
+}
+
+impl<V: Slot, const N: usize, S: BuildHasher> Equivalent<u64> for NodeKey<'_, V, N, S> {
+    fn equivalent(&self, &packed: &u64) -> bool {
+        packed >> (u64::BITS - MAX_HEIGHT_BITS) == u64::from(self.height)
+            && self.forest.node((packed & ROOT_EMPTY) as usize) == self.data
+    }
 }
 
 impl SequenceForestContext {
@@ -198,6 +256,7 @@ where
         SequenceForest {
             nodes: ConcurrentAppendVec::new(),
             tables,
+            id: NEXT_FOREST_ID.fetch_add(1, Ordering::Relaxed),
         }
     }
 }
@@ -209,7 +268,7 @@ where
 {
     /// Interns the sequence `values` and returns a handle to its tree, using a
     /// throwaway [`SequenceForestContext`]. Prefer [`SequenceForest::insert_with`] on
-    /// hot paths to reuse the scratch buffers.
+    /// hot paths to reuse the scratch buffers and the intern cache.
     #[allow(dead_code)]
     pub(crate) fn insert(&self, values: &[V]) -> Tree {
         self.insert_with(values, &mut SequenceForestContext::new())
@@ -232,7 +291,18 @@ where
         // `src` is the level just built, `dst` the one being built. The buffers
         // live in `context` so repeated inserts do not reallocate, but they are
         // not shared between threads.
-        let SequenceForestContext { src, dst } = context;
+        let SequenceForestContext {
+            src,
+            dst,
+            cache_owner,
+            intern_cache,
+        } = context;
+
+        // A cache filled for another forest, or for this one before it was cleared, is useless.
+        if *cache_owner != self.id {
+            *intern_cache = DirectMappedCache::new(INTERN_CACHE_BITS);
+            *cache_owner = self.id;
+        }
 
         // Each chunk of `values` is copied straight into a node, padded with
         // `EMPTY`.
@@ -243,7 +313,7 @@ where
                 debug_assert!(value != V::EMPTY, "value collides with the empty-slot sentinel");
                 slots[offset] = value;
             }
-            src.push(self.intern(0, slots));
+            src.push(self.intern(0, slots, intern_cache));
         }
 
         // Group the previous level into nodes of child indices until one node
@@ -257,7 +327,7 @@ where
                 for (offset, &child) in chunk.iter().enumerate() {
                     slots[offset] = V::from_child(child);
                 }
-                dst.push(self.intern(height, slots));
+                dst.push(self.intern(height, slots, intern_cache));
             }
             mem::swap(src, dst);
         }
@@ -266,20 +336,32 @@ where
     }
 
     /// Interns `data` at `height`, returning the index of the existing identical
-    /// node if one is present, or of a freshly allocated node otherwise.
-    fn intern(&self, height: u8, data: [V; N]) -> usize {
+    /// node if one is present, or of a freshly allocated node otherwise. Looks in
+    /// `cache`, which must belong to this forest, before the shared table.
+    fn intern(&self, height: u8, data: [V; N], cache: &mut DirectMappedCache<u64>) -> usize {
         debug_assert!(
             (height as usize) <= max_height(N),
             "tree height exceeds max_height for this branching factor"
         );
+        let key = NodeKey {
+            forest: self,
+            height,
+            data,
+        };
+        if let Some(packed) = cache.get(&key) {
+            return (packed & ROOT_EMPTY) as usize;
+        }
+
         // The table is specific to this height, so entries are compared and
         // hashed purely by their node content.
         let table = &self.tables[height as usize];
         let hash = table.hash(&data);
+
         let eq = |&index: &usize| self.node(index) == data;
 
         // Fast path: an existing node is found while only read-locking the shard.
         if let Some(index) = table.find(hash, eq) {
+            cache.insert(&key, key.pack(index));
             return index;
         }
 
@@ -287,7 +369,7 @@ where
         // published before `push` returns, so any thread that later reads the
         // index from `tables` can resolve it in `nodes`. `make` runs only on a
         // miss and while the shard is write-locked, so the index is unique.
-        table
+        let index = table
             .find_or_insert_with(
                 hash,
                 eq,
@@ -298,7 +380,9 @@ where
                     index
                 },
             )
-            .0
+            .0;
+        cache.insert(&key, key.pack(index));
+        index
     }
 
     /// Returns a copy of the interned node at `index`, which must exist.
@@ -379,6 +463,8 @@ where
         for table in &self.tables {
             table.clear();
         }
+        // The contexts may cache indices of the cleared nodes.
+        self.id = NEXT_FOREST_ID.fetch_add(1, Ordering::Relaxed);
     }
 }
 
