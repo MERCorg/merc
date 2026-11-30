@@ -134,8 +134,6 @@ struct WorkItem {
 /// Enumerates ground constructor instances of a data sort, closing a
 /// quantifier body (via [`Enumerator::find_witness`]) or a `sum`-variable
 /// guard (via [`Enumerator::enumerate`]).
-///
-/// See [the search](https://mercorg.github.io/merc-website/developer/rewriting/enumeration/#the-search) for the algorithm.
 pub struct Enumerator {
     plans: Rc<EnumerationPlans>,
     limits: EnumerationLimits,

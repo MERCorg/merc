@@ -129,9 +129,7 @@ non-commutative applications. Update edges are dashed and drawn with zero spring
 weight so they do not distort the formula-tree layout.
 
 For a detailed description of the SDG construction and its relation to the
-technical report, see the
-[merc-pbes graph-symmetry](https://MERCorg.github.io/merc-website/tools/merc-pbes-graph-symmetry/)
-page on the MERC website.
+technical report, see the page on the MERC website.
 
 ## Safety
 

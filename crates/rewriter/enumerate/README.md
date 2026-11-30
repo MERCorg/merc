@@ -11,7 +11,3 @@ while generating LPS successors.
 Enumeration always proceeds over a sort's *constructors*, normalising each
 candidate with a `merc_sabre::RewriteEngine` rather than ever descending into
 a native machine-word representation.
-
-The definitions, the search algorithm and the choices behind it are described
-on the [Data enumeration](https://mercorg.github.io/merc-website/developer/rewriting/enumeration/) page of the website, and its use for
-quantifiers on [Quantifiers in the rewriter](https://mercorg.github.io/merc-website/developer/rewriting/quantifiers/).

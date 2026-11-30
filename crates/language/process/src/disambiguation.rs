@@ -39,11 +39,6 @@ impl Names {
 /// `||`), so a context-free parser can misparse a `Condition`'s `condition`
 /// field swallowing what should have been the rest of the process expression
 /// into it.
-///
-/// See the [Grammar
-/// Ambiguity](https://mercorg.github.io/merc-website/developer/parsing/disambiguation/)
-/// page for the exact shapes (with parse-tree diagrams) and the known
-/// limitations.
 pub fn disambiguate_process_specification(spec: &mut UntypedProcessSpecification) {
     let names = Names::build(spec);
     for decl in &mut spec.process_declarations {

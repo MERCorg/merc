@@ -334,13 +334,6 @@ fn test_round_trip_arithmetic() {
 }
 
 // ─── known divergences ──────────────────────────────────────────────────────
-//
-// The specifications below lower differently from the toolset in exactly one
-// section each. The full rationale for each lives on the documentation site
-// (docs/developer/typechecking/data-specification.md, "Known divergences from
-// the mCRL2 toolset" in the merc-website repository); here each test still
-// checks every *other* section, so the parts that do conform stay guarded and
-// the excluded section names the open item rather than the case being dropped.
 
 #[test]
 fn test_round_trip_structured_sort() {

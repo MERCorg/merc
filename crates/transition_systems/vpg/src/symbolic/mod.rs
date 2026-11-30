@@ -1,7 +1,5 @@
 //!
-//! Symbolic (LDD-based) parity games and their Zielonka solver. See the "Symbolic parity games"
-//! page on the merc-website developer docs for why this lives in `merc_vpg` rather than
-//! `merc_symbolic` or a new crate.
+//! Symbolic (LDD-based) parity games and their Zielonka solver.
 //!
 
 mod convert_symbolic_game;

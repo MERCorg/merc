@@ -23,8 +23,7 @@ use crate::symbolic::symbolic_zielonka::zielonka;
 /// [`Self::resolve`]), and threaded from there as one value.
 ///
 /// [`Self::Restricted`] is not cheaper than [`Self::Safe`]: [`Self::resolve`] pays two extra full
-/// `safe_vertices` attractor fixed points up front to build it. See the "On-the-fly and partial
-/// solving" page on the merc-website developer docs for the derivation.
+/// `safe_vertices` attractor fixed points up front to build it.
 enum SafetyMode {
     /// Fold `incomplete` directly into every attractor/control-predecessor call.
     Safe,
@@ -135,8 +134,7 @@ pub fn detect_solitair_cycles(
 /// [`SymbolicParityGame::safe_vertices`] instead of folding `incomplete` directly into every
 /// attractor call. This finds the same dominion, at a higher up-front cost (two extra full
 /// `safe_vertices` attractor fixed points), rather than a different (cheaper or more
-/// conservative) one — see the "On-the-fly and partial solving" page on the merc-website
-/// developer docs for the derivation.
+/// conservative) one.
 pub fn detect_solitair_cycles_within_safe_vertices(
     epg: &ExtendedParityGame,
     incomplete: &LDDFunction,

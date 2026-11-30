@@ -78,8 +78,6 @@ impl<F> BinderState<F> {
 /// `range` must be `sigma.range()`. It is passed in so that a caller that rewrites several
 /// binders under the same `sigma`, such as the siblings in `f(exists x . g(x), exists y . h(y))`,
 /// computes it only once.
-///
-/// See [rewriting a binder](https://mercorg.github.io/merc-website/developer/rewriting/quantifiers/#rewriting-a-binder).
 pub(crate) fn rewrite_binder<R: BinderRewriter, S: RewriteSubstitution>(
     rewriter: &mut R,
     abstraction: &DataAbstraction,

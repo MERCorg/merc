@@ -14,8 +14,6 @@
 //!   ([`mcrl2::ControlFlowGraph`], shared with `merc_pbes`'s SRF explorer)
 //!   that prunes summands whose control flow guard cannot hold in the current
 //!   state.
-//!
-//! [`merc-lps`]: https://mercorg.github.io/merc-website/
 
 pub mod cfg_lps;
 pub mod convert_data_specification;

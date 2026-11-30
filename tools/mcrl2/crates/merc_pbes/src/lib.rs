@@ -21,8 +21,6 @@
 //! - [`Bsgs`] turns a set of generators into a stabilizer chain, which
 //!   [`QuotientLps`] uses to canonicalize every next-state to its orbit
 //!   representative during exploration.
-//!
-//! [`merc-pbes`]: https://mercorg.github.io/merc-website/
 
 pub mod bsgs;
 pub mod cfg_srf;

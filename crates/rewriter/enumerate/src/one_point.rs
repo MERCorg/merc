@@ -21,8 +21,9 @@ use crate::binding::BindingChain;
 use crate::binding::BindingGuard;
 use crate::binding::SingleSubstitution;
 
-/// Applies [the one-point rule](https://mercorg.github.io/merc-website/developer/rewriting/enumeration/#the-one-point-rule) to a fixpoint,
-/// for a quantifier of `kind` over `vars`, or a `sum` as [`QuantifierKind::Exists`].
+/// Applies the one-point rule to a fixpoint, for a quantifier of `kind` over `vars`, or a `sum`
+/// as [`QuantifierKind::Exists`]. The rule eliminates a variable that a top-level (dis)equation
+/// fixes to a term mentioning none of the remaining variables.
 ///
 /// The [`Enumerator`](crate::Enumerator) never applies the rule itself, so this is a
 /// preprocessing step for the caller.
@@ -80,8 +81,6 @@ pub fn simplify_one_point<R: RewriteEngine>(
 /// `body` must already be in normal form: every subterm of a normal form is
 /// itself one, which is what makes the `e` side of a matched (dis)equation
 /// usable directly as a substitution image without re-rewriting it.
-///
-/// See [the one-point rule](https://mercorg.github.io/merc-website/developer/rewriting/enumeration/#the-one-point-rule).
 fn apply_one_point_rule<R: RewriteEngine>(
     rewriter: &mut R,
     guard: &mut BindingGuard<'_, '_>,

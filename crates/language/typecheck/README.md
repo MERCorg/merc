@@ -10,10 +10,7 @@ coercions, for example where a natural number is used as a real number.
 The result can be lowered to the term representation used by the rewriters
 with `merc_lowering`. Process specifications, modal formulas, PBESs and PRESs
 are type checked by the `merc_process`, `merc_formula`, `merc_pbes` and
-`merc_pres` crates respectively, which build on this crate. The design of the
-type checker is described on the
-[Type Checking](https://MERCorg.github.io/merc/developer/typechecking/) page of
-the website.
+`merc_pres` crates respectively, which build on this crate.
 
 ## Usage
 

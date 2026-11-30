@@ -194,8 +194,6 @@ impl<E: Enumerator> InnermostRewriter<E> {
 ///       variables of the rule, and their values are the normal forms of the matched subterms,
 ///       which are rewritten like any other argument first. These are already substituted, so
 ///       its body is rewritten under the values instead of `sigma`.
-///
-/// See [binders in right-hand sides](https://mercorg.github.io/merc-website/developer/rewriting/quantifiers/#binders-in-right-hand-sides).
 #[allow(clippy::too_many_arguments)]
 fn rewrite_aux<S: RewriteSubstitution, E: Enumerator>(
     tp: &ThreadTermPool,
