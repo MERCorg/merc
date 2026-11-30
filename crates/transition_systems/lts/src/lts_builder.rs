@@ -126,6 +126,20 @@ pub trait ConcurrentLtsBuilder<L: TransitionLabel>: LtsBuilder<L> + Sync {
     where
         L: Borrow<Q>,
         Q: ?Sized + ToOwned<Owned = L> + Eq + Hash;
+
+    /// Adds the outgoing `(label, to)` transitions of `from` through a shared reference.
+    /// Implementors that lock (such as [`MutexLtsBuilder`]) take the lock once for all of them,
+    /// rather than once per transition.
+    fn add_transitions_shared<'a, I>(&self, from: StateIndex, transitions: I) -> Result<(), MercError>
+    where
+        L: 'a,
+        I: IntoIterator<Item = (&'a L, StateIndex)>,
+    {
+        for (label, to) in transitions {
+            self.add_transition_shared(from, label, to)?;
+        }
+        Ok(())
+    }
 }
 
 /// The discarding builder also discards concurrent transitions.
@@ -220,6 +234,18 @@ impl<L: TransitionLabel, B: LtsBuilder<L> + Send> ConcurrentLtsBuilder<L> for Mu
             .lock()
             .expect("MutexLtsBuilder mutex poisoned")
             .add_transition(from, label, to)
+    }
+
+    fn add_transitions_shared<'a, I>(&self, from: StateIndex, transitions: I) -> Result<(), MercError>
+    where
+        L: 'a,
+        I: IntoIterator<Item = (&'a L, StateIndex)>,
+    {
+        let mut builder = self.inner.lock().expect("MutexLtsBuilder mutex poisoned");
+        for (label, to) in transitions {
+            builder.add_transition(from, label, to)?;
+        }
+        Ok(())
     }
 }
 

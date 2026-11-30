@@ -54,14 +54,27 @@ impl<L: TransitionLabel> PerStateDedup<L> {
     /// Every transition for a given `from` state must be added consecutively; if transitions for
     /// two different states are interleaved, only duplicates *within* each contiguous run are
     /// caught.
-    pub fn add<Q, F>(&mut self, from: StateIndex, label: &Q, to: StateIndex, flush_one: F) -> Result<(), MercError>
+    pub fn add<Q, F>(&mut self, from: StateIndex, label: &Q, to: StateIndex, mut flush_one: F) -> Result<(), MercError>
     where
         L: Borrow<Q>,
         Q: ?Sized + ToOwned<Owned = L> + Eq + Hash,
         F: FnMut(StateIndex, &L, StateIndex) -> Result<(), MercError>,
     {
+        self.add_batched(from, label, to, |from, transitions| {
+            transitions.into_iter().try_for_each(|(label, to)| flush_one(from, label, to))
+        })
+    }
+
+    /// The same as [`Self::add`], but hands a flushed state's transitions to `flush_state` all at
+    /// once, so that a consumer that has to synchronise can do so once per state.
+    pub fn add_batched<Q, F>(&mut self, from: StateIndex, label: &Q, to: StateIndex, flush_state: F) -> Result<(), MercError>
+    where
+        L: Borrow<Q>,
+        Q: ?Sized + ToOwned<Owned = L> + Eq + Hash,
+        F: FnOnce(StateIndex, DedupTransitions<'_, L>) -> Result<(), MercError>,
+    {
         if self.current_from != Some(from) {
-            self.flush(flush_one)?;
+            self.flush_batched(flush_state)?;
             self.current_from = Some(from);
         }
 
@@ -91,16 +104,21 @@ impl<L: TransitionLabel> PerStateDedup<L> {
     where
         F: FnMut(StateIndex, &L, StateIndex) -> Result<(), MercError>,
     {
-        if let Some(from) = self.current_from.take() {
-            for (label_index, to) in self.seen.drain(..) {
-                let label = self
-                    .labels
-                    .get(label_index)
-                    .expect("label_index was returned by the label cache itself");
-                flush_one(from, label, to)?;
-            }
+        self.flush_batched(|from, transitions| {
+            transitions.into_iter().try_for_each(|(label, to)| flush_one(from, label, to))
+        })
+    }
+
+    /// The same as [`Self::flush`], but hands the buffered transitions to `flush_state` all at
+    /// once. `flush_state` is not called when nothing is buffered.
+    pub fn flush_batched<F>(&mut self, flush_state: F) -> Result<(), MercError>
+    where
+        F: FnOnce(StateIndex, DedupTransitions<'_, L>) -> Result<(), MercError>,
+    {
+        match self.current_from.take() {
+            Some(from) => flush_state(from, DedupTransitions::new(&self.labels, self.seen.drain(..))),
+            None => Ok(()),
         }
-        Ok(())
     }
 
     /// Returns the number of transitions currently buffered for the in-progress state.
@@ -113,6 +131,39 @@ impl<L: TransitionLabel> PerStateDedup<L> {
         self.seen.is_empty()
     }
 }
+
+/// The deduplicated `(label, to)` transitions of one state, as flushed by
+/// [`PerStateDedup::flush_batched`]. Whatever is not iterated is dropped.
+pub struct DedupTransitions<'a, L: TransitionLabel> {
+    labels: &'a IndexedSet<L>,
+    seen: std::vec::Drain<'a, (SetIndex, StateIndex)>,
+}
+
+impl<'a, L: TransitionLabel> DedupTransitions<'a, L> {
+    /// Yields the `(label index, to)` pairs of `seen` with each label index looked up in `labels`.
+    fn new(labels: &'a IndexedSet<L>, seen: std::vec::Drain<'a, (SetIndex, StateIndex)>) -> Self {
+        Self { labels, seen }
+    }
+}
+
+impl<'a, L: TransitionLabel> Iterator for DedupTransitions<'a, L> {
+    type Item = (&'a L, StateIndex);
+
+    fn next(&mut self) -> Option<Self::Item> {
+        let (label_index, to) = self.seen.next()?;
+        let label = self
+            .labels
+            .get(label_index)
+            .expect("label_index was returned by the label cache itself");
+        Some((label, to))
+    }
+
+    fn size_hint(&self) -> (usize, Option<usize>) {
+        self.seen.size_hint()
+    }
+}
+
+impl<L: TransitionLabel> ExactSizeIterator for DedupTransitions<'_, L> {}
 
 #[cfg(test)]
 mod tests {

@@ -62,6 +62,7 @@ pub use lts_builder::MutexLtsBuilder;
 pub use multi_action::LtsAction;
 pub use multi_action::LtsMultiAction;
 pub use multi_action::SimpleAction;
+pub use per_state_dedup::DedupTransitions;
 pub use per_state_dedup::PerStateDedup;
 pub use random_lts::mutate_lts;
 pub use random_lts::random_lts;
