@@ -251,11 +251,11 @@ fn handle_explore(cli: &Cli, args: &ExploreArgs, timing: &Timing, preprocess_lps
         order: args.reorder.variable_order()?,
     };
 
-    let mut stopped_after = None;
-    let on_iteration = args.max_iterations.on_iteration(&mut stopped_after);
+    let on_iteration = args.max_iterations.on_iteration();
 
-    if let Some(output) = &args.output {
-        let (lts, deadlocks) = explore_lps_symbolic_to_sym(&storage, lps, &encoding, &options, timing, on_iteration)?;
+    let complete = if let Some(output) = &args.output {
+        let (lts, deadlocks, complete) =
+            explore_lps_symbolic_to_sym(&storage, lps, &encoding, &options, timing, on_iteration)?;
         println!("Number of states: {}", ldd_len(lts.states(), &mut LddLenCache::new()));
         if let Some(deadlocks) = &deadlocks {
             println!("Number of deadlocks: {}", ldd_len(deadlocks, &mut LddLenCache::new()));
@@ -263,15 +263,17 @@ fn handle_explore(cli: &Cli, args: &ExploreArgs, timing: &Timing, preprocess_lps
 
         let mut file = BufWriter::new(File::create(output)?);
         write_symbolic_lts(&storage, &mut file, &lts)?;
+        complete
     } else {
         let result = explore_lps_symbolic(&storage, lps, &encoding, &options, timing, on_iteration)?;
         println!("Number of states: {}", ldd_len(&result.states, &mut LddLenCache::new()));
         if let Some(deadlocks) = &result.deadlocks {
             println!("Number of deadlocks: {}", ldd_len(deadlocks, &mut LddLenCache::new()));
         }
-    }
+        result.complete
+    };
 
-    MaxIterationsArgs::warn_if_stopped(stopped_after);
+    args.max_iterations.warn_if_incomplete(complete);
 
     Ok(())
 }

@@ -284,11 +284,10 @@ fn handle_reachability(cli: &Cli, args: &ReachabilityArgs, timing: &Timing) -> R
         cached: false,
     };
 
-    let mut stopped_after = None;
-    let on_iteration = args.max_iterations.on_iteration(&mut stopped_after);
+    let on_iteration = args.max_iterations.on_iteration();
 
     let mut file = File::open(&args.filename)?;
-    match format {
+    let complete = match format {
         SymFormat::Sylvan => {
             if args.output.is_some() {
                 return Err("Writing output is only supported for the .sym format".into());
@@ -301,6 +300,7 @@ fn handle_reachability(cli: &Cli, args: &ReachabilityArgs, timing: &Timing) -> R
             })?;
 
             print_reachable_states(&result.states);
+            result.complete
         }
         SymFormat::Sym => {
             let mut lts = timing.measure("read_symbolic_lts", || read_symbolic_lts(&storage, &mut file))?;
@@ -317,10 +317,11 @@ fn handle_reachability(cli: &Cli, args: &ReachabilityArgs, timing: &Timing) -> R
                     write_symbolic_lts(&storage, File::create(output)?, &lts)
                 })?;
             }
+            result.complete
         }
-    }
+    };
 
-    MaxIterationsArgs::warn_if_stopped(stopped_after);
+    args.max_iterations.warn_if_incomplete(complete);
 
     Ok(())
 }

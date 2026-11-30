@@ -580,8 +580,15 @@ pub struct ExplicitContext {
     /// state.
     context: LearnSuccessorsContext,
 
-    /// The addresses of the process parameters, kept alive by the LPS that created this context.
-    parameters: Vec<*const _aterm>,
+    /// The process parameters, in declaration order. The context owns (and
+    /// thereby protects) its own copies, so their addresses are valid for as
+    /// long as the context lives, independently of the LPS.
+    parameters: Vec<DataVariable>,
+
+    /// Reusable scratch buffer holding the addresses of [`Self::parameters`].
+    /// Filled during [`LPS::prepare`] and consumed immediately by
+    /// [`LearnSuccessorsContext::set_assignments`].
+    parameter_addresses: Vec<*const _aterm>,
 
     /// Reusable scratch buffer holding the `*const _aterm` parameter values
     /// resolved from the current source state. Filled during [`LPS::prepare`]
@@ -729,7 +736,8 @@ impl LPS for ExplicitLinearProcessSpecification {
     fn create_context(&self) -> ExplicitContext {
         ExplicitContext {
             context: LearnSuccessorsContext::new(&self.lps),
-            parameters: self.process_parameters.iter().map(|param| param.address()).collect(),
+            parameters: self.process_parameters.clone(),
+            parameter_addresses: Vec::with_capacity(self.process_parameters.len()),
             parameter_values: Vec::with_capacity(self.process_parameters.len()),
             next_state_buf: Vec::new(),
         }
@@ -746,6 +754,13 @@ impl LPS for ExplicitLinearProcessSpecification {
             "State vector length must match number of process parameters"
         );
 
+        // The addresses stay valid until the end of this call: the parameters
+        // are owned by `context`, the values by `value_mapping`.
+        context.parameter_addresses.clear();
+        context
+            .parameter_addresses
+            .extend(context.parameters.iter().map(|param| param.address()));
+
         context.parameter_values.clear();
         for value_index in state.iter() {
             context.parameter_values.push(
@@ -758,7 +773,7 @@ impl LPS for ExplicitLinearProcessSpecification {
 
         context
             .context
-            .set_assignments(&context.parameters, &context.parameter_values);
+            .set_assignments(&context.parameter_addresses, &context.parameter_values);
 
         // Every summand is a candidate for every source state.
         0..self.summands.len()

@@ -175,17 +175,30 @@ mod tests {
         );
     }
 
-    /// `clear_current` is called from `Drop` impls (e.g. in a broadcast while unwinding), so it must
-    /// not panic when an earlier use of the value panicked.
+    /// `clear_current` is called from `Drop` impls, e.g. by a learner that broadcasts it to every
+    /// worker when it is dropped, which also happens while unwinding from a panic in a closure.
+    /// A second panic there aborts the process, so `clear_current` must not panic when an earlier
+    /// use of the value panicked. (This test aborts instead of failing when it regresses.)
     #[test]
-    fn test_worker_local_clear_current_after_panic_does_not_panic() {
+    fn test_worker_local_clear_current_while_unwinding_does_not_panic() {
+        /// Clears the value of the current thread when dropped, like the learner does.
+        struct ClearOnDrop<'a>(&'a WorkerLocal<usize>);
+
+        impl Drop for ClearOnDrop<'_> {
+            fn drop(&mut self) {
+                self.0.clear_current();
+            }
+        }
+
         let local: WorkerLocal<usize> = WorkerLocal::new(1);
         let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            let _guard = ClearOnDrop(&local);
             local.with(|| 1, |_| panic!("the closure panics while it holds the value"))
         }));
-        assert!(result.is_err());
+        assert!(result.is_err(), "the panic of the closure is propagated");
 
-        let cleared = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| local.clear_current()));
-        assert!(cleared.is_ok(), "clear_current panicked after a panic in a closure");
+        // The guard cleared the value, so a new use creates a new one.
+        assert_eq!(local.with(|| 2, |value| *value), 2);
+        local.clear_current();
     }
 }

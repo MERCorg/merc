@@ -98,6 +98,15 @@ impl<'a, T: GroupLearner> LearnedRelations<'a, T> {
         matches!(self.state, State::Learning { .. })
     }
 
+    /// Returns whether the domains are cached. Without a learner nothing is learned, so this is
+    /// trivially `true`.
+    pub fn is_cached(&self) -> bool {
+        match &self.state {
+            State::Fixed(_) => true,
+            State::Learning { cached, .. } => *cached,
+        }
+    }
+
     /// Returns the current relation of `group`.
     pub fn relation(&self, group: usize) -> LDDFunction {
         match &self.state {
