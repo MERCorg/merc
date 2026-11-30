@@ -7,9 +7,9 @@ use std::io::BufWriter;
 use std::io::Seek;
 use std::io::SeekFrom;
 use std::io::Write;
-use std::marker::PhantomData;
 
 use merc_utilities::MercError;
+use rustc_hash::FxHashMap;
 
 use crate::AUT_TAU_LABEL;
 use crate::LtsBuilder;
@@ -38,12 +38,9 @@ pub struct AutStream<W: Write, L> {
     /// [`AutStream::finish`] so the placeholder is fully overwritten.
     header_len: usize,
 
-    /// Records the label type without affecting the auto traits of the stream:
-    /// the labels themselves are never stored, so an `AutStream` stays `Send`
-    /// and `Sync` (so it can be wrapped in a [`crate::MutexLtsBuilder`] and shared
-    /// across worker threads) even when `L` is neither — for example mCRL2
-    /// multi-action labels backed by a thread-local `ATerm`.
-    _marker: PhantomData<fn() -> L>,
+    /// The text written for every distinct label seen so far. The number of
+    /// labels is typically small, and pretty printing slow.
+    label_texts: FxHashMap<L, String>,
 }
 
 impl<W: Write, L> AutStream<W, L> {
@@ -79,7 +76,7 @@ impl<W: Write, L> AutStream<W, L> {
             number_of_transitions: 0,
             number_of_states: 0,
             header_len,
-            _marker: PhantomData,
+            label_texts: FxHashMap::default(),
         })
     }
 }
@@ -95,12 +92,20 @@ impl<W: Write + Seek, L: TransitionLabel> LtsBuilder<L> for AutStream<W, L> {
         self.number_of_transitions += 1;
         self.number_of_states = self.number_of_states.max(from.value() + 1).max(to.value() + 1);
 
-        let owned = label.to_owned();
-        if owned.is_tau_label() {
-            writeln!(self.writer, "({}, \"{}\", {})", from, self.format.tau_label_str(), to)?;
-        } else {
-            writeln!(self.writer, "({}, \"{}\", {})", from, owned, to)?;
-        }
+        // Looks the label up first, so a label seen before is neither cloned nor displayed again.
+        let text = match self.label_texts.get(label) {
+            Some(text) => text,
+            None => {
+                let label = label.to_owned();
+                let text = if label.is_tau_label() {
+                    self.format.tau_label_str().to_string()
+                } else {
+                    label.to_string()
+                };
+                self.label_texts.entry(label).or_insert(text)
+            }
+        };
+        writeln!(self.writer, "({from}, \"{text}\", {to})")?;
         Ok(())
     }
 
