@@ -14,6 +14,7 @@ use crate::LtsAction;
 use crate::LtsMultiAction;
 use crate::LtsStateLabels;
 use crate::SimpleAction;
+use crate::TransitionLabel;
 use crate::read_aut;
 use crate::read_bcg;
 use crate::read_lts;
@@ -197,6 +198,38 @@ impl GenericLts {
             GenericLts::AutMcrl2(lts) => apply_aut_mcrl2(lts, (), arguments),
             GenericLts::Lts(lts, data_spec) => apply_lts(lts, data_spec, arguments),
             GenericLts::Bcg(lts) => apply_aut(lts, (), arguments),
+        }
+    }
+
+    /// Hides the actions named in `hidden`, i.e., applies the hide operator $\tau_I$ with $I$ the
+    /// set `hidden`. For multi-actions only the hidden actions are removed, so a multi-action
+    /// becomes the tau action when all its actions are hidden.
+    ///
+    /// Transitions that become identical are merged if `remove_duplicates` is true; otherwise
+    /// hiding is assumed not to introduce any. See [LabelledTransitionSystem::relabel_merge].
+    pub fn hide(self, hidden: &[String], remove_duplicates: bool) -> Self {
+        if hidden.is_empty() {
+            return self;
+        }
+
+        let hide_label = |label: &String| {
+            if hidden.iter().any(|h| label.matches_label(h)) {
+                String::tau_label()
+            } else {
+                label.clone()
+            }
+        };
+
+        match self {
+            GenericLts::Aut(lts) => GenericLts::Aut(lts.relabel_merge(hide_label, remove_duplicates)),
+            GenericLts::AutMcrl2(lts) => {
+                GenericLts::AutMcrl2(lts.relabel_merge(|label| label.clone().hide(hidden), remove_duplicates))
+            }
+            GenericLts::Lts(lts, data_spec) => GenericLts::Lts(
+                lts.relabel_merge(|label| label.clone().hide(hidden), remove_duplicates),
+                data_spec,
+            ),
+            GenericLts::Bcg(lts) => GenericLts::Bcg(lts.relabel_merge(hide_label, remove_duplicates)),
         }
     }
 

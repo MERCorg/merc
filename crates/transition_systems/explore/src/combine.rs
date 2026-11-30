@@ -757,7 +757,7 @@ fn combined_label<L: LTS<Label = LtsMultiAction<A>>, A: CombineLabel>(
     }
 
     // Apply hide: alpha = tau_I(alpha).
-    Some(hide_action(hide, multi_action))
+    Some(multi_action.hide(hide))
 }
 
 /// Applies the communication operator $\gamma_C$ to the multi-action consisting of `actions`.
@@ -854,17 +854,6 @@ fn is_allowed<L: CombineLabel>(allow: &[SortedMultiActionLabel], action: &Sorted
                 .zip(action.iter_actions())
                 .all(|(name, a)| a.matches_label(name))
     })
-}
-
-/// Applies the hide operator $\tau_I$ to a multi-action.
-///
-/// Removes all actions whose label is in the hide set $I$. If all actions are
-/// hidden the result is the tau action (empty multi-action).
-fn hide_action<L: CombineLabel>(hide: &[String], mut action: LtsMultiAction<L>) -> LtsMultiAction<L> {
-    if !hide.is_empty() {
-        action.retain(|a| !hide.iter().any(|h| a.matches_label(h)));
-    }
-    action
 }
 
 /// A multi-action label with action names sorted, for proper multiset

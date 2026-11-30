@@ -92,6 +92,28 @@ enum Commands {
     Combine(CombineArgs),
 }
 
+/// Options for loading the input LTSs.
+#[derive(clap::Args, Debug)]
+struct LoadArgs {
+    /// Hides the given comma-separated actions, i.e., renames them to tau. For multi-actions only
+    /// the given actions are removed.
+    #[arg(long)]
+    tau: Option<String>,
+}
+
+impl LoadArgs {
+    /// Reads the LTS at `path` in `format` and hides the actions given by `--tau`.
+    fn read(&self, path: &Path, format: LtsFormat, timing: &mut Timing) -> Result<GenericLts, MercError> {
+        let hidden: Vec<String> = match &self.tau {
+            Some(arg) => arg.split(',').map(|name| name.trim().to_string()).collect(),
+            None => Vec::new(),
+        };
+
+        let lts = read_explicit_lts(path, format, timing)?;
+        Ok(timing.measure("hide", || lts.hide(&hidden, true)))
+    }
+}
+
 #[derive(clap::Args, Debug)]
 struct InfoArgs {
     /// Specify the input LTS.
@@ -100,6 +122,9 @@ struct InfoArgs {
     /// Explicitly specify the LTS file format.
     #[arg(long)]
     format: Option<LtsFormat>,
+
+    #[command(flatten)]
+    load: LoadArgs,
 }
 
 #[derive(clap::Args, Debug)]
@@ -126,6 +151,9 @@ struct ReduceArgs {
     /// Disables preprocessing of the LTS before reducing.
     #[arg(long)]
     no_preprocess: bool,
+
+    #[command(flatten)]
+    load: LoadArgs,
 }
 
 #[derive(clap::Args, Debug)]
@@ -151,6 +179,9 @@ struct CompareArgs {
     /// Disables preprocessing of the LTSs before checking equivalence.
     #[arg(long)]
     no_preprocess: bool,
+
+    #[command(flatten)]
+    load: LoadArgs,
 }
 
 #[derive(clap::Args, Debug)]
@@ -168,6 +199,9 @@ struct ConvertArgs {
 
     /// Specify the output LTS.
     output: Option<PathBuf>,
+
+    #[command(flatten)]
+    load: LoadArgs,
 }
 
 #[derive(clap::Args, Debug)]
@@ -192,6 +226,9 @@ struct RefinesArgs {
     /// Disables preprocessing of the LTSs before checking refinement.
     #[arg(long)]
     no_preprocess: bool,
+
+    #[command(flatten)]
+    load: LoadArgs,
 }
 
 #[derive(clap::Args, Debug)]
@@ -333,7 +370,7 @@ fn handle_info(args: &InfoArgs, timing: &mut Timing) -> Result<(), MercError> {
     let path = Path::new(&args.filename);
 
     let format = guess_lts_format_from_extension(path, args.format).ok_or("Unknown LTS file format.")?;
-    let lts = read_explicit_lts(path, format, timing)?;
+    let lts = args.load.read(path, format, timing)?;
     println!(
         "LTS has {} states and {} transitions.",
         LargeFormatter(lts.num_of_states()),
@@ -368,7 +405,7 @@ fn handle_reduce(args: &ReduceArgs, timing: &mut Timing) -> Result<(), MercError
     let path = Path::new(&args.filename);
     let format = guess_lts_format_from_extension(path, args.format).ok_or("Unknown LTS file format.")?;
 
-    let lts = read_explicit_lts(path, format, timing)?;
+    let lts = args.load.read(path, format, timing)?;
     info!(
         "LTS has {} states and {} transitions.",
         LargeFormatter(lts.num_of_states()),
@@ -416,8 +453,8 @@ fn handle_refinement(args: &RefinesArgs, timing: &mut Timing) -> Result<(), Merc
     let spec_path = Path::new(&args.specification_filename);
     let format = guess_lts_format_from_extension(impl_path, args.format).ok_or("Unknown LTS file format.")?;
 
-    let impl_lts = read_explicit_lts(impl_path, format, timing)?;
-    let spec_lts = read_explicit_lts(spec_path, format, timing)?;
+    let impl_lts = args.load.read(impl_path, format, timing)?;
+    let spec_lts = args.load.read(spec_path, format, timing)?;
 
     info!(
         "Implementation LTS has {} states and {} transitions.",
@@ -476,8 +513,8 @@ fn handle_compare(args: &CompareArgs, timing: &mut Timing) -> Result<(), MercErr
     let format = guess_lts_format_from_extension(&args.left_filename, args.format).ok_or("Unknown LTS file format.")?;
 
     info!("Assuming format {:?} for both LTSs.", format);
-    let left_lts = read_explicit_lts(&args.left_filename, format, timing)?;
-    let right_lts = read_explicit_lts(&args.right_filename, format, timing)?;
+    let left_lts = args.load.read(&args.left_filename, format, timing)?;
+    let right_lts = args.load.read(&args.right_filename, format, timing)?;
 
     info!(
         "Left LTS has {} states and {} transitions.",
@@ -529,7 +566,7 @@ fn handle_compare(args: &CompareArgs, timing: &mut Timing) -> Result<(), MercErr
 /// Converts an LTS from one format to another, does not do any reduction, see [handle_reduce] for that.
 fn handle_convert(args: &ConvertArgs, timing: &mut Timing) -> Result<(), MercError> {
     let format = guess_lts_format_from_extension(&args.filename, args.format).ok_or("Unknown LTS file format.")?;
-    let input_lts = read_explicit_lts(&args.filename, format, timing)?;
+    let input_lts = args.load.read(&args.filename, format, timing)?;
 
     let output_format = if let Some(output) = &args.output {
         guess_lts_format_from_extension(output, args.output_format).ok_or("Unknown LTS file format.")?

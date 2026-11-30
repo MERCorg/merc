@@ -56,6 +56,16 @@ impl<L: Ord> LtsMultiAction<L> {
         self.actions
     }
 
+    /// Applies the hide operator $\tau_I$ with $I$ the set `hidden`: removes all actions whose
+    /// label is in `hidden`. If all actions are hidden the result is the tau action.
+    pub fn hide(mut self, hidden: &[String]) -> Self
+    where
+        L: TransitionLabel,
+    {
+        self.retain(|action| !hidden.iter().any(|h| action.matches_label(h)));
+        self
+    }
+
     /// Retains only the actions in the multi-action that satisfy the given predicate.
     pub fn retain<F>(&mut self, mut f: F)
     where

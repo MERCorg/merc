@@ -1,10 +1,12 @@
 #![forbid(unsafe_code)]
 
+use std::cell::RefCell;
 use std::fmt;
 
 use merc_collections::ByteCompressedVec;
 use merc_collections::CompressedEntry;
 use merc_collections::CompressedVecMetrics;
+use merc_collections::DedupOutcome;
 use merc_collections::bytevec;
 use merc_io::LargeFormatter;
 use merc_utilities::MercError;
@@ -393,6 +395,117 @@ impl<Label: TransitionLabel, S: StateLabels> LabelledTransitionSystem<Label, S> 
         .with_state_labels(self.state_labels))
     }
 
+    /// Consumes the LTS and relabels its visible labels according to `labelling`, which, unlike
+    /// [Self::relabel], may map distinct labels onto the same label, in particular onto the tau
+    /// label to hide them. The state labels are kept.
+    ///
+    /// Merging labels can make transitions identical. These duplicates are removed if
+    /// `remove_duplicates` is true, in place and keeping the first of each, so the peak memory
+    /// only grows by the state offsets; otherwise the caller guarantees that no duplicates arise. Nothing is removed when no
+    /// labels are merged, since then no duplicates can arise.
+    pub fn relabel_merge<F>(self, labelling: F, remove_duplicates: bool) -> Self
+    where
+        F: Fn(&Label) -> Label,
+    {
+        // The hidden label stays at index zero, and every label mapped to it is hidden.
+        let mut labels = vec![self.labels[0].clone()];
+        let mut label_index: FxHashMap<Label, LabelIndex> = FxHashMap::default();
+        label_index.insert(self.labels[0].clone(), LabelIndex::new(0));
+
+        let mut mapping = Vec::with_capacity(self.labels.len());
+        mapping.push(LabelIndex::new(0));
+        for label in &self.labels[1..] {
+            let label = labelling(label);
+            let index = if label.is_tau_label() {
+                LabelIndex::new(0)
+            } else {
+                let next = LabelIndex::new(labels.len());
+                *label_index.entry(label).or_insert_with_key(|label| {
+                    labels.push(label.clone());
+                    next
+                })
+            };
+            mapping.push(index);
+        }
+
+        if labels.len() == self.labels.len() {
+            // The labelling is injective, so the indices are unchanged: labels are interned in
+            // order and none became the hidden label.
+            return LabelledTransitionSystem::from_raw_parts(
+                self.initial_state,
+                self.states,
+                self.transition_labels,
+                self.transition_to,
+                labels,
+            )
+            .with_state_labels(self.state_labels);
+        }
+
+        let mut states = self.states;
+        let mut transition_labels = self.transition_labels;
+        let mut transition_to = self.transition_to;
+
+        if remove_duplicates {
+            // The transitions are grouped by their source state, so the state offsets are the
+            // bucket ends that `dedup_grouped` expects. It hands out the position of every kept
+            // transition in order, and that position is never beyond the transition being read,
+            // so the kept transitions are compacted in place. This needs no second copy of the
+            // transitions, only the bucket ends.
+            let num_of_states = states.len() - 1;
+            let bucket_ends: Vec<usize> = states.iter().skip(1).collect();
+
+            // `key_of` reads a transition and the `Keep` arm writes an earlier position, which the
+            // borrow checker cannot tell apart, hence the `RefCell`s.
+            let labels_cell = RefCell::new(&mut transition_labels);
+            let to_cell = RefCell::new(&mut transition_to);
+            let mut next_state = 0;
+            let mut kept = 0;
+            merc_collections::dedup_grouped(
+                &bucket_ends,
+                |read| {
+                    (
+                        mapping[labels_cell.borrow().index(read).value()],
+                        to_cell.borrow().index(read),
+                    )
+                },
+                |read, state, outcome| {
+                    if let DedupOutcome::Keep { position } = outcome {
+                        // The states up to this one start at the first transition they keep, which
+                        // is this one for the states without any transitions in between.
+                        while next_state <= state {
+                            states.set(next_state, position);
+                            next_state += 1;
+                        }
+
+                        let label = mapping[labels_cell.borrow().index(read).value()];
+                        let to = to_cell.borrow().index(read);
+                        labels_cell.borrow_mut().set(position, label);
+                        to_cell.borrow_mut().set(position, to);
+                        kept = position + 1;
+                    }
+                },
+            );
+
+            // The remaining states, and the sentinel, start after the last kept transition.
+            while next_state <= num_of_states {
+                states.set(next_state, kept);
+                next_state += 1;
+            }
+
+            transition_labels.resize_with(kept, || LabelIndex::new(0));
+            transition_to.resize_with(kept, || StateIndex::new(0));
+            transition_labels.shrink_to_fit();
+            transition_to.shrink_to_fit();
+        } else {
+            for i in 0..transition_labels.len() {
+                transition_labels.set(i, mapping[transition_labels.index(i).value()]);
+            }
+        }
+
+        LabelledTransitionSystem::from_raw_parts(self.initial_state, states, transition_labels, transition_to, labels)
+            .with_state_labels(self.state_labels)
+    }
+
     /// Checks that the internal representation satisfies all structural invariants.
     pub fn assert_valid(&self) {
         assert!(
@@ -634,10 +747,16 @@ pub(crate) fn check_equivalent<L: LTS, R: LTS<Label = L::Label>>(lts: &L, lts_re
 
 #[cfg(test)]
 mod tests {
+    use rand::RngExt;
+
     use merc_io::DumpFiles;
     use merc_utilities::random_test;
 
     use crate::LTS;
+    use crate::LtsBuilder;
+    use crate::LtsBuilderMem;
+    use crate::TransitionLabel;
+    use crate::labelled_transition_system::check_equivalent;
     use crate::num_reachable_states;
     use crate::random_lts;
     use crate::write_aut;
@@ -667,6 +786,49 @@ mod tests {
                 num_reachable_states(&merged, right_initial),
                 "The right LTS should be fully reachable in the merged LTS"
             );
+        });
+    }
+
+    #[test]
+    #[cfg_attr(miri, ignore)] // Miri is too slow
+    fn test_random_relabel_merge_hide() {
+        random_test(100, |rng| {
+            // Few labels, and few states with many labels, so that some states have more outgoing
+            // transitions than `HASH_DEDUP_THRESHOLD` and are deduplicated with a hash map.
+            let lts = if rng.random_bool(0.5) {
+                random_lts::<String, _>(rng, 100, 6)
+            } else {
+                random_lts::<String, _>(rng, 5, 25)
+            };
+            let hidden: Vec<String> = lts.labels()[1..].iter().step_by(2).cloned().collect();
+
+            let result = lts.clone().relabel_merge(
+                |label| {
+                    if hidden.contains(label) {
+                        String::tau_label()
+                    } else {
+                        label.clone()
+                    }
+                },
+                true,
+            );
+
+            // The reference hides the labels while building the LTS, which removes duplicates.
+            let mut builder = LtsBuilderMem::new(Vec::new(), hidden.clone());
+            builder.require_num_of_states(lts.num_of_states());
+            for state_index in lts.iter_states() {
+                for transition in lts.outgoing_transitions(state_index) {
+                    builder
+                        .add_transition(state_index, &lts.labels()[transition.label], transition.to)
+                        .unwrap();
+                }
+            }
+            let expected = builder.finish(lts.initial_state_index(), true);
+
+            result.assert_valid();
+            assert_eq!(result.num_of_transitions(), expected.num_of_transitions());
+            check_equivalent(&expected, &result);
+            assert!(result.labels()[1..].iter().all(|label| !hidden.contains(label)));
         });
     }
 }
