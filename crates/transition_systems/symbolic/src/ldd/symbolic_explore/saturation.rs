@@ -79,17 +79,6 @@ where
 
     let (events, event_groups) = saturation_events(lts, relations);
 
-    // A pass is one saturation call, which can take most of the exploration. Saturation fires the
-    // events of a node only after its children are saturated, so the level it is at moves towards
-    // the root (level 0) during a pass.
-    let bottom = events.iter().map(|event| event.top).max().unwrap_or(0);
-    let pass_progress = TimeProgress::new(
-        move |(pass, top, group): (usize, LevelNo, usize)| {
-            info!("pass {pass}: saturating group {group} at level {top} (of 0..={bottom})");
-        },
-        1,
-    );
-
     // The groups without an event read and write nothing. They cannot add states, but their
     // transitions (self-loops) belong to the relation, so they are learned outside saturation.
     let without_event: Vec<usize> = (0..lts.transition_groups().len())
@@ -111,8 +100,7 @@ where
             }
 
             pass += 1;
-            let (next, grew_saturating) =
-                saturation_pass(relations, &events, &event_groups, &states, pass, &pass_progress)?;
+            let (next, grew_saturating) = saturation_pass(relations, &events, &event_groups, &states)?;
             let grew = grew || grew_saturating;
 
             let changed = next != states;
@@ -172,14 +160,11 @@ where
 }
 
 /// Saturates `states` once, learning on the fly. Returns the result and whether a relation grew.
-/// While it runs, `progress` reports the event being fired, see [`OnTheFly::relation_for`].
 fn saturation_pass<T: GroupLearner + Sync>(
     relations: &LearnedRelations<'_, T>,
     events: &[SaturationEvent],
     event_groups: &[EventGroup],
     states: &LDDFunction,
-    pass: usize,
-    progress: &TimeProgress<(usize, LevelNo, usize)>,
 ) -> Result<(LDDFunction, bool), MercError> {
     let epoch = NEXT_EPOCH.fetch_add(1, Ordering::Relaxed);
 
@@ -187,11 +172,8 @@ fn saturation_pass<T: GroupLearner + Sync>(
     let on_the_fly = OnTheFly {
         relations,
         events: event_groups,
-        tops: events,
         error: OnceLock::new(),
         grew: AtomicBool::new(false),
-        pass,
-        progress,
     };
     let result = states.saturate(events, epoch, |event, set| on_the_fly.relation_for(event, set));
 
@@ -264,13 +246,6 @@ struct OnTheFly<'r, 'a, T> {
     relations: &'r LearnedRelations<'a, T>,
     events: &'r [EventGroup],
 
-    /// The saturation events, in the same order as `events`, for their top positions.
-    tops: &'r [SaturationEvent],
-
-    /// The number of the pass, and the progress it is reported with.
-    pass: usize,
-    progress: &'r TimeProgress<(usize, LevelNo, usize)>,
-
     /// The first error of a learning call. After an error nothing more is learned.
     error: OnceLock<MercError>,
 
@@ -284,12 +259,6 @@ impl<T: GroupLearner> OnTheFly<'_, '_, T> {
     /// the event fires on `set`; an error is kept for the caller and stops further learning.
     fn relation_for(&self, event: usize, set: &LDDFunction) -> AllocResult<LDDFunction> {
         let state = &self.events[event];
-
-        // This runs for every event fired on a node that was not memoized, on every worker, so it
-        // only checks the clock; `print` makes sure one worker reports per interval.
-        if self.progress.is_due() {
-            self.progress.print((self.pass, self.tops[event].top, state.group));
-        }
 
         if self.relations.is_learning() && self.error.get().is_none() {
             match self.try_learn(state, set) {
