@@ -17,16 +17,28 @@ use crate::Data;
 use crate::RawLddTable;
 use crate::iter_nodes;
 
-///  The magic value for a binary LDD format stream.
+/// The magic value for a binary LDD format stream.
 const BLF_MAGIC: u64 = 0x8baf;
-const BLF_VERSION: u64 = 0x8306;
+
+/// The version of the binary LDD format, as in mCRL2's `ldd_stream.cpp`:
+///
+/// - `0x8306`: the initial version.
+/// - `0x8307`: every node stores whether it is a (Sylvan) copy node, see [BinaryLddWriter].
+const BLF_VERSION: u64 = 0x8307;
+
+/// The version before copy nodes were stored, which is still read.
+const BLF_VERSION_WITHOUT_COPY: u64 = 0x8306;
 
 /// Writes LDDs in a streamable binary format to an output stream.
 ///
 /// Every LDD is traversed in order and assigned a unique number. Whenever traversal
 /// encounters an LDD for which all children have been visited it is written to the stream
-/// as `0:[value, down_index, right_index]`. Every output LDD is written as `1:index`, and
-/// will be returned by [BinaryLddReader::read_ldd].
+/// as `0:copy:[value]:down_index:right_index`, where `copy` is one bit that is set for a Sylvan
+/// copy node, which has no value. Every output LDD is written as `1:index`, and will be returned
+/// by [BinaryLddReader::read_ldd]. This is the format of mCRL2's `binary_ldd_ostream` (version
+/// `0x8307`).
+///
+/// Oxidd has no copy nodes, so the copy bit is never set.
 pub struct BinaryLddWriter<W: BitStreamWrite> {
     writer: W,
     nodes: RefCell<IndexedSet<LDDFunction>>,
@@ -63,6 +75,7 @@ impl<W: BitStreamWrite> BinaryLddWriter<W> {
             if inserted {
                 // New LDD that must be written to stream
                 self.writer.write_bits(0, 1)?;
+                self.writer.write_bits(0, 1)?; // Not a copy node.
                 self.writer.write_integer(value as u64)?;
                 self.writer.write_bits(
                     *nodes
@@ -131,9 +144,16 @@ impl<W: BitStreamWrite> BitStreamWrite for BinaryLddWriter<W> {
     }
 }
 
+/// Reads LDDs written by [BinaryLddWriter] or by mCRL2's `binary_ldd_ostream`, in both the current
+/// version and the version without copy bits.
+///
+/// Oxidd has no copy nodes, so a stream that contains one is rejected with an error.
 pub struct BinaryLddReader<R: BitStreamRead> {
     reader: R,
     nodes: RawLddTable,
+
+    /// Whether every node stores a copy bit, which is the case from version `0x8307` on.
+    has_copy_bit: bool,
 }
 
 impl<R: BitStreamRead> BinaryLddReader<R> {
@@ -146,13 +166,14 @@ impl<R: BitStreamRead> BinaryLddReader<R> {
         }
 
         let version = reader.read_bits(16)?;
-        if version != BLF_VERSION {
-            return Err(format!("The BLF version ({version}) of the input file is incompatible with the version ({BLF_VERSION}) of this tool. The input file must be regenerated.").into());
+        if version != BLF_VERSION && version != BLF_VERSION_WITHOUT_COPY {
+            return Err(format!("The BLF version ({version:#x}) of the input file is incompatible with the version ({BLF_VERSION:#x}) of this tool. The input file must be regenerated.").into());
         }
 
         Ok(Self {
             reader,
             nodes: RawLddTable::new(),
+            has_copy_bit: version == BLF_VERSION,
         })
     }
 
@@ -165,6 +186,10 @@ impl<R: BitStreamRead> BinaryLddReader<R> {
                 // The output is simply an index of the LDD
                 let index = self.reader.read_bits(self.ldd_index_width(false))? as usize;
                 return self.nodes.build(storage, index);
+            }
+
+            if self.has_copy_bit && self.reader.read_bits(1)? == 1 {
+                return Err("The LDD stream contains a copy node, which is not supported".into());
             }
 
             // The level of a node is only known once it is used by an output LDD.
@@ -234,6 +259,67 @@ mod tests {
                 "terminal round-trip failed"
             );
         }
+    }
+
+    /// Writes the header of a binary LDD stream with the given version.
+    fn write_header(stream: &mut impl BitStreamWrite, version: u64) {
+        stream.write_bits(BLF_MAGIC, 16).unwrap();
+        stream.write_bits(version, 16).unwrap();
+    }
+
+    /// The version without copy bits, as the mCRL2 tools wrote it before `0x8307`, is still read.
+    #[test]
+    #[cfg_attr(miri, ignore)] // Oxidd does not work with miri
+    fn test_binary_ldd_stream_without_copy_bit() {
+        let manager = oxidd::ldd::new_manager(LDD_NODE_CAPACITY, LDD_CACHE_CAPACITY, 1);
+        manager.with_manager_exclusive(|m| {
+            m.add_vars(1);
+        });
+
+        // The singleton set {[5]}: node 2 with value 5, down = true (1) and right = false (0).
+        let mut vector: Vec<u8> = Vec::new();
+        {
+            let mut stream = BitStreamWriter::new(&mut vector);
+            write_header(&mut stream, BLF_VERSION_WITHOUT_COPY);
+            stream.write_bits(0, 1).unwrap();
+            stream.write_integer(5).unwrap();
+            stream.write_bits(1, 2).unwrap(); // There are three nodes, including the new one.
+            stream.write_bits(0, 2).unwrap();
+            stream.write_bits(1, 1).unwrap();
+            stream.write_bits(2, 2).unwrap();
+            BitStreamWrite::flush(&mut stream).unwrap();
+        }
+
+        let mut input_stream = BinaryLddReader::new(&manager, BitStreamReader::new(&vector[..])).unwrap();
+        let expected = from_iter(&manager, [vec![5]].iter());
+        assert!(expected == input_stream.read_ldd(&manager).unwrap());
+    }
+
+    /// Oxidd has no copy nodes, so reading one fails instead of silently dropping it.
+    #[test]
+    #[cfg_attr(miri, ignore)] // Oxidd does not work with miri
+    fn test_binary_ldd_stream_rejects_copy_nodes() {
+        let manager = oxidd::ldd::new_manager(LDD_NODE_CAPACITY, LDD_CACHE_CAPACITY, 1);
+
+        // A copy node with down = true (1) and right = false (0), which has no value.
+        let mut vector: Vec<u8> = Vec::new();
+        {
+            let mut stream = BitStreamWriter::new(&mut vector);
+            write_header(&mut stream, BLF_VERSION);
+            stream.write_bits(0, 1).unwrap();
+            stream.write_bits(1, 1).unwrap();
+            stream.write_bits(1, 2).unwrap();
+            stream.write_bits(0, 2).unwrap();
+            stream.write_bits(1, 1).unwrap();
+            stream.write_bits(2, 2).unwrap();
+            BitStreamWrite::flush(&mut stream).unwrap();
+        }
+
+        let mut input_stream = BinaryLddReader::new(&manager, BitStreamReader::new(&vector[..])).unwrap();
+        let Err(error) = input_stream.read_ldd(&manager) else {
+            panic!("reading a copy node must fail");
+        };
+        assert!(error.to_string().contains("copy node"), "unexpected error: {error}");
     }
 
     #[test]

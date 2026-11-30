@@ -858,7 +858,7 @@ dependencies = [
 [[package]]
 name = "mcrl2-sys"
 version = "1.0.0"
-source = "git+https://github.com/MERCorg/mCRL2-sys?rev=82286b2015bf24a5198ffc76731441a0aea333a9#82286b2015bf24a5198ffc76731441a0aea333a9"
+source = "git+https://github.com/MERCorg/mCRL2-sys?rev=9899be69df2e2772a0f45f474fcf9853fab301af#9899be69df2e2772a0f45f474fcf9853fab301af"
 dependencies = [
  "cargo-emit",
  "cc",
@@ -2065,7 +2065,7 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "32497e9a4c7b38532efcdebeef879707aa9f794296a4f0244f6f69e9bc8574bd"
 dependencies = [
  "fastrand",
- "getrandom 0.4.3",
+ "getrandom 0.3.4",
  "once_cell",
  "rustix",
  "windows-sys",
