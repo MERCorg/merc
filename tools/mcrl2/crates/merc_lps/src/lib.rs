@@ -30,6 +30,7 @@ pub use explore_explicit::LtsMultiActionAdapter;
 pub use explore_explicit::Mcrl2MultiActionLabel;
 pub use explore_explicit::explore_lps_explicit;
 pub use explore_explicit::explore_lps_explicit_parallel;
+pub use explore_symbolic::ExploredSymbolicLts;
 pub use explore_symbolic::explore_lps_symbolic;
 pub use explore_symbolic::explore_lps_symbolic_to_sym;
 pub use io::LpsFormat;

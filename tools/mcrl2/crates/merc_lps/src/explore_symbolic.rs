@@ -74,9 +74,6 @@ pub fn explore_lps_symbolic<F: FnMut(usize, &LDDFunction) -> ControlFlow<()>>(
 /// `on_iteration` is called after every iteration of the exploration with the number of iterations that
 /// have completed and the states found so far, and stops the exploration early by returning
 /// [`ControlFlow::Break`], see [`merc_symbolic::reachability_with_callback`].
-///
-/// Returns the symbolic LTS, the deadlock states when they were requested, and whether the
-/// fixpoint was reached (see [`ReachabilityResult::complete`]).
 pub fn explore_lps_symbolic_to_sym<F: FnMut(usize, &LDDFunction) -> ControlFlow<()>>(
     storage: &LDDManagerRef,
     lps: LinearProcessSpecification,
@@ -84,7 +81,7 @@ pub fn explore_lps_symbolic_to_sym<F: FnMut(usize, &LDDFunction) -> ControlFlow<
     options: &ReachabilityOptions,
     timing: &Timing,
     on_iteration: F,
-) -> Result<(SymbolicLts<LtsMultiAction<LtsAction>>, Option<LDDFunction>, bool), MercError> {
+) -> Result<ExploredSymbolicLts, MercError> {
     let lps = ExplicitLinearProcessSpecification::new(lps)?;
     let symbolic = SymbolicLps::with_options(storage, lps, encoding)?;
     debug!("{symbolic:?}");
@@ -168,7 +165,23 @@ pub fn explore_lps_symbolic_to_sym<F: FnMut(usize, &LDDFunction) -> ControlFlow<
         parameter_values,
     );
 
-    Ok((lts, result.deadlocks, result.complete))
+    Ok(ExploredSymbolicLts {
+        lts,
+        deadlocks: result.deadlocks,
+        complete: result.complete,
+    })
+}
+
+/// The result of [`explore_lps_symbolic_to_sym`].
+pub struct ExploredSymbolicLts {
+    /// The explored symbolic LTS.
+    pub lts: SymbolicLts<LtsMultiAction<LtsAction>>,
+
+    /// The deadlock states, when they were requested.
+    pub deadlocks: Option<LDDFunction>,
+
+    /// Whether the fixpoint was reached, see [`ReachabilityResult::complete`].
+    pub complete: bool,
 }
 
 #[cfg(test)]
@@ -442,7 +455,7 @@ mod tests {
             //    valid and round-trips to the same reachable set.
             let lps = read_lps(lps_path.to_str().unwrap()).expect("Failed to read LPS");
             let lps = preprocess(&lps, &PreprocessOptions::default()).expect("Failed to preprocess LPS");
-            let (written_lts, _deadlocks, _complete) = explore_lps_symbolic_to_sym(
+            let written_lts = explore_lps_symbolic_to_sym(
                 &storage,
                 lps,
                 &SymbolicLpsOptions::default(),
@@ -450,7 +463,8 @@ mod tests {
                 &timing,
                 keep_going,
             )
-            .expect("Failed to explore LPS into a symbolic LTS");
+            .expect("Failed to explore LPS into a symbolic LTS")
+            .lts;
 
             let written_sym_path = temp_dir.path().join("written.sym");
             write_symbolic_lts(
