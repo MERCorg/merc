@@ -12,6 +12,8 @@ use std::path::PathBuf;
 
 mod coverage;
 mod discover_tests;
+mod loom;
+mod miri;
 mod package;
 mod publish;
 mod sanitizer;
@@ -38,6 +40,16 @@ enum Commands {
     },
     /// Runs the given cargo command with ThreadSanitizer enabled.
     ThreadSanitizer {
+        #[clap(trailing_var_arg = true)]
+        args: Vec<String>,
+    },
+    /// Runs the given `cargo miri` command with the Miri flags that CI uses.
+    Miri {
+        #[clap(trailing_var_arg = true)]
+        args: Vec<String>,
+    },
+    /// Runs the given cargo command with the loom tests enabled.
+    Loom {
         #[clap(trailing_var_arg = true)]
         args: Vec<String>,
     },
@@ -85,6 +97,8 @@ fn main() -> Result<ExitCode, Box<dyn Error>> {
         Commands::Coverage { args } => coverage::coverage(args)?,
         Commands::AddressSanitizer { args } => sanitizer::address_sanitizer(args)?,
         Commands::ThreadSanitizer { args } => sanitizer::thread_sanitizer(args)?,
+        Commands::Miri { args } => miri::miri(args)?,
+        Commands::Loom { args } => loom::loom(args)?,
         Commands::DiscoverTests => discover_tests::discover_tests()?,
         Commands::Package {
             no_gui,

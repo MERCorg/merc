@@ -33,9 +33,8 @@ jobs:
         submodules: true
 
     - name: Run Loom tests
-      run: cargo nextest run --no-fail-fast --release -- --include-ignored loom
+      run: cargo xtask loom nextest run --no-fail-fast --release -- --include-ignored loom
       env:
         RUST_BACKTRACE: full
         RUST_LOG: debug
         RUSTC_WRAPPER: sccache
-        RUSTFLAGS: --cfg loom
