@@ -266,6 +266,10 @@ impl<L: TransitionLabel> TransitionLabel for FeaturedLabel<L> {
         }
     }
 
+    fn hide(&self, hidden: &[String]) -> Self {
+        FeaturedLabel::new(self.label.hide(hidden), self.feature_expr.clone())
+    }
+
     fn from_index(_i: usize) -> Self {
         panic!("Cannot create FeaturedLabel from index");
     }

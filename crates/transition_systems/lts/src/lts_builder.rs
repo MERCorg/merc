@@ -255,8 +255,8 @@ pub struct LtsBuilderMem<L> {
 }
 
 impl<L: TransitionLabel> LtsBuilderMem<L> {
-    /// Returns the label of this builder for `label`, which is added if it is new. Hidden labels
-    /// map to the hidden action.
+    /// Returns the label of this builder for `label`, which is added if it is new. The hidden
+    /// actions are removed from the label first, see [TransitionLabel::hide].
     pub fn label_index<Q>(&mut self, label: &Q) -> BuilderIndex
     where
         L: Borrow<Q>,
@@ -267,15 +267,18 @@ impl<L: TransitionLabel> LtsBuilderMem<L> {
         }
 
         let label = label.to_owned();
-        let index = if self.hidden_labels.iter().any(|l| label.matches_label(l)) {
-            LabelIndex::new(0)
-        } else {
-            let index = LabelIndex::new(self.labels.len());
-            self.labels.push(label.clone());
-            index
-        };
+        let hidden = label.hide(&self.hidden_labels);
+        let index = Self::insert_label(&mut self.labels, &mut self.labels_index, hidden);
         self.labels_index.insert(label, index);
         BuilderIndex(index)
+    }
+
+    /// Returns the index of `label`, which is added to `labels` if it is new. Does not hide.
+    fn insert_label(labels: &mut Vec<L>, labels_index: &mut FxHashMap<L, LabelIndex>, label: L) -> LabelIndex {
+        *labels_index.entry(label).or_insert_with_key(|label| {
+            labels.push(label.clone());
+            LabelIndex::new(labels.len() - 1)
+        })
     }
 
     /// Returns the labels of this builder for `labels`, in the same order, so that the transitions
@@ -324,14 +327,21 @@ impl<L: TransitionLabel> LtsBuilderMem<L> {
             labels.insert(0, L::tau_label());
         }
 
-        // Ensure that all hidden labels are mapped to the tau action.
         let mut labels_index = FxHashMap::default();
-        labels_index.insert(L::tau_label(), LabelIndex::new(0));
         for (index, label) in labels.iter().enumerate() {
-            if hidden_labels.iter().any(|l| label.matches_label(l)) {
-                labels_index.insert(label.clone(), LabelIndex::new(0)); // Map hidden labels to tau
-            } else {
-                labels_index.insert(label.clone(), LabelIndex::new(index));
+            labels_index.insert(label.clone(), LabelIndex::new(index));
+        }
+
+        // Map every label with hidden actions to the label without them, for example `a|b` to `b`
+        // when `a` is hidden. The original label stays in `labels`, but is no longer used.
+        if !hidden_labels.is_empty() {
+            for index in 0..labels.len() {
+                let hidden = labels[index].hide(&hidden_labels);
+                if hidden != labels[index] {
+                    let label = labels[index].clone();
+                    let hidden_index = Self::insert_label(&mut labels, &mut labels_index, hidden);
+                    labels_index.insert(label, hidden_index);
+                }
             }
         }
 
@@ -523,10 +533,58 @@ mod tests {
 
     use merc_utilities::random_test;
 
+    use crate::LTS;
     use crate::LabelIndex;
+    use crate::LtsAction;
     use crate::LtsBuilder;
     use crate::LtsBuilderMem;
+    use crate::LtsMultiAction;
     use crate::StateIndex;
+    use crate::TransitionLabel;
+
+    #[test]
+    fn test_hiding_removes_hidden_actions_from_multi_actions() {
+        let action = |labels: &[&str]| {
+            LtsMultiAction::new(
+                labels
+                    .iter()
+                    .map(|label| LtsAction::new(label.to_string(), vec![]))
+                    .collect(),
+            )
+        };
+
+        // Both when the labels are given up front, and when they are added with the transitions.
+        for initial_labels in [vec![action(&["a", "b"]), action(&["a"])], Vec::new()] {
+            let mut builder = LtsBuilderMem::new(initial_labels, vec!["a".to_string()]);
+            builder
+                .add_transition(StateIndex::new(0), &action(&["a", "b"]), StateIndex::new(1))
+                .unwrap();
+            builder
+                .add_transition(StateIndex::new(1), &action(&["a"]), StateIndex::new(2))
+                .unwrap();
+            builder
+                .add_transition(StateIndex::new(2), &action(&["b", "c"]), StateIndex::new(0))
+                .unwrap();
+            let lts = builder.finish(StateIndex::new(0), false);
+
+            let lts = &lts;
+            let transitions = lts
+                .iter_states()
+                .flat_map(|state| {
+                    lts.outgoing_transitions(state)
+                        .map(move |t| (state, lts.labels()[t.label].clone(), t.to))
+                })
+                .collect::<Vec<_>>();
+            assert_eq!(
+                transitions,
+                vec![
+                    (StateIndex::new(0), action(&["b"]), StateIndex::new(1)),
+                    (StateIndex::new(1), LtsMultiAction::tau_label(), StateIndex::new(2)),
+                    (StateIndex::new(2), action(&["b", "c"]), StateIndex::new(0)),
+                ]
+            );
+        }
+    }
 
     // The underlying dedup algorithm (matching a naive `HashSet`-based reference,
     // its high-out-degree "hub" hash-map path, and the in-place compaction this

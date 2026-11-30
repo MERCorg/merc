@@ -385,8 +385,13 @@ impl<L: TransitionLabel> TransitionLabel for LtsMultiAction<L> {
     }
 
     fn matches_label(&self, label: &str) -> bool {
-        // TODO: Is this correct, now a|b matches a?
-        self.actions.iter().any(|action| action.matches_label(label))
+        self.actions.len() == 1 && self.actions.iter().all(|action| action.matches_label(label))
+    }
+
+    fn hide(&self, hidden: &[String]) -> Self {
+        let mut result = self.clone();
+        result.retain(|action| !hidden.iter().any(|name| action.matches_label(name)));
+        result
     }
 
     fn from_index(i: usize) -> Self {
@@ -431,6 +436,7 @@ mod tests {
 
     use super::LtsAction;
     use super::LtsMultiAction;
+    use crate::TransitionLabel;
 
     #[test]
     fn to_aterm_uses_the_mcrl2_undefined_real() {
@@ -441,6 +447,32 @@ mod tests {
         // check the time slot of the resulting TimedMultAct is that variable.
         let timed: super::MCRL2TimedMultiAction = term.clone().into();
         assert!(is_undefined_real(&timed.time()));
+    }
+
+    fn multi_action(labels: &[&str]) -> LtsMultiAction<LtsAction> {
+        LtsMultiAction::new(
+            labels
+                .iter()
+                .map(|label| LtsAction::new(label.to_string(), vec![]))
+                .collect(),
+        )
+    }
+
+    #[test]
+    fn matches_label_requires_a_single_action() {
+        assert!(multi_action(&["a"]).matches_label("a"));
+        assert!(!multi_action(&["a", "b"]).matches_label("a"));
+        assert!(!multi_action(&["a", "a"]).matches_label("a"));
+        assert!(!multi_action(&[]).matches_label("a"));
+    }
+
+    #[test]
+    fn hide_removes_only_the_hidden_actions() {
+        let hidden = ["a".to_string()];
+        assert_eq!(multi_action(&["a", "b"]).hide(&hidden), multi_action(&["b"]));
+        assert_eq!(multi_action(&["a", "a"]).hide(&hidden), LtsMultiAction::tau_label());
+        assert_eq!(multi_action(&["a"]).hide(&hidden), LtsMultiAction::tau_label());
+        assert_eq!(multi_action(&["b", "c"]).hide(&hidden), multi_action(&["b", "c"]));
     }
 
     #[test]

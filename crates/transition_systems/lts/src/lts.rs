@@ -120,8 +120,25 @@ pub trait TransitionLabel: Ord + Hash + Eq + Clone + fmt::Display + fmt::Debug {
         self == &Self::tau_label()
     }
 
-    /// Returns true iff this label matches the given string label.
+    /// Returns true iff this label is exactly the action named `label`.
+    ///
+    /// A multi-action such as `a|b` matches neither `a` nor `b`; use [Self::hide]
+    /// to remove actions from a multi-action.
     fn matches_label(&self, label: &str) -> bool;
+
+    /// Applies the hide operator $\tau_I$ for the action names $I$ in `hidden`.
+    ///
+    /// Removes every action whose name is in `hidden`, and returns the tau
+    /// label when no action remains. So hiding `{a}` turns `a|b` into `b`, and
+    /// `a` into tau. The default implementation treats the label as a single
+    /// action.
+    fn hide(&self, hidden: &[String]) -> Self {
+        if hidden.iter().any(|name| self.matches_label(name)) {
+            Self::tau_label()
+        } else {
+            self.clone()
+        }
+    }
 
     /// Used for generating labels for the random LTSs
     fn from_index(i: usize) -> Self;
