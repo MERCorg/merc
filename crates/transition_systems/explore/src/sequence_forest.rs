@@ -193,7 +193,7 @@ where
         // One interning table per representable height. The height field is
         // `MAX_HEIGHT_BITS` wide, so heights range over `0..(1 << MAX_HEIGHT_BITS)`.
         let tables = (0..(1usize << MAX_HEIGHT_BITS))
-            .map(|_| ShardedHashMap::with_shards_and_hasher(FOREST_SHARDS, S::default()))
+            .map(|_| ShardedHashMap::with_hasher(S::default()))
             .collect();
         SequenceForest {
             nodes: ConcurrentAppendVec::new(),

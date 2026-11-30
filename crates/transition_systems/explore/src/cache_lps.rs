@@ -25,9 +25,6 @@ pub enum CachingStrategy {
     Local,
 }
 
-/// Number of shards in each summand's local cache.
-const CACHE_SHARDS: usize = 16;
-
 /// A wrapper around an [`LPS`] that caches summand enumeration results.
 ///
 /// The cache key for each summand is formed by projecting the state vector onto
@@ -110,7 +107,7 @@ impl<P: LPS> CacheLPS<P> {
                 read_positions: s.read_positions().to_vec(),
                 effect: s.effect().to_owned(),
                 strategy,
-                cache: ShardedHashMap::with_shards(CACHE_SHARDS),
+                cache: ShardedHashMap::new(),
                 forest: Arc::clone(&forest),
                 inner: Arc::clone(&inner),
                 hits: ShardedCounter::new(),
