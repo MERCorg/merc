@@ -79,7 +79,7 @@ fn function_update_template_text(arity: usize) -> String {
     format!(
         "type_var {}, {range_name};\n{}",
         domain_names.join(", "),
-        function_update_text(&domain_names, range_name)
+        function_update_text(&domain_names, range_name).expect("Writing to a String cannot fail")
     )
 }
 
@@ -103,7 +103,7 @@ fn build_function_update_template(text: &str, arity: usize) -> UntypedDataSpecif
 ///
 /// Uses the `@`-prefix reserved-name convention, so it can never collide with a
 /// user-declared map, constructor or variable of the same name.
-pub(crate) fn function_update_text(domain_names: &[String], range: &str) -> String {
+pub(crate) fn function_update_text(domain_names: &[String], range: &str) -> Result<String, fmt::Error> {
     let arity = domain_names.len();
     debug_assert!(arity > 0, "a function sort always has at least one domain sort");
 
@@ -146,66 +146,57 @@ pub(crate) fn function_update_text(domain_names: &[String], range: &str) -> Stri
     writeln!(
         spec,
         "map @func_update: {function_sort} # {domain_sorts} # {range} -> {function_sort};"
-    )
-    .expect("Writing to a String cannot fail");
+    )?;
     writeln!(
         spec,
         "    @func_update_stable: {function_sort} # {domain_sorts} # {range} -> {function_sort};"
-    )
-    .expect("Writing to a String cannot fail");
-    writeln!(spec, "    @is_not_an_update: {function_sort} -> Bool;").expect("Writing to a String cannot fail");
+    )?;
+    writeln!(spec, "    @is_not_an_update: {function_sort} -> Bool;")?;
     writeln!(
         spec,
         "    @if_always_else: Bool # {function_sort} # {function_sort} -> {function_sort};"
-    )
-    .expect("Writing to a String cannot fail");
+    )?;
 
-    writeln!(spec, "var").expect("Writing to a String cannot fail");
+    writeln!(spec, "var")?;
     for (i, argument_sort) in domain_names.iter().enumerate() {
-        writeln!(spec, "    @x{i}, @y{i}: {argument_sort};").expect("Writing to a String cannot fail");
+        writeln!(spec, "    @x{i}, @y{i}: {argument_sort};")?;
     }
-    writeln!(spec, "    @v, @w: {range};").expect("Writing to a String cannot fail");
-    writeln!(spec, "    @f: {domain_sorts} -> {range};").expect("Writing to a String cannot fail");
+    writeln!(spec, "    @v, @w: {range};")?;
+    writeln!(spec, "    @f: {domain_sorts} -> {range};")?;
 
     writeln!(
         spec,
         "eqn @is_not_an_update(@f) -> @func_update(@f,{x_args},@v) = \
          @if_always_else(@f({x_args}) == @v,@f,@func_update_stable(@f,{x_args},@v));"
-    )
-    .expect("Writing to a String cannot fail");
+    )?;
     writeln!(
         spec,
         "    @func_update(@func_update_stable(@f,{x_args},@w),{x_args},@v) = \
          @if_always_else(@f({x_args}) == @v,@f,@func_update_stable(@f,{x_args},@v));"
-    )
-    .expect("Writing to a String cannot fail");
+    )?;
     writeln!(
         spec,
         "    {y_lt_x} -> @func_update(@func_update_stable(@f,{y_args},@w), {x_args},@v) = \
          @func_update_stable(@func_update(@f,{x_args},@v),{y_args},@w);"
-    )
-    .expect("Writing to a String cannot fail");
+    )?;
     writeln!(
         spec,
         "    {x_lt_y} -> @func_update(@func_update_stable(@f,{y_args},@w), {x_args},@v) = \
          @if_always_else(@f({x_args}) == @v, \
          @func_update_stable(@f,{y_args},@w), \
          @func_update_stable(@func_update_stable(@f,{y_args},@w), {x_args},@v));"
-    )
-    .expect("Writing to a String cannot fail");
+    )?;
     writeln!(
         spec,
         "    {x_neq_y} -> @func_update_stable(@f,{x_args},@v)({y_args}) = @f({y_args});"
-    )
-    .expect("Writing to a String cannot fail");
-    writeln!(spec, "    @func_update_stable(@f,{x_args},@v)({x_args}) = @v;").expect("Writing to a String cannot fail");
+    )?;
+    writeln!(spec, "    @func_update_stable(@f,{x_args},@v)({x_args}) = @v;")?;
     writeln!(
         spec,
         "    @func_update(@f,{x_args},@v)({y_args}) = if({x_eq_y},@v,@f({y_args}));"
-    )
-    .expect("Writing to a String cannot fail");
+    )?;
 
-    spec
+    Ok(spec)
 }
 
 /// Generates the defining equations of a structured sort, following Appendix
@@ -260,7 +251,7 @@ pub(crate) fn structured_sort_equations(
     let mut vars = String::new();
     for (i, constructor) in constructors.iter().enumerate() {
         for (j, (_, sort)) in constructor.args.iter().enumerate() {
-            writeln!(vars, "    @x{i}_{j}, @y{i}_{j}: {sort};").expect("Writing to a String cannot fail");
+            writeln!(vars, "    @x{i}_{j}, @y{i}_{j}: {sort};")?;
         }
     }
 
@@ -271,12 +262,10 @@ pub(crate) fn structured_sort_equations(
     for (i, constructor) in constructors.iter().enumerate() {
         if let Some(recogniser) = &constructor.recogniser {
             let recogniser = &recogniser.node;
-            writeln!(eqns, "    {recogniser}({}) = true;", application(i, "@x"))
-                .expect("Writing to a String cannot fail");
+            writeln!(eqns, "    {recogniser}({}) = true;", application(i, "@x"))?;
             for j in 0..constructors.len() {
                 if j != i {
-                    writeln!(eqns, "    {recogniser}({}) = false;", application(j, "@x"))
-                        .expect("Writing to a String cannot fail");
+                    writeln!(eqns, "    {recogniser}({}) = false;", application(j, "@x"))?;
                 }
             }
         }
@@ -287,8 +276,7 @@ pub(crate) fn structured_sort_equations(
         for (j, (projection, _)) in constructor.args.iter().enumerate() {
             if let Some(projection) = projection {
                 let projection = &projection.node;
-                writeln!(eqns, "    {projection}({}) = @x{i}_{j};", application(i, "@x"))
-                    .expect("Writing to a String cannot fail");
+                writeln!(eqns, "    {projection}({}) = @x{i}_{j};", application(i, "@x"))?;
             }
         }
     }
@@ -308,8 +296,7 @@ pub(crate) fn structured_sort_equations(
             "    {} == {} = {equal};",
             application(i, "@x"),
             application(i, "@y")
-        )
-        .expect("Writing to a String cannot fail");
+        )?;
         for j in 0..constructors.len() {
             if j != i {
                 writeln!(
@@ -317,8 +304,7 @@ pub(crate) fn structured_sort_equations(
                     "    {} == {} = false;",
                     application(i, "@x"),
                     application(j, "@y")
-                )
-                .expect("Writing to a String cannot fail");
+                )?;
             }
         }
     }
@@ -336,8 +322,7 @@ pub(crate) fn structured_sort_equations(
             "    {} < {} = {less};",
             application(i, "@x"),
             application(i, "@y")
-        )
-        .expect("Writing to a String cannot fail");
+        )?;
         writeln!(
             eqns,
             "    less_total({}, {}) = {} < {};",
@@ -345,29 +330,24 @@ pub(crate) fn structured_sort_equations(
             application(i, "@y"),
             application(i, "@x"),
             application(i, "@y")
-        )
-        .expect("Writing to a String cannot fail");
+        )?;
         for j in 0..constructors.len() {
             if i < j {
-                writeln!(eqns, "    {} < {} = true;", application(i, "@x"), application(j, "@y"))
-                    .expect("Writing to a String cannot fail");
+                writeln!(eqns, "    {} < {} = true;", application(i, "@x"), application(j, "@y"))?;
                 writeln!(
                     eqns,
                     "    less_total({}, {}) = true;",
                     application(i, "@x"),
                     application(j, "@y")
-                )
-                .expect("Writing to a String cannot fail");
+                )?;
             } else if i > j {
-                writeln!(eqns, "    {} < {} = false;", application(i, "@x"), application(j, "@y"))
-                    .expect("Writing to a String cannot fail");
+                writeln!(eqns, "    {} < {} = false;", application(i, "@x"), application(j, "@y"))?;
                 writeln!(
                     eqns,
                     "    less_total({}, {}) = false;",
                     application(i, "@x"),
                     application(j, "@y")
-                )
-                .expect("Writing to a String cannot fail");
+                )?;
             }
         }
     }
@@ -384,28 +364,25 @@ pub(crate) fn structured_sort_equations(
             "    {} <= {} = {less_equal};",
             application(i, "@x"),
             application(i, "@y")
-        )
-        .expect("Writing to a String cannot fail");
+        )?;
         for j in 0..constructors.len() {
             if i < j {
-                writeln!(eqns, "    {} <= {} = true;", application(i, "@x"), application(j, "@y"))
-                    .expect("Writing to a String cannot fail");
+                writeln!(eqns, "    {} <= {} = true;", application(i, "@x"), application(j, "@y"))?;
             } else if i > j {
                 writeln!(
                     eqns,
                     "    {} <= {} = false;",
                     application(i, "@x"),
                     application(j, "@y")
-                )
-                .expect("Writing to a String cannot fail");
+                )?;
             }
         }
     }
 
     if vars.is_empty() {
-        write!(spec, "eqn\n{eqns}").expect("Writing to a String cannot fail");
+        write!(spec, "eqn\n{eqns}")?;
     } else {
-        write!(spec, "var\n{vars}eqn\n{eqns}").expect("Writing to a String cannot fail");
+        write!(spec, "var\n{vars}eqn\n{eqns}")?;
     }
 
     // Named after the first constructor so a parse-error render reads as "the

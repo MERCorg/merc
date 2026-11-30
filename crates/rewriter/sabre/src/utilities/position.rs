@@ -129,21 +129,17 @@ impl<'a> Iterator for PositionIterator<'a> {
     type Item = (ATermRef<'a>, ExplicitPosition);
 
     fn next(&mut self) -> Option<Self::Item> {
-        if self.queue.is_empty() {
-            None
-        } else {
-            // Get a subterm to inspect
-            let (term, pos) = self.queue.pop_front().expect("The queue is not empty, checked above");
+        // Get a subterm to inspect
+        let (term, pos) = self.queue.pop_front()?;
 
-            // Put subterms in the queue
-            for (i, argument) in term.arguments().enumerate() {
-                let mut new_position = pos.clone();
-                new_position.indices.push(i + 1);
-                self.queue.push_back((argument, new_position));
-            }
-
-            Some((term, pos))
+        // Put subterms in the queue
+        for (i, argument) in term.arguments().enumerate() {
+            let mut new_position = pos.clone();
+            new_position.indices.push(i + 1);
+            self.queue.push_back((argument, new_position));
         }
+
+        Some((term, pos))
     }
 }
 

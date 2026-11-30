@@ -123,14 +123,10 @@ impl NaiveRewriter {
 
                     // Check equivalence of subterms for non-linear patterns
                     'ec_check: for ec in &ema.equivalence_classes {
-                        if ec.positions.len() > 1 {
-                            let mut iter_pos = ec.positions.iter();
-                            let first_pos = iter_pos
-                                .next()
-                                .expect("An equivalence class with more than one position has a first position");
+                        if let Some((first_pos, other_positions)) = ec.positions.split_first() {
                             let first_term = t.get_data_position(first_pos);
 
-                            for other_pos in iter_pos {
+                            for other_pos in other_positions {
                                 let other_term = t.get_data_position(other_pos);
                                 if first_term != other_term {
                                     conditions_hold = false;
@@ -147,16 +143,12 @@ impl NaiveRewriter {
                 }
 
                 // If there is no pattern match we check if the transition has a destination state
-                if transition.destinations.is_empty() {
+                let Some((_, destination)) = transition.destinations.first() else {
                     // If there is no destination state there is no pattern match
                     return None;
-                }
+                };
 
-                state_index = transition
-                    .destinations
-                    .first()
-                    .expect("A transition with destinations has a first destination")
-                    .1;
+                state_index = *destination;
             }
         }
     }

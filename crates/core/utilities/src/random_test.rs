@@ -57,6 +57,8 @@ where
     // Propagate a worker panic so a failing assertion fails the test instead of
     // being silently swallowed.
     for thread in threads {
-        thread.join().expect("A worker thread panicked");
+        if let Err(payload) = thread.join() {
+            std::panic::resume_unwind(payload);
+        }
     }
 }

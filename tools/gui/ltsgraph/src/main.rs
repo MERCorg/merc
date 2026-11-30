@@ -260,16 +260,16 @@ async fn run() -> Result<(), MercError> {
                     }
                 }
 
-                // Request the canvas to be updated.
+                // Request the canvas to be updated. This fails when the event loop has already
+                // terminated during shutdown, in which case there is nothing left to update.
                 let app_weak = app_weak.clone();
-                invoke_from_event_loop(move || {
+                let _ = invoke_from_event_loop(move || {
                     if let Some(app) = app_weak.upgrade() {
                         // Update the canvas
                         app.global::<Settings>()
                             .set_refresh(!app.global::<Settings>().get_refresh());
                     };
-                })
-                .expect("The event loop is running");
+                });
 
                 Ok(false)
             },

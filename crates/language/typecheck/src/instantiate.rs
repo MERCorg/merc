@@ -218,7 +218,7 @@ fn function_update(
         .collect::<Vec<_>>()
         .join(" # ");
     let domain_names: Vec<String> = domain.iter().map(SortExpression::to_string).collect();
-    let text = function_update_text(&domain_names, &range.to_string());
+    let text = function_update_text(&domain_names, &range.to_string()).expect("Writing to a String cannot fail");
     let id = sources.add_virtual(
         format!("<generated>/function_update({domain_sorts} -> {range}).mcrl2"),
         text,

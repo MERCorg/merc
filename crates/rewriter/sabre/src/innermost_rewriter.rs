@@ -575,16 +575,12 @@ fn find_match<'a, E: Enumerator>(
             }
 
             // If there is no pattern match we check if the transition has a destination state
-            if transition.destinations.is_empty() {
+            let Some((_, destination)) = transition.destinations.first() else {
                 // If there is no destination state there is no pattern match
                 return None;
-            }
+            };
 
-            state_index = transition
-                .destinations
-                .first()
-                .expect("A transition with destinations has a first destination")
-                .1;
+            state_index = *destination;
         }
     }
 }

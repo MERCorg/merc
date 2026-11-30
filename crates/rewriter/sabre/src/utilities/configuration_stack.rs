@@ -209,12 +209,11 @@ impl<'a> ConfigurationStack<'a> {
     /// Grow a Configuration with index c. tr_slice contains the hypertransition to possibly multiple states
     pub(crate) fn grow(&mut self, pool: &mut SharedTermStack, c: usize, tr_slice: &'a [(DataPosition, usize)]) {
         // Pick the first transition to grow the stack
-        let (pos, des) = tr_slice
-            .first()
+        let ((pos, des), tr_slice) = tr_slice
+            .split_first()
             .expect("A hypertransition has at least one destination");
 
         // If there are more transitions store the remaining on the side stack
-        let tr_slice: &[(DataPosition, usize)] = &(tr_slice)[1..];
         if !tr_slice.is_empty() {
             self.side_branch_stack.push(SideInfo {
                 corresponding_configuration: c,
@@ -370,16 +369,9 @@ impl<'a> ConfigurationStack<'a> {
 
     /// Returns a SideInfoType object if there is side info for the configuration with index 'leaf_index'
     pub(crate) fn pop_side_branch_leaf(stack: &mut Vec<SideInfo<'a>>, leaf_index: usize) -> Option<SideInfoType<'a>> {
-        let should_pop = match stack.last() {
-            None => false,
-            Some(si) => si.corresponding_configuration == leaf_index,
-        };
-
-        if should_pop {
-            Some(stack.pop().expect("The stack is not empty when a leaf is popped").info)
-        } else {
-            None
-        }
+        stack
+            .pop_if(|si| si.corresponding_configuration == leaf_index)
+            .map(|si| si.info)
     }
 }
 

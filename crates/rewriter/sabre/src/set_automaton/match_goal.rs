@@ -29,18 +29,13 @@ impl MatchGoal {
     /// of a list of match goals.
     pub fn greatest_common_prefix(goals: &[MatchGoal]) -> DataPosition {
         // gcp is empty if there are no match goals
-        if goals.is_empty() {
+        let Some(first) = goals.first() else {
             return DataPosition::empty();
-        }
+        };
 
         // Initialise the prefix with the first match goal, can only shrink afterwards
-        let first_match_pos = &goals
-            .first()
-            .expect("There is at least one match goal")
-            .announcement
-            .position;
-        let mut gcp_length = first_match_pos.len();
-        let prefix = first_match_pos;
+        let prefix = &first.announcement.position;
+        let mut gcp_length = prefix.len();
 
         for g in goals {
             // Compare up to gcp_length or the length of the announcement position
@@ -71,19 +66,8 @@ impl MatchGoal {
         for goal in &mut goals {
             // update match announcement
             goal.announcement.position = DataPosition::new(&goal.announcement.position.indices()[len..]);
-            for mo_index in 0..goal.obligations.len() {
-                let shortened = DataPosition::new(
-                    &goal
-                        .obligations
-                        .get(mo_index)
-                        .expect("The obligation index is in range")
-                        .position
-                        .indices()[len..],
-                );
-                goal.obligations
-                    .get_mut(mo_index)
-                    .expect("The obligation index is in range")
-                    .position = shortened;
+            for obligation in &mut goal.obligations {
+                obligation.position = DataPosition::new(&obligation.position.indices()[len..]);
             }
         }
         goals
@@ -146,20 +130,13 @@ impl MatchGoal {
 fn partition_by_position(goals: &[MatchGoal]) -> Vec<Vec<MatchGoal>> {
     // Create a mapping from positions to goals, goals are represented with an index
     // on function parameter goals
-    let mut position_to_goals = HashMap::new();
+    let mut position_to_goals: HashMap<&DataPosition, Vec<usize>> = HashMap::new();
     for (i, g) in goals.iter().enumerate() {
-        if !position_to_goals.contains_key(&g.announcement.position) {
-            position_to_goals.insert(g.announcement.position.clone(), vec![i]);
-        } else {
-            let vec = position_to_goals
-                .get_mut(&g.announcement.position)
-                .expect("The position was inserted above");
-            vec.push(i);
-        }
+        position_to_goals.entry(&g.announcement.position).or_default().push(i);
     }
 
     // Sort the positions. They are now in depth first order.
-    let mut all_positions: Vec<DataPosition> = position_to_goals.keys().cloned().collect();
+    let mut all_positions: Vec<(&DataPosition, Vec<usize>)> = position_to_goals.into_iter().collect();
     all_positions.sort_unstable();
 
     // Compute the partitions, finished when all positions are processed
@@ -167,12 +144,11 @@ fn partition_by_position(goals: &[MatchGoal]) -> Vec<Vec<MatchGoal>> {
     let mut p_index = 0; // position index
     while p_index < all_positions.len() {
         // Start the partition with a position
-        let p = &all_positions[p_index];
+        let (p, indices) = &all_positions[p_index];
         let mut goals_in_partition = vec![];
 
         // put the goals with position p in the partition
-        let g = position_to_goals.get(p).expect("Every position has at least one goal");
-        for i in g {
+        for i in indices {
             goals_in_partition.push(goals[*i].clone());
         }
 
@@ -181,12 +157,9 @@ fn partition_by_position(goals: &[MatchGoal]) -> Vec<Vec<MatchGoal>> {
         // all subsequent positions will also not be comparable.
         // Moreover, all positions in the partition are related to p. p is the highest in the partition.
         p_index += 1;
-        while p_index < all_positions.len() && MatchGoal::pos_comparable(p, &all_positions[p_index]) {
+        while p_index < all_positions.len() && MatchGoal::pos_comparable(p, all_positions[p_index].0) {
             // Put the goals with position all_positions[p_index] in the partition
-            let g = position_to_goals
-                .get(&all_positions[p_index])
-                .expect("Every position has at least one goal");
-            for i in g {
+            for i in &all_positions[p_index].1 {
                 goals_in_partition.push(goals[*i].clone());
             }
             p_index += 1;

@@ -232,10 +232,8 @@ impl<M> SetAutomaton<M> {
         // Pick a state to explore
         while let Some(s_index) = queue.pop_front() {
             for (symbol, arity) in &symbols {
-                let (mut announcements, pos_to_goals) = states
-                    .get(s_index)
-                    .expect("The state index refers to an existing state")
-                    .derive_transition(symbol, *arity, &supported_rules, apma);
+                let (mut announcements, pos_to_goals) =
+                    states[s_index].derive_transition(symbol, *arity, &supported_rules, apma);
 
                 announcements.sort_by(|ma1, ma2| ma1.position.cmp(&ma2.position));
 
@@ -247,16 +245,9 @@ impl<M> SetAutomaton<M> {
                     // Match goals need to be sorted so that we can easily check whether a state with a certain
                     // set of match goals already exists.
                     if let GoalsOrInitial::Goals(goals) = goals_or_initial {
-                        // This code cannot be replaced by the entry since contains_key takes a reference.
-                        #[allow(clippy::map_entry)]
-                        if map_goals_state.contains_key(&goals) {
+                        if let Some(&state) = map_goals_state.get(&goals) {
                             // The destination state already exists
-                            destinations.push((
-                                pos,
-                                *map_goals_state
-                                    .get(&goals)
-                                    .expect("The destination state exists, checked above"),
-                            ))
+                            destinations.push((pos, state))
                         } else if !goals.is_empty() {
                             // The destination state does not yet exist, create it
                             let new_state = State::new(goals.clone());
@@ -689,39 +680,22 @@ impl State {
 
     /// Create a state from a set of match goals
     fn new(goals: Vec<MatchGoal>) -> State {
-        // The label of the state is taken from a match obligation of a root match goal.
-        let mut label: Option<DataPosition> = None;
-
-        // Go through all match goals until a root match goal is found
-        for goal in &goals {
-            if goal.announcement.position.is_empty() {
-                // Find the shortest match obligation position.
-                // This design decision was taken as it presumably has two advantages.
-                // 1. Patterns that overlap will be more quickly distinguished, potentially decreasing
-                // the size of the automaton.
-                // 2. The average lookahead may be shorter.
-                if label.is_none() {
-                    label = Some(
-                        goal.obligations
-                            .first()
-                            .expect("A match goal has at least one obligation")
-                            .position
-                            .clone(),
-                    );
-                }
-
-                for obligation in &goal.obligations {
-                    if let Some(l) = &label
-                        && &obligation.position < l
-                    {
-                        label = Some(obligation.position.clone());
-                    }
-                }
-            }
-        }
+        // The label of the state is the smallest position of the match obligations of the root match goals.
+        // This design decision was taken as it presumably has two advantages.
+        // 1. Patterns that overlap will be more quickly distinguished, potentially decreasing
+        // the size of the automaton.
+        // 2. The average lookahead may be shorter.
+        let label = goals
+            .iter()
+            .filter(|goal| goal.announcement.position.is_empty())
+            .flat_map(|goal| &goal.obligations)
+            .map(|obligation| &obligation.position)
+            .min()
+            .expect("A state has a root match goal, which has at least one obligation")
+            .clone();
 
         State {
-            label: label.expect("At least one match goal determines the label"),
+            label,
             match_goals: goals,
         }
     }

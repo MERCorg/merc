@@ -162,8 +162,7 @@ pub fn refine_bisimulation<L: TransitionLabel>(
     loop {
         // Check if B_i is stable w.r.t. all the transition relations. When an unstable group is
         // found, save it along with the precomputed B_i(p', b2) for use in the splitting step.
-        let mut unstable_group: Option<&SummandGroupBdd> = None;
-        let mut unstable_blocks_p_prime_b_prime: Option<BDDFunction> = None;
+        let mut unstable_group: Option<(&SummandGroupBdd, BDDFunction)> = None;
 
         for group in &split_groups {
             // Forall b, p, p', q: B_i(p, b) and B_i(q, b) and Ta(p, p') implies exists b', q': Ta(q, q') and B_i(p', b') and B_i(q', b')
@@ -194,17 +193,14 @@ pub fn refine_bisimulation<L: TransitionLabel>(
                 .satisfiable();
 
             if !group_stable {
-                unstable_group = Some(group);
-                unstable_blocks_p_prime_b_prime = Some(blocks_p_prime_b_prime);
+                unstable_group = Some((group, blocks_p_prime_b_prime));
                 break;
             }
         }
 
-        let Some(group) = unstable_group else {
+        let Some((group, blocks_p_prime_b_prime)) = unstable_group else {
             return Ok((blocks, b_variables));
         };
-        let blocks_p_prime_b_prime = unstable_blocks_p_prime_b_prime
-            .expect("The unstable blocks are present whenever an unstable group was found");
 
         // Introduce new b and b' variables.
         let mut b_vars = manager_ref
