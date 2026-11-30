@@ -23,21 +23,38 @@ the crate or tool you work on; a `cargo run --bin merc-lps` from the root fails 
   workspaces after such a change.
 - Release builds carry line tables (`debug = "line-tables-only"`), so they can be profiled directly.
 
+## Tests
+
+Prefer randomized tests with `merc_utilities::random_test`, which assert the postcondition over
+arbitrary inputs; `MERC_SEED=<seed>` reproduces a failure. They are far too slow for miri: mark them
+`#[cfg_attr(miri, ignore)]` and add a small deterministic test of the same postcondition.
+
+## When instructions and code disagree
+
+If these instructions name a file, command or item that does not exist, or describe the code
+differently from how it is, follow the code and list each mismatch in your final reply. This does
+not apply to rules, contracts and specifications: code that violates one of those is a defect to
+report, not a reason to ignore the rule.
+
 ## Skills and agents
 
-Task-specific instructions live in [`.agents/skills`](.agents/skills). Not every agent discovers
-that directory by itself, so read the matching `SKILL.md` before you start such a task.
+Task-specific instructions are skills in `.agents/skills/<name>/SKILL.md`, and subagent
+definitions are in `.agents/agents/<name>.md`. Do not rely on your harness having loaded them:
 
-| Skill | Use for |
-|---|---|
-| [check](.agents/skills/check/SKILL.md) | build, tests, formatting (nightly rustfmt), clippy and cargo deny, as CI runs them |
-| [run-tools](.agents/skills/run-tools/SKILL.md) | building and running the command-line tools on the bundled examples |
-| [benchmark](.agents/skills/benchmark/SKILL.md) | the criterion benchmarks and before/after comparisons |
-| [unsafe-verify](.agents/skills/unsafe-verify/SKILL.md) | miri, loom, kani and the sanitizers for unsafe or concurrent code |
-| [review](.agents/skills/review/SKILL.md) | critical review of a diff, PR, commit or design |
-| [documentation](.agents/skills/documentation/SKILL.md) | where documentation for a change belongs |
+- At the start of a task, list the skills with their descriptions, for example
+  `grep -H "^description:" .agents/skills/*/SKILL.md`. Read the `SKILL.md` of every skill whose
+  description matches the task before you start, and follow it.
+- When a task calls for one of the subagents and your harness has not registered it, give a
+  general-purpose subagent the definition file as its instructions.
+- Bridges for a specific harness, such as a `CLAUDE.md` or links in `.claude/`, are optional and
+  local. One of the skills describes them. Never commit them.
 
-Subagent definitions are in [`.agents/agents`](.agents/agents):
-[implementor](.agents/agents/implementor.md) and [review-adversary](.agents/agents/review-adversary.md).
-If your harness cannot register them as subagents, give a general-purpose subagent the file as its
-instructions.
+## Related repositories
+
+- [merc-website](https://github.com/MERCorg/merc-website), served at
+  <https://mercorg.github.io/merc-website/>: definitions, algorithms and correctness arguments.
+- [merc-verified](https://github.com/MERCorg/merc-verified): Lean statements and proofs.
+
+Changes to them are made and committed in those repositories, which have their own `AGENTS.md`.
+Local checkouts, when present, are conventionally sibling directories (`../merc-website`,
+`../merc-verified`). Without one, read the published website or the sources on GitHub.

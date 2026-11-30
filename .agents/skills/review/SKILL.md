@@ -39,11 +39,11 @@ Where the `rust-analyzer` and `repowise` MCP servers are connected, prefer them 
 
 A finding is only confirmed when it fails executably. For every defect you intend to report, write a minimal test that fails on the reviewed code and would pass once fixed.
 
-Prefer a randomized test (`merc_utilities::random_test`, seed reproducible via `MERC_SEED=<seed>`) over a single hard-coded example when possible: it forces the postcondition to be written as an explicit assertion over arbitrary inputs instead of one memorized output. Tests that must run under miri are the exception — keep those small and deterministic (randomized stress tests are far too slow for miri), asserting the same postcondition on a tiny case.
+Prefer a randomized test over a single hard-coded example, except under miri (see "Tests" in `AGENTS.md`): it forces the postcondition to be written as an explicit assertion over arbitrary inputs instead of one memorized output.
 
 - **Logic bugs** — add a `#[test]` in the affected crate encoding the failure scenario, and show it failing: `cargo nextest run -p <crate> <test-name>` (or `cargo test`).
-- **Undefined behaviour in unsafe code** — write a test that exercises the suspect path and run it under miri with the CI flags: `MIRIFLAGS="-Zmiri-disable-isolation --cfg chacha20_force_soft" cargo +nightly miri test -p <crate> <test-name>`. A miri error report is proof; quote it.
-- **Data races / interleaving bugs** — write a loom test in the crate's loom-gated tests and run it with `RUSTFLAGS="--cfg loom" cargo test --release <test-name>`.
+- **Undefined behaviour in unsafe code** — write a test that exercises the suspect path and run it under miri with the CI flags: `cargo +nightly xtask miri test -p <crate> <test-name>`. A miri error report is proof; quote it.
+- **Data races / interleaving bugs** — write a loom test in the crate's loom-gated tests and run it with `cargo xtask loom test --release -p <crate> <test-name>`.
 
 The same test becomes the regression test committed alongside the fix — do not delete it after demonstrating the failure. If you cannot make the defect fail in a test, report the finding as *plausible but not demonstrated*, never as confirmed.
 

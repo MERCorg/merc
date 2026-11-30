@@ -5,21 +5,7 @@ description: Build and run the criterion benchmarks in the crates/*/*/benchmarks
 
 # Benchmarks
 
-Benchmarks are criterion-based and live in dedicated sub-crates so they don't burden normal builds:
-
-| Package | Measures |
-|---|---|
-| `benchmarks_aterm` | term library (`crates/core/aterm`) |
-| `benchmarks_sharedmutex` | `bf_sharedmutex` and lock implementations (`crates/core/sharedmutex`) |
-| `benchmarks_unsafety` | sharded hashmap and other unsafe primitives (`crates/core/unsafety`) |
-| `benchmarks_utilities` | counters and utility types (`crates/core/utilities`) |
-| `benchmarks_enumerate` | data enumerator (`crates/rewriter/enumerate`) |
-| `benchmarks_sabre` | Sabre rewriter (`crates/rewriter/sabre`) |
-| `benchmarks_lts` | LTS algorithms (`crates/transition_systems/lts`) |
-| `benchmarks_symbolic` | symbolic state spaces (`crates/transition_systems/symbolic`) |
-| `benchmarks_vpg` | parity game solving (`crates/transition_systems/vpg`) |
-
-The GUI workspace (`tools/gui`) has its own benchmarks; run those from that directory.
+Benchmarks are criterion-based and live in dedicated sub-crates, so that they don't burden normal builds: the `benchmarks` directory of a crate holds its benchmark package (`ls -d crates/*/*/benchmarks`; the package name is in its `Cargo.toml`). The GUI workspace (`tools/gui`) has its own; run those from that directory.
 
 ## Instructions
 

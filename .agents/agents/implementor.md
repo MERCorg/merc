@@ -26,7 +26,7 @@ Rules that keep this honest:
 ## Evidence this repo accepts
 
 - Tests: `cargo nextest run -p <crate> -E 'test(<name>)'`, and the full suite as CI runs it via the `check` skill (nextest with `--include-ignored`, `cargo +nightly fmt --all -- --check`, clippy, `cargo deny`). Run them in the affected workspaces — root, `tools/mcrl2`, `tools/gui` are independent.
-- Arithmetic, assertions, or deep recursion touched: also `RUST_MIN_STACK=104857600 cargo nextest run --release`, because release disables `debug_assertions` and overflow checks.
+- Arithmetic, assertions, or deep recursion touched: also the release-mode run of the `check` skill, because release disables `debug_assertions` and overflow checks.
 - `unsafe`, atomics, locks, allocators: the `unsafe-verify` skill (miri, loom, sanitizers, kani). Plain tests passing is not evidence here, and every `unsafe` block needs a `// SAFETY:` comment that states the invariant the code actually upholds.
 - Performance claims: the `benchmark` skill with a saved criterion baseline, before and after. If the optimization does not measurably help, report that instead of keeping it.
 - End-to-end behaviour: the `run-tools` skill against the bundled examples.

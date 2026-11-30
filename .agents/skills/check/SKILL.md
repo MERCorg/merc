@@ -5,17 +5,9 @@ description: Run the merc validation suite (build, tests, formatting, clippy, ca
 
 # Validate changes
 
-The repository contains **three independent cargo workspaces**. A change is only fully checked when the affected workspaces all pass:
-
-| Workspace | Directory | Contents |
-|---|---|---|
-| root | repository root | all `crates/*` and the `merc-lts`, `merc-rewrite`, `merc-sym`, `merc-vpg` tools |
-| mCRL2 | `tools/mcrl2` | `merc-lps`, `merc-pbes` and their crates |
-| GUI | `tools/gui` | `merc-ltsgraph` (needs `libfontconfig1-dev`, `libfreetype6-dev` on Linux) |
+The repository contains **three independent cargo workspaces**, listed with their directories in `AGENTS.md`. A change is only fully checked when the affected workspaces all pass.
 
 For a change scoped to one crate, run tests for that crate first (`-p <crate>`), then the workspace-wide checks before committing.
-
-The `tools/mcrl2` and `tools/gui` workspaces each have a `.cargo/config.toml` setting `target-dir = "../../target"`, so their builds already land in the shared root `target/` directory. Never pass an explicit `--target-dir` (or set `CARGO_TARGET_DIR`) when building in those workspaces — it overrides that shared location and produces a second, duplicate build of every dependency.
 
 ## Instructions
 

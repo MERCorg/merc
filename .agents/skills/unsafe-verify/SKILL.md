@@ -10,9 +10,9 @@ Plain tests are not sufficient evidence for `unsafe` or lock-free code in this r
 Which verifier applies:
 
 - **miri** — any `unsafe` code (undefined behaviour, aliasing, leaks).
-- **loom** — concurrency permutations; loom-gated tests live in `crates/core/sharedmutex` and `crates/core/unsafety`.
+- **loom** — concurrency permutations; find the loom-gated tests with `grep -rl loom crates --include=*.rs`.
 - **sanitizers** — ASan for memory errors, TSan for data races, on the real (non-interpreted) build.
-- **kani** — proof harnesses in `crates/core/unsafety` and `crates/core/number`.
+- **kani** — proof harnesses; find them with `grep -rl kani::proof crates --include=*.rs`.
 
 ## Instructions
 
@@ -21,20 +21,19 @@ Which verifier applies:
 Needs nightly with the `miri` and `rust-src` components (`rustup +nightly component add miri rust-src`):
 
 ```bash
-MIRIFLAGS="-Zmiri-disable-isolation --cfg chacha20_force_soft" \
-  cargo +nightly miri nextest run --no-fail-fast -p <crate>
+cargo +nightly xtask miri nextest run --no-fail-fast -p <crate>
 ```
 
-(`cargo +nightly miri test -p <crate>` works without nextest.) Note that CI deliberately does **not** pass `--include-ignored` to miri — long-running ignored tests stay excluded — so do not add it here either. Miri is very slow; do not run it workspace-wide unless asked.
+The xtask sets the `MIRIFLAGS` that CI uses. (`cargo +nightly xtask miri test -p <crate>` works without nextest.) Note that CI deliberately does **not** pass `--include-ignored` to miri — long-running ignored tests stay excluded — so do not add it here either. Miri is very slow; do not run it workspace-wide unless asked.
 
-When writing tests for unsafe code, prefer tests that state the postcondition explicitly as an assertion rather than comparing against one memorized output: randomized tests (`merc_utilities::random_test`, seed reproducible via `MERC_SEED=<seed>`) where possible, or small deterministic tests for miri — randomized stress tests are far too slow under miri and are marked `#[cfg_attr(miri, ignore)]`, so give miri its own small tests of the same postcondition (see `crates/core/aterm/tests/miri_aterm.rs` for the pattern).
+When writing tests for unsafe code, state the postcondition as an assertion instead of comparing against one memorized output, and give miri its own small deterministic test (see "Tests" in `AGENTS.md`; `crates/core/aterm/tests/miri_aterm.rs` shows the pattern).
 
 ### Loom
 
 Loom tests are behind `--cfg loom` and named with `loom`; CI runs them in release mode:
 
 ```bash
-RUSTFLAGS="--cfg loom" cargo nextest run --no-fail-fast --release -- --include-ignored loom
+cargo xtask loom nextest run --no-fail-fast --release -- --include-ignored loom
 ```
 
 ### Sanitizers (via xtask)
@@ -50,10 +49,10 @@ Everything after `address-sanitizer`/`thread-sanitizer` is passed through to car
 
 ### Kani
 
-CI proves the harnesses in `crates/core/unsafety` and `crates/core/number`. Locally, only if [Kani](https://model-checking.github.io/kani/) is installed; run in the crate directory:
+Only if [Kani](https://model-checking.github.io/kani/) is installed; run it in the directory of the crate with the harnesses. `.github/workflows/test_kani.yml` lists the crates that CI proves:
 
 ```bash
-cd crates/core/unsafety && cargo kani   # likewise crates/core/number
+cd crates/core/unsafety && cargo kani
 ```
 
 ### Reporting
