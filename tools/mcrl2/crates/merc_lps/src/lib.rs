@@ -26,7 +26,6 @@ pub use cfg_lps::CfgMetrics;
 pub use cfg_lps::SummandCfgMetrics;
 pub use convert_data_specification::convert_data_specification;
 pub use explore_explicit::ExplicitLinearProcessSpecification;
-pub use explore_explicit::LtsMultiActionAdapter;
 pub use explore_explicit::Mcrl2MultiActionLabel;
 pub use explore_explicit::explore_lps_explicit;
 pub use explore_explicit::explore_lps_explicit_parallel;

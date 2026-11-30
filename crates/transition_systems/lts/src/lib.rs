@@ -45,6 +45,7 @@ pub use io_lts::LtsStateLabels;
 pub use io_lts::read_lts;
 pub use io_lts::write_lts;
 pub use io_lts_stream::LtsStream;
+pub use io_lts_stream::LtsTermLabel;
 pub use labelled_transition_system::LabelledTransitionSystem;
 pub use labelled_transition_system::LtsMetrics;
 pub use lts::AsGraph;

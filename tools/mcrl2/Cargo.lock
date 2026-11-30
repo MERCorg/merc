@@ -1026,6 +1026,7 @@ dependencies = [
  "clap",
  "log",
  "mcrl2",
+ "merc_aterm",
  "merc_data",
  "merc_explore",
  "merc_io",

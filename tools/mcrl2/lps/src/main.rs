@@ -43,7 +43,6 @@ use mcrl2::read_lps_text;
 use mcrl2::set_reporting_level;
 use mcrl2::verbosity_to_log_level;
 
-use merc_lps::LtsMultiActionAdapter;
 use merc_lps::Mcrl2MultiActionLabel;
 use merc_lps::convert_data_specification;
 use merc_lps::explore_lps_explicit;
@@ -391,7 +390,7 @@ fn handle_explore_explicit_lts(
     let stream = LtsStream::new(File::create(output)?, &data_spec)?;
 
     if args.threads > 1 {
-        let mut builder = MutexLtsBuilder::new(LtsMultiActionAdapter::new(stream));
+        let mut builder = MutexLtsBuilder::new(stream);
         explore_lps_explicit_parallel(
             &mut builder,
             lps,
@@ -402,7 +401,7 @@ fn handle_explore_explicit_lts(
             timing,
         )?;
     } else {
-        let mut builder = LtsMultiActionAdapter::new(stream);
+        let mut builder = stream;
         explore_lps_explicit(
             &mut builder,
             lps,

@@ -1,4 +1,3 @@
-use std::borrow::Borrow;
 use std::cell::Cell;
 use std::fmt;
 use std::hash::Hash;
@@ -39,8 +38,8 @@ use merc_lts::DedupTransitions;
 use merc_lts::LtsAction;
 use merc_lts::LtsBuilder;
 use merc_lts::LtsMultiAction;
+use merc_lts::LtsTermLabel;
 use merc_lts::PerStateDedup;
-use merc_lts::StateIndex;
 use merc_lts::TransitionLabel;
 use merc_unsafety::ConcurrentIndexedSet;
 use merc_utilities::MercError;
@@ -353,64 +352,11 @@ impl Mcrl2MultiActionLabel {
     }
 }
 
-/// Adapts an [`LtsBuilder<LtsMultiAction<LtsAction>>`] into one that accepts
-/// [`Mcrl2MultiActionLabel`]s, converting each one via
-/// [`Mcrl2MultiActionLabel::to_lts_multi_action`] as it is added.
-///
-/// This lets a typed builder such as [`merc_lts::LtsStream`] — which only understands the
-/// binary `.lts` format's typed multi-actions — receive the untyped mCRL2 multi-actions the
-/// explorer produces directly, streaming the conversion transition by transition instead of
-/// converting the whole LTS after materialising it in memory.
-pub struct LtsMultiActionAdapter<B> {
-    inner: B,
-}
-
-impl<B> LtsMultiActionAdapter<B> {
-    /// Wraps `inner`, a builder over the typed `.lts` multi-action representation.
-    pub fn new(inner: B) -> Self {
-        Self { inner }
-    }
-}
-
-impl<B: LtsBuilder<LtsMultiAction<LtsAction>>> LtsBuilder<Mcrl2MultiActionLabel> for LtsMultiActionAdapter<B> {
-    type LTS = B::LTS;
-
-    fn add_transition<Q>(&mut self, from: StateIndex, label: &Q, to: StateIndex) -> Result<(), MercError>
-    where
-        Mcrl2MultiActionLabel: Borrow<Q>,
-        Q: ?Sized + ToOwned<Owned = Mcrl2MultiActionLabel> + Eq + Hash,
-    {
-        let converted = label.to_owned().to_lts_multi_action()?;
-        self.inner.add_transition(from, &converted, to)
-    }
-
-    fn finish(&mut self, initial_state: StateIndex) -> Result<Self::LTS, MercError> {
-        self.inner.finish(initial_state)
-    }
-
-    fn num_of_transitions(&self) -> usize {
-        self.inner.num_of_transitions()
-    }
-
-    fn num_of_states(&self) -> usize {
-        self.inner.num_of_states()
-    }
-
-    fn require_num_of_states(&mut self, num_states: usize) {
-        self.inner.require_num_of_states(num_states)
-    }
-}
-
-impl<B: ConcurrentLtsBuilder<LtsMultiAction<LtsAction>>> ConcurrentLtsBuilder<Mcrl2MultiActionLabel>
-    for LtsMultiActionAdapter<B>
-{
-    fn add_transition_shared<Q>(&self, from: StateIndex, label: &Q, to: StateIndex) -> Result<(), MercError>
-    where
-        Mcrl2MultiActionLabel: Borrow<Q>,
-        Q: ?Sized + ToOwned<Owned = Mcrl2MultiActionLabel> + Eq + Hash,
-    {
-        let converted = label.to_owned().to_lts_multi_action()?;
-        self.inner.add_transition_shared(from, &converted, to)
+impl LtsTermLabel for Mcrl2MultiActionLabel {
+    /// Converts through [`Mcrl2MultiActionLabel::to_lts_multi_action`], which goes through the FFI
+    /// and rebuilds the term twice. [`merc_lts::LtsStream`] does this once per distinct label.
+    fn to_lts_term(&self) -> Result<merc_aterm::ATerm, MercError> {
+        self.to_lts_multi_action()?.to_mcrl2_aterm()
     }
 }
 

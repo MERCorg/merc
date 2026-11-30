@@ -7,24 +7,46 @@ use std::io::Write;
 
 use merc_aterm::ATerm;
 use merc_aterm::ATermList;
+use merc_aterm::ATermSend;
 use merc_aterm::ATermStreamable;
 use merc_aterm::ATermWrite;
 use merc_aterm::BinaryATermWriter;
+use merc_aterm::Term;
 use merc_data::Mcrl2DataSpecification;
 use merc_utilities::MercError;
+use rustc_hash::FxHashMap;
 
 use crate::LtsAction;
 use crate::LtsBuilder;
 use crate::LtsMultiAction;
 use crate::StateIndex;
+use crate::TransitionLabel;
 use crate::io_lts::initial_state_marker;
 use crate::io_lts::lts_marker;
 use crate::io_lts::transition_marker;
 
+/// A transition label that can be written to the mCRL2 binary `.lts` format.
+pub trait LtsTermLabel: TransitionLabel {
+    /// Returns the mCRL2 `TimedMultAct` term that the `.lts` format stores for this label.
+    fn to_lts_term(&self) -> Result<ATerm, MercError>;
+}
+
+impl LtsTermLabel for LtsMultiAction<LtsAction> {
+    fn to_lts_term(&self) -> Result<ATerm, MercError> {
+        self.to_mcrl2_aterm()
+    }
+}
+
 /// A stream writer for the mCRL2 binary `.lts` format, which allows writing an LTS to a file
 /// without keeping the entire LTS in memory.
-pub struct LtsStream<W: Write> {
+pub struct LtsStream<W: Write, L> {
     writer: BinaryATermWriter<BufWriter<W>>,
+
+    /// The term written for every distinct label seen so far. Building the term of a label is far
+    /// more expensive than writing it, and there are few distinct labels. These are
+    /// [`ATermSend`]s, so that the stream is `Send` (and can be wrapped in a
+    /// [`crate::MutexLtsBuilder`]) when `L` is.
+    label_terms: FxHashMap<L, ATermSend>,
 
     /// Keep track of the number of transitions added.
     number_of_transitions: usize,
@@ -33,7 +55,7 @@ pub struct LtsStream<W: Write> {
     number_of_states: usize,
 }
 
-impl<W: Write> LtsStream<W> {
+impl<W: Write, L> LtsStream<W, L> {
     /// Creates a new `.lts` stream writer, immediately writing the format's header: the marker,
     /// `data_spec`, and empty parameter/action-label lists (see [`crate::write_lts`], whose
     /// header this matches).
@@ -50,28 +72,36 @@ impl<W: Write> LtsStream<W> {
 
         Ok(Self {
             writer,
+            label_terms: FxHashMap::default(),
             number_of_transitions: 0,
             number_of_states: 0,
         })
     }
 }
 
-impl<W: Write> LtsBuilder<LtsMultiAction<LtsAction>> for LtsStream<W> {
+impl<W: Write, L: LtsTermLabel> LtsBuilder<L> for LtsStream<W, L> {
     type LTS = ();
 
     fn add_transition<Q>(&mut self, from: StateIndex, label: &Q, to: StateIndex) -> Result<(), MercError>
     where
-        LtsMultiAction<LtsAction>: Borrow<Q>,
-        Q: ?Sized + ToOwned<Owned = LtsMultiAction<LtsAction>> + Eq + Hash,
+        L: Borrow<Q>,
+        Q: ?Sized + ToOwned<Owned = L> + Eq + Hash,
     {
         self.number_of_transitions += 1;
         self.number_of_states = self.number_of_states.max(from.value() + 1).max(to.value() + 1);
 
-        let label_term = label.to_owned().to_mcrl2_aterm()?;
+        let label_term = match self.label_terms.get(label) {
+            Some(term) => term,
+            None => {
+                let label = label.to_owned();
+                let term = ATermSend::from(label.to_lts_term()?);
+                self.label_terms.entry(label).or_insert(term)
+            }
+        };
 
         self.writer.write_aterm(&transition_marker())?;
         self.writer.write_aterm_int(*from)?;
-        self.writer.write_aterm(&label_term)?;
+        self.writer.write_aterm(&label_term.protect())?;
         self.writer.write_aterm_int(*to)?;
         Ok(())
     }
@@ -157,7 +187,7 @@ mod tests {
         let data_spec = Mcrl2DataSpecification::default();
         let mut buffer = Cursor::new(Vec::new());
         {
-            let mut stream: LtsStream<_> = LtsStream::new(&mut buffer, &data_spec).unwrap();
+            let mut stream: LtsStream<_, LtsMultiAction<LtsAction>> = LtsStream::new(&mut buffer, &data_spec).unwrap();
             stream.require_num_of_states(1);
             stream.finish(crate::StateIndex::new(0)).unwrap();
         }
