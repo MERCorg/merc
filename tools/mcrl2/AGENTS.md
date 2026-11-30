@@ -4,16 +4,6 @@ This is a separate cargo workspace for `merc-lps`, `merc-pbes` and the Rust bind
 C++ toolset. The repository-wide instructions in [../../AGENTS.md](../../AGENTS.md) also apply;
 this file only adds what differs here. Run cargo from this directory.
 
-## Layout
-
-| Path | Contents |
-|---|---|
-| `crates/mcrl2` | safe wrappers over `mcrl2-sys` (aterms, data, LPS, PBES, rewriter) |
-| `crates/mcrl2-macros` | proc-macro that derives the term wrappers |
-| `crates/merc_lps`, `lps` | LPS exploration library and the `merc-lps` binary |
-| `crates/merc_pbes`, `pbes` | PBES exploration, symmetry reduction and solving; the `merc-pbes` binary |
-| `crates/xtask` | the sanitizer tasks for this workspace (`cargo +nightly xtask address-sanitizer test`) |
-
 ## Things to know
 
 - The C++ code comes from the `mcrl2-sys` git dependency, pinned by `rev` in
@@ -29,16 +19,12 @@ this file only adds what differs here. Run cargo from this directory.
   build this workspace as well.
 - Tests read their inputs from the root `examples/` directory (`examples/mCRL2`, `examples/pbes`).
 - Tests that compare with upstream mCRL2 tools pass silently when `MCRL2_PATH` is unset; see the
-  check skill. Miri does not run on this workspace (FFI); the address and thread sanitizers do.
+  check skill. Miri does not run on this workspace (FFI); the address and thread
+  sanitizers do, through this workspace's own `xtask`.
 - `merc-pbes graph-symmetry` shells out to GAP (`gap` on `PATH`).
 
 ## Skills
 
-Read the matching skill before you start one of these tasks. Each one covers this workspace.
-
-| Skill | Use for |
-|---|---|
-| [check](../../.agents/skills/check/SKILL.md) | build, tests, fmt, clippy, deny as CI runs them, including the `MCRL2_PATH` tests |
-| [run-tools](../../.agents/skills/run-tools/SKILL.md) | running `merc-lps` and `merc-pbes` on the bundled examples |
-| [unsafe-verify](../../.agents/skills/unsafe-verify/SKILL.md) | FFI or `unsafe` changes: sanitizers (miri does not apply here) |
-| [review](../../.agents/skills/review/SKILL.md) | reviewing a change |
+The skills of the repository root apply here as well: see "Skills and agents" in
+[../../AGENTS.md](../../AGENTS.md). Run their commands from this directory; the notes above say
+where this workspace differs.
