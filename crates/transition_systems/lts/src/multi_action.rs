@@ -21,6 +21,7 @@ use merc_aterm::Transmutable;
 use merc_aterm::storage::Marker;
 use merc_collections::VecBag;
 use merc_data::DataExpression;
+use merc_data::SortExpression;
 use merc_data::is_undefined_real;
 use merc_data::undefined_real;
 use merc_macros::merc_derive_terms;
@@ -178,7 +179,7 @@ impl LtsMultiAction<LtsAction> {
             .map(|action| -> Result<MCRL2Action, MercError> {
                 let label_term = MCRL2ActionLabel::new(
                     ATermString::new(&action.label).copy(),
-                    ATermList::<DataExpression>::empty(),
+                    ATermList::<SortExpression>::from_double_iter(action.sorts.iter().cloned()),
                 );
 
                 let arguments_term = ATermList::<DataExpression>::from_double_iter(action.arguments.iter().cloned());
@@ -196,8 +197,9 @@ impl LtsMultiAction<LtsAction> {
     ///
     /// # Errors
     ///
-    /// Returns an error if `term` is not a `TimedMultAct` term, or if it carries an
-    /// actual (non-`@undefined_real`) time value, since timed multi-actions are not supported.
+    /// Returns an error if `term` is not a `TimedMultAct` term, if it carries an
+    /// actual (non-`@undefined_real`) time value, since timed multi-actions are not supported,
+    /// or if the arguments of an action do not match the sorts of its label.
     pub fn from_mcrl2_aterm(term: ATerm) -> Result<Self, MercError> {
         if is_mcrl2_timed_multi_action_symbol(&term.get_head_symbol()) {
             let multi_action = MCRL2TimedMultiAction::from(term);
@@ -208,11 +210,22 @@ impl LtsMultiAction<LtsAction> {
 
             let mut actions = VecBag::new();
             for action in multi_action.actions() {
+                let label = action.label();
+                let sorts = label.sorts().to_vec();
                 let arguments = action.arguments().to_vec();
+                if !arguments_match_sorts(&arguments, &sorts) {
+                    return Err(format!(
+                        "The arguments [{}] of action {} do not match its sorts [{}].",
+                        arguments.iter().format(", "),
+                        label.name(),
+                        sorts.iter().format(", ")
+                    )
+                    .into());
+                }
 
-                // Convert the label to string
                 actions.insert(LtsAction {
-                    label: action.label().name().to_string(),
+                    label: label.name().to_string(),
+                    sorts,
                     arguments,
                 });
             }
@@ -230,6 +243,7 @@ mod inner {
     use merc_aterm::Symbol;
     use merc_data::DataExpression;
     use merc_data::DataExpressionRef;
+    use merc_data::SortExpression;
     use merc_macros::merc_ignore;
 
     use super::*;
@@ -291,10 +305,10 @@ mod inner {
     }
 
     impl MCRL2ActionLabel {
-        /// Constructs a new action label with the given name and arguments.
+        /// Constructs a new action label with the given name and the sorts of its arguments.
         #[merc_ignore]
-        pub fn new(name: ATermStringRef<'_>, args: ATermList<DataExpression>) -> Self {
-            let args: &[ATermRef<'_>] = &[name.into(), args.copy()];
+        pub fn new(name: ATermStringRef<'_>, sorts: ATermList<SortExpression>) -> Self {
+            let args: &[ATermRef<'_>] = &[name.into(), sorts.copy()];
             let term = ATerm::with_args(&Symbol::new("ActId", 2), args);
             MCRL2ActionLabel { term: term.protect() }
         }
@@ -302,6 +316,11 @@ mod inner {
         /// Obtain the name of the action label.
         pub fn name(&self) -> ATermStringRef<'_> {
             self.term.arg(0).into()
+        }
+
+        /// Returns the sorts of the arguments of the action label.
+        pub fn sorts(&self) -> ATermList<SortExpression> {
+            self.term.arg(1).into()
         }
     }
 }
@@ -338,22 +357,53 @@ fn is_mcrl2_action_label_symbol(symbol: &SymbolRef<'_>) -> bool {
     symbol.name() == "ActId" && symbol.arity() == 2
 }
 
-/// Represents a single action label, with its (data) arguments
+/// Returns true iff there is an argument for every sort, and every argument whose sort can be
+/// determined from the term alone has that sort.
+fn arguments_match_sorts(arguments: &[DataExpression], sorts: &[SortExpression]) -> bool {
+    arguments.len() == sorts.len()
+        && arguments
+            .iter()
+            .zip(sorts)
+            .all(|(argument, sort)| argument.try_sort().is_none_or(|argument_sort| &argument_sort == sort))
+}
+
+/// Represents a single action, with the sorts of its label and its (data) arguments.
+///
+/// The sorts are part of the action label in mCRL2, so two actions with the same name but
+/// different sorts, as declared by `act a: Nat; a: Bool;`, are different actions.
 #[derive(Clone, Debug, PartialOrd, Ord, PartialEq, Eq, Hash)]
 pub struct LtsAction {
     label: String,
+    sorts: Vec<SortExpression>,
     arguments: Vec<DataExpression>,
 }
 
 impl LtsAction {
-    /// Creates a new action label with the given name and arguments.
-    pub fn new(label: String, arguments: Vec<DataExpression>) -> Self {
-        LtsAction { label, arguments }
+    /// Creates a new action with the given name, sorts of its label, and arguments.
+    ///
+    /// There must be one argument for every sort, of that sort.
+    pub fn new(label: String, sorts: Vec<SortExpression>, arguments: Vec<DataExpression>) -> Self {
+        debug_assert!(
+            arguments_match_sorts(&arguments, &sorts),
+            "The arguments [{}] of action {label} do not match its sorts [{}]",
+            arguments.iter().format(", "),
+            sorts.iter().format(", ")
+        );
+        LtsAction {
+            label,
+            sorts,
+            arguments,
+        }
     }
 
     /// Returns the name of the action label.
     pub fn label(&self) -> &str {
         &self.label
+    }
+
+    /// Returns the sorts of the action label, one for every argument.
+    pub fn sorts(&self) -> &[SortExpression] {
+        &self.sorts
     }
 
     /// Returns the data arguments of the action.
@@ -380,6 +430,7 @@ impl TransitionLabel for LtsAction {
             char::from_digit(i as u32, 36)
                 .expect("Radix is less than 37, so should not panic")
                 .to_string(),
+            Vec::new(),
             Vec::new(),
         )
     }
@@ -441,21 +492,32 @@ impl<L: Ord + fmt::Display> fmt::Debug for LtsMultiAction<L> {
 
 #[cfg(test)]
 mod tests {
+    use merc_aterm::ATerm;
+    use merc_aterm::ATermList;
+    use merc_aterm::ATermString;
     use merc_collections::VecBag;
+    use merc_data::DataApplication;
+    use merc_data::DataExpression;
+    use merc_data::DataFunctionSymbol;
+    use merc_data::SortExpression;
     use merc_data::is_undefined_real;
+    use merc_data::undefined_real;
 
     use super::LtsAction;
     use super::LtsMultiAction;
+    use super::MCRL2Action;
+    use super::MCRL2ActionLabel;
+    use super::MCRL2TimedMultiAction;
     use crate::TransitionLabel;
 
     #[test]
     fn to_aterm_uses_the_mcrl2_undefined_real() {
-        let multi_action = LtsMultiAction::new(VecBag::singleton(LtsAction::new("a".to_string(), vec![])));
+        let multi_action = LtsMultiAction::new(VecBag::singleton(LtsAction::new("a".to_string(), vec![], vec![])));
         let term = multi_action.to_mcrl2_aterm().unwrap();
 
         // The default time term must be exactly mCRL2's undefined real: we parse it back and
         // check the time slot of the resulting TimedMultAct is that variable.
-        let timed: super::MCRL2TimedMultiAction = term.clone().into();
+        let timed: MCRL2TimedMultiAction = term.clone().into();
         assert!(is_undefined_real(&timed.time()));
     }
 
@@ -463,7 +525,7 @@ mod tests {
         LtsMultiAction::new(
             labels
                 .iter()
-                .map(|label| LtsAction::new(label.to_string(), vec![]))
+                .map(|label| LtsAction::new(label.to_string(), vec![], vec![]))
                 .collect(),
         )
     }
@@ -485,9 +547,77 @@ mod tests {
         assert_eq!(multi_action(&["b", "c"]).hide(&hidden), multi_action(&["b", "c"]));
     }
 
+    /// The action `a(succ(5))`, where `succ: Nat -> Nat` and `5: Nat`.
+    fn nat_action() -> (DataExpression, LtsAction) {
+        let nat = SortExpression::nat();
+        let five: DataExpression = DataFunctionSymbol::with_sort("5", nat.copy()).into();
+        let succ = DataFunctionSymbol::with_signature("succ", std::slice::from_ref(&nat), &nat);
+        let argument: DataExpression = DataApplication::with_args(&succ, &[five]).into();
+        let action = LtsAction::new("a".to_string(), vec![nat], vec![argument.clone()]);
+        (argument, action)
+    }
+
+    #[test]
+    fn keeps_the_sorts_of_the_action_label() {
+        let (_, action) = nat_action();
+        let multi_action = LtsMultiAction::new(VecBag::singleton(action));
+        let term = multi_action.to_mcrl2_aterm().unwrap();
+
+        // The label must be written as `ActId(a, [SortId(Nat)])`, as mCRL2 does.
+        let timed: MCRL2TimedMultiAction = term.clone().into();
+        let written = timed.actions().iter().next().unwrap();
+        let sorts: Vec<SortExpression> = written.label().sorts().to_vec();
+        assert_eq!(sorts, vec![SortExpression::nat()]);
+
+        assert_eq!(LtsMultiAction::from_mcrl2_aterm(term).unwrap(), multi_action);
+    }
+
+    #[test]
+    fn actions_with_different_sorts_differ() {
+        let untyped = LtsAction::new("a".to_string(), vec![], vec![]);
+        let (_, typed) = nat_action();
+        assert_ne!(typed, untyped);
+    }
+
+    #[test]
+    fn rejects_arguments_that_do_not_match_the_sorts() {
+        let (argument, _) = nat_action();
+        let action = |sorts: Vec<SortExpression>| {
+            let label = MCRL2ActionLabel::new(
+                ATermString::new("a").copy(),
+                ATermList::from_double_iter(sorts.into_iter()),
+            );
+            MCRL2Action::new(
+                label.copy(),
+                ATermList::from_double_iter([argument.clone()].into_iter()),
+            )
+        };
+        let read = |action: MCRL2Action| {
+            let term: ATerm = MCRL2TimedMultiAction::new(
+                ATermList::from_double_iter([action].into_iter()),
+                undefined_real().copy(),
+            )
+            .into();
+            LtsMultiAction::from_mcrl2_aterm(term)
+        };
+
+        assert!(read(action(vec![SortExpression::nat()])).is_ok());
+        assert!(read(action(vec![SortExpression::bool()])).is_err());
+        assert!(read(action(vec![])).is_err());
+        assert!(read(action(vec![SortExpression::nat(), SortExpression::nat()])).is_err());
+    }
+
+    #[test]
+    #[cfg(debug_assertions)]
+    #[should_panic(expected = "do not match its sorts")]
+    fn new_checks_the_sorts_of_the_arguments() {
+        let (argument, _) = nat_action();
+        LtsAction::new("a".to_string(), vec![SortExpression::bool()], vec![argument]);
+    }
+
     #[test]
     fn round_trips_an_untimed_multi_action() {
-        let multi_action = LtsMultiAction::new(VecBag::singleton(LtsAction::new("a".to_string(), vec![])));
+        let multi_action = LtsMultiAction::new(VecBag::singleton(LtsAction::new("a".to_string(), vec![], vec![])));
         let term = multi_action.to_mcrl2_aterm().unwrap();
         let back = LtsMultiAction::from_mcrl2_aterm(term).unwrap();
         assert_eq!(back, multi_action);

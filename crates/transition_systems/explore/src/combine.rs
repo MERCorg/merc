@@ -15,6 +15,7 @@ use merc_aterm::Term;
 use merc_collections::Odometer;
 use merc_collections::VecBag;
 use merc_data::DataExpression;
+use merc_data::SortExpression;
 use merc_io::TimeProgress;
 use merc_lts::ConcurrentLtsBuilder;
 use merc_lts::LTS;
@@ -73,7 +74,11 @@ impl CombineLabel for LtsAction {
     }
 
     fn from_comm(label: String, representative: &Self) -> Self {
-        LtsAction::new(label, representative.arguments().to_vec())
+        LtsAction::new(
+            label,
+            representative.sorts().to_vec(),
+            representative.arguments().to_vec(),
+        )
     }
 }
 
@@ -256,7 +261,7 @@ pub fn combine_lts_actions_parallel<S: StateLabels>(
     result.relabel(|label| Ok(SendAction::to_multi_action(&label)))
 }
 
-/// An [`LtsAction`] whose arguments are stored as a single sendable term list, so that it can be shared between
+/// An [`LtsAction`] whose sorts and arguments are stored as sendable term lists, so that it can be shared between
 /// threads.
 ///
 /// Terms are maximally shared, so comparing the argument lists is as cheap as comparing integers. Cloning only
@@ -264,23 +269,27 @@ pub fn combine_lts_actions_parallel<S: StateLabels>(
 #[derive(Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct SendAction {
     label: String,
+    sorts: Arc<ATermSend>,
     arguments: Arc<ATermSend>,
 }
 
 impl SendAction {
-    /// Creates an action with the given label and arguments.
-    pub fn new(label: String, arguments: &[DataExpression]) -> Self {
+    /// Creates an action with the given label, sorts of the label, and arguments.
+    pub fn new(label: String, sorts: &[SortExpression], arguments: &[DataExpression]) -> Self {
+        let sorts: ATerm = ATermList::<SortExpression>::from_double_iter(sorts.iter().cloned()).into();
         let arguments: ATerm = ATermList::<DataExpression>::from_double_iter(arguments.iter().cloned()).into();
         SendAction {
             label,
+            sorts: Arc::new(ATermSend::from(sorts)),
             arguments: Arc::new(ATermSend::from(arguments)),
         }
     }
 
-    /// Returns the [`LtsAction`] with the same label and arguments.
+    /// Returns the [`LtsAction`] with the same label, sorts and arguments.
     pub fn to_action(&self) -> LtsAction {
+        let sorts = ATermList::<SortExpression>::from(self.sorts.protect());
         let arguments = ATermList::<DataExpression>::from(self.arguments.protect());
-        LtsAction::new(self.label.clone(), arguments.iter().collect())
+        LtsAction::new(self.label.clone(), sorts.iter().collect(), arguments.iter().collect())
     }
 
     /// Returns the multi-action in which every action is converted to a [`SendAction`].
@@ -289,7 +298,7 @@ impl SendAction {
             multi_action
                 .actions()
                 .iter()
-                .map(|action| SendAction::new(action.label().to_owned(), action.arguments()))
+                .map(|action| SendAction::new(action.label().to_owned(), action.sorts(), action.arguments()))
                 .collect(),
         )
     }
@@ -326,7 +335,7 @@ impl TransitionLabel for SendAction {
     }
 
     fn from_index(i: usize) -> Self {
-        SendAction::new(LtsAction::from_index(i).label().to_owned(), &[])
+        SendAction::new(LtsAction::from_index(i).label().to_owned(), &[], &[])
     }
 }
 
@@ -338,6 +347,7 @@ impl CombineLabel for SendAction {
     fn from_comm(label: String, representative: &Self) -> Self {
         SendAction {
             label,
+            sorts: representative.sorts.clone(),
             arguments: representative.arguments.clone(),
         }
     }
@@ -913,6 +923,7 @@ impl<'a, L: TransitionLabel> SortedLtsMultiAction<'a, L> {
 mod tests {
     use merc_collections::VecBag;
     use merc_data::DataExpression;
+    use merc_data::SortExpression;
     use merc_lts::LtsAction;
     use merc_lts::LtsMultiAction;
     use merc_lts::SimpleAction;
@@ -1165,8 +1176,10 @@ mod tests {
     #[test]
     fn send_action_conversion() {
         let single = |label: &str, argument: &str| {
+            // The parsed arguments are untyped, so their sort is unknown.
             LtsMultiAction::new(VecBag::from_vec(vec![LtsAction::new(
                 label.to_owned(),
+                vec![SortExpression::unknown_sort()],
                 vec![DataExpression::from_string(argument).unwrap()],
             )]))
         };

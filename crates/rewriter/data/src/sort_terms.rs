@@ -115,6 +115,17 @@ mod inner {
             })
         }
 
+        /// Builds the function sort `domain -> codomain` from an iterator over the domain sorts.
+        #[merc_ignore]
+        pub fn with_iter<I>(domain: I, codomain: &SortExpression) -> SortArrow
+        where
+            I: IntoIterator<Item = SortExpression>,
+        {
+            // A list is built from its last element, so a forward iterator is buffered first.
+            let domain: Vec<SortExpression> = domain.into_iter().collect();
+            SortArrow::new(&domain, codomain)
+        }
+
         /// Returns the domain sorts, in declaration order.
         pub fn domain(&self) -> ATermList<SortExpression> {
             self.term.arg(0).into()

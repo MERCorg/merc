@@ -136,10 +136,22 @@ fn test_mcrl2_ltscombine() {
 
     random_test(100, |rng| {
         let left_lts = random_lts::<String, _>(rng, 1000, 3)
-            .relabel(|label| Ok(LtsMultiAction::new(VecBag::singleton(LtsAction::new(label, vec![])))))
+            .relabel(|label| {
+                Ok(LtsMultiAction::new(VecBag::singleton(LtsAction::new(
+                    label,
+                    vec![],
+                    vec![],
+                ))))
+            })
             .unwrap();
         let right_lts = random_lts::<String, _>(rng, 1000, 3)
-            .relabel(|label| Ok(LtsMultiAction::new(VecBag::singleton(LtsAction::new(label, vec![])))))
+            .relabel(|label| {
+                Ok(LtsMultiAction::new(VecBag::singleton(LtsAction::new(
+                    label,
+                    vec![],
+                    vec![],
+                ))))
+            })
             .unwrap();
 
         let left_path = temp_dir.path().join("left.aut");

@@ -574,7 +574,7 @@ mod tests {
             LtsMultiAction::new(
                 labels
                     .iter()
-                    .map(|label| LtsAction::new(label.to_string(), vec![]))
+                    .map(|label| LtsAction::new(label.to_string(), vec![], vec![]))
                     .collect(),
             )
         };

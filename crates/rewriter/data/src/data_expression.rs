@@ -27,6 +27,8 @@ use merc_macros::merc_ignore;
 use merc_macros::merc_term;
 
 use crate::DATA_SYMBOLS;
+use crate::SortArrow;
+use crate::SortArrowRef;
 use crate::SortExpression;
 use crate::SortExpressionRef;
 use crate::is_data_application;
@@ -38,6 +40,7 @@ use crate::is_data_machine_number;
 use crate::is_data_variable;
 use crate::is_data_where_clause;
 use crate::is_data_whr_decl;
+use crate::is_function_sort;
 
 /// The kind of a binder in a `DataAbstraction`.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -162,6 +165,31 @@ mod inner {
                 DataExpressionKind::FunctionSymbol(symbol) => symbol.sort().protect(),
                 DataExpressionKind::Variable(variable) => variable.sort().protect(),
                 _ => panic!("data_sort not implemented for {self}"),
+            }
+        }
+
+        /// Returns the sort of a data expression, or `None` if it cannot be determined from the
+        /// term alone, as for machine numbers, set or bag comprehensions, and applications whose
+        /// head does not have a function sort.
+        pub fn try_sort(&self) -> Option<SortExpression> {
+            match self.kind() {
+                DataExpressionKind::FunctionSymbol(symbol) => Some(symbol.sort().protect()),
+                DataExpressionKind::Variable(variable) => Some(variable.sort().protect()),
+                DataExpressionKind::Application(application) => {
+                    let head = DataExpressionRef::from(application.copy().arg(0)).try_sort()?;
+                    is_function_sort(&head).then(|| SortArrowRef::from(Term::copy(&head)).codomain().protect())
+                }
+                DataExpressionKind::Abstraction(binder) => match binder.binder_type() {
+                    BinderType::Forall | BinderType::Exists => Some(SortExpression::bool()),
+                    BinderType::Lambda => {
+                        let codomain = binder.body().try_sort()?;
+                        let domain = binder.variables().iter().map(|variable| variable.sort().protect());
+                        Some(SortArrow::with_iter(domain, &codomain).into())
+                    }
+                    BinderType::SetComp | BinderType::BagComp => None,
+                },
+                DataExpressionKind::WhereClause(clause) => clause.body().try_sort(),
+                DataExpressionKind::MachineNumber(_) => None,
             }
         }
 

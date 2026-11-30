@@ -12,6 +12,7 @@ use merc_aterm::Term;
 use merc_collections::VecBag;
 use merc_data::DataFunctionSymbol;
 use merc_data::Mcrl2DataSpecification;
+use merc_data::SortExpression;
 use merc_lts::BuilderIndex;
 use merc_lts::LTS;
 use merc_lts::LabelledTransitionSystem;
@@ -76,11 +77,13 @@ impl Shape {
 
 /// Returns the multi-action `name`, with a data argument for `value` if given.
 fn label(name: &str, value: Option<usize>) -> LtsMultiAction<LtsAction> {
-    let arguments = value
-        .map(|value| DataFunctionSymbol::new(format!("n{value}").as_str()).into())
+    let sort = SortExpression::nat();
+    let arguments: Vec<_> = value
+        .map(|value| DataFunctionSymbol::with_sort(format!("n{value}").as_str(), sort.copy()).into())
         .into_iter()
         .collect();
-    LtsMultiAction::new(VecBag::singleton(LtsAction::new(name.to_string(), arguments)))
+    let sorts = arguments.iter().map(|_| sort.clone()).collect();
+    LtsMultiAction::new(VecBag::singleton(LtsAction::new(name.to_string(), sorts, arguments)))
 }
 
 /// Returns a state label: a list with one balanced tree of the values, the way mCRL2 stores state
