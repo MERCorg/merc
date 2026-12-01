@@ -47,8 +47,10 @@ fn backtrace_enabled_from(lib: Option<OsString>, base: Option<OsString>) -> bool
 #[cfg(test)]
 mod tests {
     use std::ffi::OsString;
+    use std::process::ExitCode;
 
     use crate::report::backtrace_enabled_from;
+    use crate::report_error;
 
     #[test]
     fn lib_var_overrides_base() {
@@ -71,5 +73,11 @@ mod tests {
     #[test]
     fn disabled_when_both_unset() {
         assert!(!backtrace_enabled_from(None, None));
+    }
+
+    #[test]
+    fn test_report_error_exit_code() {
+        assert_eq!(report_error(Ok(())), ExitCode::SUCCESS);
+        assert_eq!(report_error(Err("failure".into())), ExitCode::FAILURE);
     }
 }

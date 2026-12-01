@@ -392,73 +392,84 @@ impl<'a, T, S> IntoIterator for &'a IndexedSet<T, S> {
 
 #[cfg(test)]
 mod tests {
-    use rand::RngExt;
     use std::collections::HashMap;
 
     use merc_utilities::random_test;
+    use rand::RngExt;
 
     use crate::IndexedSet;
     use crate::SetIndex;
 
+    /// Random inserts and removals checked against a `HashMap` from element to index.
     #[test]
     #[cfg_attr(miri, ignore)] // Test is too slow under miri
     fn test_random_indexed_set_construction() {
         random_test(100, |rng| {
-            let mut input = vec![];
-            for _ in 0..100 {
-                input.push(rng.random_range(0..32) as usize);
-            }
-
-            let mut indices: HashMap<usize, SetIndex> = HashMap::default();
-
-            // Insert several elements and keep track of the resulting indices.
             let mut set: IndexedSet<usize> = IndexedSet::default();
-            for element in &input {
-                let index = set.insert(*element).0;
-                indices.insert(*element, index);
+            let mut model: HashMap<usize, SetIndex> = HashMap::default();
+
+            for _ in 0..200 {
+                let value = rng.random_range(0..32);
+                if rng.random_bool(0.7) {
+                    let (index, inserted) = set.insert(value);
+                    assert_eq!(inserted, !model.contains_key(&value), "insert({value})");
+                    assert_eq!(*model.entry(value).or_insert(index), index, "insert({value})");
+                } else {
+                    assert_eq!(set.remove(&value), model.remove(&value).is_some(), "remove({value})");
+                }
+                assert_eq!(set.len(), model.len());
             }
 
-            // Check if the indices match the previously stored ones.
-            for (index, value) in &set {
-                assert_eq!(
-                    indices[value], index,
-                    "The resulting index does not match the returned value"
-                );
+            // Every element of the model is found at its index, and iteration yields exactly the model.
+            for (value, &index) in &model {
+                assert_eq!(set.get(index), Some(value));
+                assert_eq!(set.index(value), Some(index));
             }
+            let mut iterated: Vec<(usize, SetIndex)> = set.iter().map(|(index, &value)| (value, index)).collect();
+            let mut expected: Vec<(usize, SetIndex)> = model.iter().map(|(&value, &index)| (value, index)).collect();
+            iterated.sort();
+            expected.sort();
+            assert_eq!(iterated, expected);
 
-            // Remove some elements from the set.
-            for value in &mut input.iter().take(10) {
-                set.remove(value);
-                indices.remove(value);
-            }
-
-            // Check consistency of the indexed set after removals.
-            for (index, value) in &set {
-                assert_eq!(
-                    indices[value], index,
-                    "The resulting index does not match the returned value"
-                );
-            }
-
-            for (value, index) in &indices {
-                assert!(
-                    set.get(*index) == Some(value),
-                    "Index {} should still match element {:?}",
-                    *index,
-                    value
-                );
-            }
-
-            // Check the contains function
-            for value in &input {
-                let contains = indices.contains_key(value);
-                assert_eq!(
-                    set.contains(value),
-                    contains,
-                    "The contains function returned an incorrect result for value {:?}",
-                    value
-                );
+            for value in 0..32 {
+                assert_eq!(set.contains(&value), model.contains_key(&value), "contains({value})");
             }
         })
+    }
+
+    /// A small deterministic case: duplicates get the index of the first insertion, and removed
+    /// elements can no longer be found.
+    #[test]
+    fn test_insert_remove() {
+        let mut set: IndexedSet<&str> = IndexedSet::new();
+        let (a, inserted_a) = set.insert("a");
+        let (b, inserted_b) = set.insert("b");
+        assert!(inserted_a && inserted_b);
+        assert_ne!(a, b);
+        assert_eq!(set.insert("a"), (a, false));
+        assert_eq!(set.len(), 2);
+        assert_eq!((set[a], set[b]), ("a", "b"));
+
+        assert!(set.remove(&"a"));
+        assert!(!set.remove(&"a"), "an element can only be removed once");
+        assert_eq!(set.len(), 1);
+        assert!(!set.contains(&"a"));
+        assert_eq!(set.index(&"a"), None);
+        assert_eq!(set.index(&"b"), Some(b));
+        assert_eq!(set.to_vec(), vec!["b"]);
+
+        let (c, inserted_c) = set.insert("c");
+        assert!(inserted_c);
+        assert_eq!(set[c], "c");
+        assert_eq!(set.get(b), Some(&"b"));
+
+        set.retain_mut(|_, element| *element != "b");
+        assert_eq!(set.len(), 1);
+        assert_eq!(set.to_vec(), vec!["c"]);
+        assert!(!set.contains(&"b"));
+
+        set.clear();
+        assert!(set.is_empty());
+        assert_eq!(set.iter().count(), 0);
     }
 }

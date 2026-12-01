@@ -180,38 +180,34 @@ impl<T: Ord + fmt::Debug> fmt::Debug for VecBag<T> {
 
 #[cfg(test)]
 mod tests {
-    use rand::RngExt;
-
     use merc_utilities::random_test;
+    use rand::RngExt;
 
     use crate::VecBag;
 
     #[test]
     fn test_random_vecbag_difference() {
         random_test(100, |rng| {
-            let size = rng.random_range(0..20);
-            let size2 = rng.random_range(0..20);
-            let vec1: Vec<u32> = (0..size).map(|_| rng.random_range(0..10)).collect();
-            let vec2: Vec<u32> = (0..size2).map(|_| rng.random_range(0..10)).collect();
+            let vec1: Vec<u32> = (0..rng.random_range(0..20)).map(|_| rng.random_range(0..10)).collect();
+            let vec2: Vec<u32> = (0..rng.random_range(0..20)).map(|_| rng.random_range(0..10)).collect();
 
             let bag1 = VecBag::from_vec(vec1.clone());
             let bag2 = VecBag::from_vec(vec2.clone());
 
+            // Every value occurs as often as in the first bag minus the second bag, in sorted order.
+            let expected_difference: Vec<u32> = (0..10)
+                .flat_map(|value| std::iter::repeat_n(value, count(&vec1, value).saturating_sub(count(&vec2, value))))
+                .collect();
             let difference: Vec<u32> = bag1.difference(&bag2).cloned().collect();
-
-            let mut expected_difference = vec1;
-            expected_difference.sort_unstable();
-
-            let mut sorted_vec2 = vec2;
-            sorted_vec2.sort_unstable();
-
-            for value in sorted_vec2 {
-                if let Ok(index) = expected_difference.binary_search(&value) {
-                    expected_difference.remove(index);
-                }
-            }
-
             assert_eq!(difference, expected_difference);
+
+            let expected_subset = (0..10).all(|value| count(&vec1, value) <= count(&vec2, value));
+            assert_eq!(bag1.is_subset(&bag2), expected_subset);
         })
+    }
+
+    /// Returns the number of occurrences of `value` in `values`.
+    fn count(values: &[u32], value: u32) -> usize {
+        values.iter().filter(|&&element| element == value).count()
     }
 }

@@ -206,10 +206,9 @@ mod tests {
     use std::collections::HashMap;
     use std::collections::HashSet;
 
-    use itertools::Itertools;
-    use rand::RngExt;
-
     use merc_utilities::random_test;
+    use rand::Rng;
+    use rand::RngExt;
 
     use super::DedupOutcome;
     use super::HASH_DEDUP_THRESHOLD;
@@ -217,11 +216,10 @@ mod tests {
     use super::dedup_grouped;
     use super::scatter_into_buckets;
 
-    /// Drops duplicate `(bucket, key)` pairs down to the first occurrence of
-    /// each pair, using [`dedup_by_bucket`], and returns the survivors in the
-    /// order they were kept (i.e. already grouped by bucket). Also checks that
-    /// the `bucket` handed to the callback always matches the entry's own
-    /// bucket.
+    /// Drops duplicate `(bucket, key)` pairs down to the first occurrence of each pair, using
+    /// [`dedup_by_bucket`], and returns the survivors in the order they were kept. Checks that the
+    /// `bucket` handed to the callback matches the entry's own bucket, that `Keep` positions are
+    /// sequential, and that a `Duplicate` points at the position of the entry it duplicates.
     fn drop_duplicates(num_buckets: usize, entries: &[(usize, u32)]) -> Vec<(usize, u32)> {
         let mut kept: Vec<(usize, u32)> = Vec::new();
         dedup_by_bucket(
@@ -231,59 +229,37 @@ mod tests {
             |i| entries[i].1,
             |i, bucket, outcome| {
                 assert_eq!(bucket, entries[i].0, "on_entry's bucket should match the entry's own");
-                if let DedupOutcome::Keep { position } = outcome {
-                    debug_assert_eq!(position, kept.len(), "Keep positions should be sequential");
-                    kept.push(entries[i]);
+                match outcome {
+                    DedupOutcome::Keep { position } => {
+                        assert_eq!(position, kept.len(), "Keep positions should be sequential");
+                        kept.push(entries[i]);
+                    }
+                    DedupOutcome::Duplicate { position } => {
+                        assert_eq!(
+                            kept[position], entries[i],
+                            "Duplicate should point at its first occurrence"
+                        );
+                    }
                 }
             },
         );
         kept
     }
 
-    /// Checks the drop mode against a trivial, independently implemented
-    /// reference (deduplicating the raw entries with a `HashSet`), so the
-    /// bucket-local approach is not silently missing or duplicating entries a
-    /// naive approach would catch.
     #[test]
     #[cfg_attr(miri, ignore)] // Test is too slow under miri
     fn test_random_drop_matches_naive_reference() {
         random_test(200, |rng| {
             let num_buckets = rng.random_range(1..20);
-            let entries: Vec<(usize, u32)> = (0..rng.random_range(0..200))
-                .map(|_| (rng.random_range(0..num_buckets), rng.random_range(0..10)))
-                .collect();
-
-            let kept = drop_duplicates(num_buckets, &entries);
-
-            assert!(kept.iter().all_unique(), "Every kept entry should be unique");
-            let expected: HashSet<(usize, u32)> = entries.iter().copied().collect();
-            let actual: HashSet<(usize, u32)> = kept.iter().copied().collect();
-            assert_eq!(actual, expected, "Kept entries should match a naive HashSet reference");
+            let entries = random_entries(rng, num_buckets);
+            assert_eq!(
+                drop_duplicates(num_buckets, &entries),
+                expected_survivors(num_buckets, &entries)
+            );
         });
     }
 
-    /// A single high-multiplicity bucket exercises the hash-map dedup path
-    /// (`> HASH_DEDUP_THRESHOLD` entries in one bucket) rather than the
-    /// linear-scan one used for small buckets.
-    #[test]
-    fn test_hub_bucket_uses_hash_path() {
-        let entries: Vec<(usize, u32)> = (0..2)
-            .flat_map(|_| (0..HASH_DEDUP_THRESHOLD as u32 * 2).map(|key| (0usize, key)))
-            .collect();
-        assert!(
-            entries.len() / 2 > HASH_DEDUP_THRESHOLD,
-            "bucket should exceed the threshold"
-        );
-
-        let kept = drop_duplicates(1, &entries);
-        assert_eq!(kept.len(), HASH_DEDUP_THRESHOLD * 2);
-        assert!(kept.iter().all_unique());
-    }
-
-    /// Merges duplicate `(bucket, key)` entries' `u32` payloads by summing
-    /// them on `Duplicate`, checking the result against a naive reference -
-    /// i.e. the merge mode used by `VariabilityParityGameBuilder::remove_duplicates`
-    /// (which merges BDD configurations with a boolean `or` instead of a sum).
+    /// Merges duplicate `(bucket, key)` entries' payloads by summing them on `Duplicate`.
     #[test]
     #[cfg_attr(miri, ignore)] // Test is too slow under miri
     fn test_random_merge_matches_naive_reference() {
@@ -307,7 +283,7 @@ mod tests {
                 |i| entries[i].1,
                 |i, _bucket, outcome| match outcome {
                     DedupOutcome::Keep { position } => {
-                        debug_assert_eq!(position, merged.len(), "Keep positions should be sequential");
+                        assert_eq!(position, merged.len(), "Keep positions should be sequential");
                         merged.push(entries[i]);
                     }
                     DedupOutcome::Duplicate { position } => {
@@ -316,15 +292,15 @@ mod tests {
                 },
             );
 
-            assert!(
-                merged.iter().map(|&(bucket, key, _)| (bucket, key)).all_unique(),
-                "Every merged entry's (bucket, key) should be unique"
-            );
-
             let mut expected: HashMap<(usize, u32), u32> = HashMap::new();
             for &(bucket, key, payload) in &entries {
                 *expected.entry((bucket, key)).or_default() += payload;
             }
+            assert_eq!(
+                merged.len(),
+                expected.len(),
+                "Every (bucket, key) is merged into one entry"
+            );
             let actual: HashMap<(usize, u32), u32> = merged
                 .iter()
                 .map(|&(bucket, key, payload)| ((bucket, key), payload))
@@ -333,20 +309,17 @@ mod tests {
         });
     }
 
-    /// Exercises `scatter_into_buckets` and `dedup_grouped` directly rather
-    /// than through the `dedup_by_bucket` convenience wrapper, mirroring how
-    /// `LtsBuilderMem::remove_duplicates` uses them.
+    /// Uses `scatter_into_buckets` and `dedup_grouped` directly, compacting the scattered keys in
+    /// place.
     #[test]
     #[cfg_attr(miri, ignore)] // Test is too slow under miri
-    fn test_scatter_then_dedup_grouped_in_place_matches_naive_reference() {
+    fn test_random_scatter_then_dedup_grouped_in_place() {
         random_test(200, |rng| {
             let num_buckets = rng.random_range(1..20);
-            let entries: Vec<(usize, u32)> = (0..rng.random_range(0..200))
-                .map(|_| (rng.random_range(0..num_buckets), rng.random_range(0..10)))
-                .collect();
+            let entries = random_entries(rng, num_buckets);
 
-            // Scatter the payload straight into grouped order via a write callback.
-            let scattered = RefCell::new(vec![0u32; entries.len()]);
+            // Scatter the keys straight into grouped order via a write callback.
+            let scattered = RefCell::new(vec![u32::MAX; entries.len()]);
             let bucket_ends = scatter_into_buckets(
                 num_buckets,
                 entries.len(),
@@ -356,9 +329,24 @@ mod tests {
                 },
             );
 
+            // Bucket-grouped order, stable within a bucket, and `bucket_ends` are the prefix sums of
+            // the bucket sizes.
+            let grouped: Vec<u32> = (0..num_buckets)
+                .flat_map(|bucket| {
+                    entries
+                        .iter()
+                        .filter(move |entry| entry.0 == bucket)
+                        .map(|entry| entry.1)
+                })
+                .collect();
+            assert_eq!(*scattered.borrow(), grouped);
+            let expected_ends: Vec<usize> = (0..num_buckets)
+                .map(|bucket| entries.iter().filter(|entry| entry.0 <= bucket).count())
+                .collect();
+            assert_eq!(bucket_ends, expected_ends);
+
             let mut write = 0usize;
             let mut kept_buckets: Vec<usize> = Vec::new();
-
             dedup_grouped(
                 &bucket_ends,
                 |position| scattered.borrow()[position],
@@ -367,11 +355,9 @@ mod tests {
                         position: kept_position,
                     } = outcome
                     {
-                        debug_assert_eq!(kept_position, write, "Keep positions should be sequential");
-                        if write != position {
-                            let value = scattered.borrow()[position];
-                            scattered.borrow_mut()[write] = value;
-                        }
+                        assert_eq!(kept_position, write, "Keep positions should be sequential");
+                        let value = scattered.borrow()[position];
+                        scattered.borrow_mut()[write] = value;
                         kept_buckets.push(bucket);
                         write += 1;
                     }
@@ -383,11 +369,41 @@ mod tests {
                 .into_iter()
                 .zip(scattered[..write].iter().copied())
                 .collect();
-
-            assert!(kept.iter().all_unique(), "Every kept entry should be unique");
-            let expected: HashSet<(usize, u32)> = entries.iter().copied().collect();
-            let actual: HashSet<(usize, u32)> = kept.iter().copied().collect();
-            assert_eq!(actual, expected, "Kept entries should match a naive HashSet reference");
+            assert_eq!(kept, expected_survivors(num_buckets, &entries));
         });
+    }
+
+    #[test]
+    fn test_drop_small() {
+        let entries = [(1, 5), (0, 3), (1, 5), (0, 4), (1, 2), (0, 3)];
+        assert_eq!(drop_duplicates(3, &entries), [(0, 3), (0, 4), (1, 5), (1, 2)]);
+        assert_eq!(drop_duplicates(1, &[]), []);
+    }
+
+    /// A single bucket with more than `HASH_DEDUP_THRESHOLD` entries, which a large-bucket
+    /// implementation must handle like a small one.
+    #[test]
+    fn test_large_bucket() {
+        let num_keys = HASH_DEDUP_THRESHOLD as u32 * 2;
+        let entries: Vec<(usize, u32)> = (0..2).flat_map(|_| (0..num_keys).map(|key| (0usize, key))).collect();
+
+        let kept = drop_duplicates(1, &entries);
+        assert_eq!(kept, (0..num_keys).map(|key| (0, key)).collect::<Vec<_>>());
+    }
+
+    /// The first occurrence of every `(bucket, key)` pair, grouped by bucket and in input order
+    /// within a bucket.
+    fn expected_survivors(num_buckets: usize, entries: &[(usize, u32)]) -> Vec<(usize, u32)> {
+        let mut seen = HashSet::new();
+        (0..num_buckets)
+            .flat_map(|bucket| entries.iter().copied().filter(move |entry| entry.0 == bucket))
+            .filter(|&entry| seen.insert(entry))
+            .collect()
+    }
+
+    fn random_entries(rng: &mut impl Rng, num_buckets: usize) -> Vec<(usize, u32)> {
+        (0..rng.random_range(0..200))
+            .map(|_| (rng.random_range(0..num_buckets), rng.random_range(0..10)))
+            .collect()
     }
 }

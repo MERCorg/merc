@@ -73,15 +73,11 @@ impl<T> TimeProgress<T> {
 
 #[cfg(test)]
 mod tests {
-    use super::TimeProgress;
-
     use std::sync::Arc;
     use std::sync::atomic::AtomicUsize;
     use std::sync::atomic::Ordering;
 
-    use rand::RngExt;
-
-    use merc_utilities::random_test;
+    use super::TimeProgress;
 
     /// A `TimeProgress` whose closure counts how often it fired.
     fn counting_progress(interval_seconds: u64) -> (TimeProgress<()>, Arc<AtomicUsize>) {
@@ -98,20 +94,20 @@ mod tests {
 
     #[test]
     fn test_zero_interval_fires_every_call() {
-        random_test(100, |rng| {
-            let n = rng.random_range(1..100);
-            let (progress, count) = counting_progress(0);
+        let (progress, count) = counting_progress(0);
 
-            assert!(progress.is_due(), "a zero interval is always due");
-            for _ in 0..n {
-                progress.print(());
-            }
-            assert_eq!(
-                count.load(Ordering::Relaxed),
-                n,
-                "every print must fire at a zero interval"
-            );
-        });
+        assert!(progress.is_due(), "a zero interval is always due");
+        for _ in 0..50 {
+            progress.print(());
+        }
+        progress.reset();
+        assert!(progress.is_due(), "a zero interval is due right after a reset");
+        progress.print(());
+        assert_eq!(
+            count.load(Ordering::Relaxed),
+            51,
+            "every print must fire at a zero interval"
+        );
     }
 
     #[test]
@@ -127,5 +123,15 @@ mod tests {
             0,
             "no print should fire within the interval"
         );
+    }
+
+    #[test]
+    fn test_message_receives_object() {
+        let last = Arc::new(AtomicUsize::new(0));
+        let seen = last.clone();
+        let progress = TimeProgress::new(move |value: usize| seen.store(value, Ordering::Relaxed), 0);
+
+        progress.print(42);
+        assert_eq!(last.load(Ordering::Relaxed), 42);
     }
 }
