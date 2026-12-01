@@ -149,16 +149,14 @@ impl<R: Read> BitStreamRead for BitStreamReader<R> {
 
 #[cfg(test)]
 mod tests {
+    use merc_utilities::random_test;
+    use rand::RngExt;
+    use rand::distr::Alphanumeric;
+
     use super::BitStreamRead;
     use super::BitStreamReader;
     use super::BitStreamWrite;
     use super::BitStreamWriter;
-
-    use log::debug;
-    use rand::RngExt;
-    use rand::distr::Alphanumeric;
-
-    use merc_utilities::random_test;
 
     /// Decide (arbitrarily) what to write into the bitstream.
     #[derive(Debug)]
@@ -211,91 +209,37 @@ mod tests {
             .collect()
     }
 
-    /// Minimum number of bits needed to represent `value` (at least 1).
-    pub(super) fn required_bits(value: u64) -> u8 {
-        if value == 0 {
-            1
-        } else {
-            64 - value.leading_zeros() as u8
+    /// Writes the instructions, checks the bytes against the reference encoding and reads them back.
+    fn check_instructions(instructions: &[Instruction]) {
+        let mut buffer = Vec::new();
+        {
+            let mut writer = BitStreamWriter::new(&mut buffer);
+            for instruction in instructions {
+                match instruction {
+                    Instruction::String(string) => writer.write_string(string).unwrap(),
+                    Instruction::Integer(value) => writer.write_integer(*value).unwrap(),
+                    Instruction::Bits(value, number_of_bits) => writer.write_bits(*value, *number_of_bits).unwrap(),
+                }
+            }
+            writer.flush().unwrap();
         }
-    }
 
-    #[test]
-    #[cfg_attr(miri, ignore)] // Test is too slow under miri
-    fn test_arbitrary_bitstream() {
-        random_test(100, |rng| {
-            let instructions: Vec<Instruction> = (0..100)
-                .map(|_| match rng.random_range(0..3) {
-                    0 => {
-                        let string = rng.sample_iter(&Alphanumeric).take(7).map(char::from).collect();
-                        Instruction::String(string)
-                    }
-                    1 => Instruction::Integer(rng.random()),
-                    2 => {
-                        let value: u64 = rng.random();
-                        Instruction::Bits(value, required_bits(value))
-                    }
-                    _ => unreachable!("The range is from 0 to 3"),
-                })
-                .collect();
+        assert_eq!(
+            buffer,
+            reference_encoding(instructions),
+            "The encoding must match the reference"
+        );
 
-            let mut buffer = Vec::new();
-            {
-                let mut writer = BitStreamWriter::new(&mut buffer);
-
-                for inst in &instructions {
-                    debug!("Writing {inst:?}");
-                    match inst {
-                        Instruction::String(string) => {
-                            writer.write_string(string).expect("Failed to write into stream")
-                        }
-                        Instruction::Integer(value) => {
-                            writer.write_integer(*value).expect("Failed to write into stream")
-                        }
-                        Instruction::Bits(value, number_of_bits) => writer
-                            .write_bits(*value, *number_of_bits)
-                            .expect("Failed to write into stream"),
-                    }
-                }
-
-                writer.flush().expect("Failed to write into stream");
-            }
-
-            assert_eq!(
-                buffer,
-                reference_encoding(&instructions),
-                "The encoding must match the reference"
-            );
-
-            let mut reader = BitStreamReader::new(&buffer[..]);
-
-            for inst in &instructions {
-                debug!("Checking {inst:?}");
-                match inst {
-                    Instruction::String(string) => {
-                        debug_assert_eq!(
-                            reader.read_string().expect("Failed to read from stream"),
-                            *string,
-                            "Failed to read back the string"
-                        )
-                    }
-                    Instruction::Integer(value) => {
-                        debug_assert_eq!(
-                            reader.read_integer().expect("Failed to read from stream"),
-                            *value,
-                            "Failed to read back the integer"
-                        )
-                    }
-                    Instruction::Bits(value, number_of_bits) => {
-                        debug_assert_eq!(
-                            reader.read_bits(*number_of_bits).expect("Failed to read from stream"),
-                            *value,
-                            "Failed to read back the bits"
-                        )
-                    }
+        let mut reader = BitStreamReader::new(&buffer[..]);
+        for instruction in instructions {
+            match instruction {
+                Instruction::String(string) => assert_eq!(reader.read_string().unwrap(), *string),
+                Instruction::Integer(value) => assert_eq!(reader.read_integer().unwrap(), *value),
+                Instruction::Bits(value, number_of_bits) => {
+                    assert_eq!(reader.read_bits(*number_of_bits).unwrap(), *value)
                 }
             }
-        });
+        }
     }
 
     /// Writes the given strings and reads them back, asserting they round-trip.
@@ -304,21 +248,21 @@ mod tests {
         {
             let mut writer = BitStreamWriter::new(&mut buffer);
             for s in strings {
-                writer.write_string(s).expect("Failed to write string");
+                writer.write_string(s).unwrap();
             }
-            writer.flush().expect("Failed to flush");
+            writer.flush().unwrap();
         }
 
         let mut reader = BitStreamReader::new(&buffer[..]);
         for s in strings {
-            assert_eq!(&reader.read_string().expect("Failed to read string"), s);
+            assert_eq!(&reader.read_string().unwrap(), s);
         }
     }
 
     #[test]
     fn test_string_edge_cases() {
-        // Empty strings, multi-byte UTF-8, and a long string all in one stream so
-        // that the shared `text_buffer` is reused across reads of differing length.
+        // Empty strings, multi-byte UTF-8, and a long string all in one stream, so that strings of
+        // differing length are read one after the other.
         roundtrip_strings(&["", "a", "", "héllo wörld", "🦀∑≈ç", &"x".repeat(10_000), ""]);
     }
 
@@ -339,14 +283,14 @@ mod tests {
 
     #[test]
     fn test_read_string_rejects_invalid_utf8() {
-        // Manually craft a stream: length 2 followed by an invalid UTF-8 sequence.
+        // Length 2 followed by an invalid UTF-8 sequence.
         let mut buffer = Vec::new();
         {
             let mut writer = BitStreamWriter::new(&mut buffer);
-            writer.write_integer(2).expect("Failed to write length");
-            writer.write_bits(0xFF, 8).expect("Failed to write byte");
-            writer.write_bits(0xFE, 8).expect("Failed to write byte");
-            writer.flush().expect("Failed to flush");
+            writer.write_integer(2).unwrap();
+            writer.write_bits(0xFF, 8).unwrap();
+            writer.write_bits(0xFE, 8).unwrap();
+            writer.flush().unwrap();
         }
 
         let mut reader = BitStreamReader::new(&buffer[..]);
@@ -362,21 +306,9 @@ mod tests {
             values.extend([(1u64 << shift) - 1, 1u64 << shift]);
         }
 
-        let mut buffer = Vec::new();
-        {
-            let mut writer = BitStreamWriter::new(&mut buffer);
-            writer.write_bits(0b101, 3).unwrap();
-            for value in &values {
-                writer.write_integer(*value).unwrap();
-            }
-            writer.flush().unwrap();
-        }
-
-        let mut reader = BitStreamReader::new(&buffer[..]);
-        assert_eq!(reader.read_bits(3).unwrap(), 0b101);
-        for value in &values {
-            assert_eq!(reader.read_integer().unwrap(), *value);
-        }
+        let mut instructions = vec![Instruction::Bits(0b101, 3)];
+        instructions.extend(values.into_iter().map(Instruction::Integer));
+        check_instructions(&instructions);
     }
 
     #[test]
@@ -395,10 +327,52 @@ mod tests {
         assert!(reader.read_bits(1).is_err(), "Reading past the end must fail");
     }
 
+    /// Dropping the writer flushes the pending bits.
     #[test]
-    fn test_write_bits_rejects_too_many_bits() {
+    fn test_drop_flushes() {
         let mut buffer = Vec::new();
-        let mut writer = BitStreamWriter::new(&mut buffer);
-        assert!(writer.write_bits(0, 65).is_err(), "More than 64 bits must be rejected");
+        {
+            let mut writer = BitStreamWriter::new(&mut buffer);
+            writer.write_bits(0b10110, 5).unwrap();
+        }
+        assert_eq!(buffer, vec![0b1011_0000]);
+    }
+
+    /// A small deterministic mix in which no integer or string is byte aligned.
+    #[test]
+    fn test_mixed_bitstream() {
+        check_instructions(&[
+            Instruction::Bits(0b101, 3),
+            Instruction::Integer(300),
+            Instruction::String("merc".to_string()),
+            Instruction::Bits(u64::MAX, 64),
+            Instruction::Integer(u64::MAX),
+            Instruction::String(String::new()),
+            Instruction::Bits(1, 1),
+        ]);
+    }
+
+    #[test]
+    #[cfg_attr(miri, ignore)] // Test is too slow under miri
+    fn test_random_bitstream() {
+        random_test(100, |rng| {
+            let instructions: Vec<Instruction> = (0..100)
+                .map(|_| match rng.random_range(0..3) {
+                    0 => {
+                        let string = rng.sample_iter(&Alphanumeric).take(7).map(char::from).collect();
+                        Instruction::String(string)
+                    }
+                    1 => Instruction::Integer(rng.random()),
+                    2 => {
+                        let value: u64 = rng.random();
+                        // The minimal number of bits for the value, at least one.
+                        let number_of_bits = (64 - value.leading_zeros()).max(1) as u8;
+                        Instruction::Bits(value, number_of_bits)
+                    }
+                    _ => unreachable!("The range is from 0 to 3"),
+                })
+                .collect();
+            check_instructions(&instructions);
+        });
     }
 }

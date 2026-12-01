@@ -97,4 +97,17 @@ mod tests {
         let (_, changed) = combinations(&[2, 2]);
         assert_eq!(changed, vec![1, 0, 1]);
     }
+
+    /// Resetting reuses the odometer for other radices, starting from all zeros.
+    #[test]
+    fn test_odometer_reset() {
+        let mut odometer = Odometer::new();
+        assert!(odometer.reset([2, 2]));
+        assert_eq!(odometer.increment(), Some(1));
+        assert_eq!(odometer.increment(), Some(0));
+        assert_eq!(odometer.digits(), [1, 0]);
+        assert!(!odometer.reset([3, 0]), "a zero radix has no combinations");
+        assert!(odometer.reset([3]));
+        assert_eq!(odometer.digits(), [0]);
+    }
 }

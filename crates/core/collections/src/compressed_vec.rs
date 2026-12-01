@@ -523,11 +523,10 @@ impl<T: CompressedEntry + Copy, Tag> CompressedEntry for TagIndex<T, Tag> {
 
 #[cfg(test)]
 mod tests {
-    use rand::RngExt;
-    use rand::distr::Uniform;
-    use rand::seq::SliceRandom;
-
     use merc_utilities::random_test;
+    use rand::Rng;
+    use rand::RngExt;
+    use rand::seq::SliceRandom;
 
     use super::ByteCompressedVec;
     use super::CompressedEntry;
@@ -538,45 +537,12 @@ mod tests {
         vec.push(1);
         assert_eq!(vec.len(), 1);
 
+        // A wider entry widens the existing entries without changing them.
         vec.push(1024);
         assert_eq!(vec.len(), 2);
 
         assert_eq!(vec.index(0), 1);
         assert_eq!(vec.index(1), 1024);
-    }
-
-    #[test]
-    fn test_random_bytevector() {
-        let rng = rand::rng();
-
-        let range = Uniform::new(0, usize::MAX).unwrap();
-        let expected_vector: Vec<usize> = rng.sample_iter(range).take(100).collect();
-        let mut vector = ByteCompressedVec::new();
-
-        for element in &expected_vector {
-            vector.push(*element);
-
-            for (expected, element) in expected_vector.iter().zip(vector.iter()) {
-                assert_eq!(*expected, element);
-            }
-        }
-    }
-
-    #[test]
-    fn test_random_setting_bytevector() {
-        let rng = rand::rng();
-
-        let range = Uniform::new(0, usize::MAX).unwrap();
-        let expected_vector: Vec<usize> = rng.sample_iter(range).take(100).collect();
-        let mut vector = bytevec![0; 100];
-
-        for (index, element) in expected_vector.iter().enumerate() {
-            vector.set(index, *element);
-        }
-
-        for (expected, element) in expected_vector.iter().zip(vector.iter()) {
-            assert_eq!(*expected, element);
-        }
     }
 
     #[test]
@@ -595,14 +561,17 @@ mod tests {
         assert_eq!(vec.index(0), usize::MAX);
     }
 
+    /// A value is stored in exactly the bytes it requires, least significant byte first.
     #[test]
     fn test_random_usize_entry() {
         random_test(100, |rng| {
-            let value = rng.random_range(0..1024);
-            assert!(value.bytes_required() <= 2);
+            let width = rng.random_range(1..=8);
+            let value = value_of_width(rng, width);
+            assert_eq!(value.bytes_required(), width as usize, "value {value:#x}");
 
-            let mut bytes = [0; 2];
+            let mut bytes = vec![0; width as usize];
             value.to_bytes(&mut bytes);
+            assert_eq!(bytes, value.to_le_bytes()[..width as usize]);
             assert_eq!(usize::from_bytes(&bytes), value);
         });
     }
@@ -637,10 +606,7 @@ mod tests {
     fn test_resize_zeroed() {
         let mut vec: ByteCompressedVec<usize> = ByteCompressedVec::with_capacity(10, 4);
         vec.resize_zeroed(10, 4);
-        assert_eq!(vec.len(), 10);
-        for i in 0..10 {
-            assert_eq!(vec.index(i), 0);
-        }
+        assert_matches(&vec, &[0; 10]);
 
         // Entries can then be filled in out of order via `set`.
         vec.set(5, 12345);
@@ -656,100 +622,172 @@ mod tests {
         vec.push(65536);
 
         vec.swap(0, 2);
+        assert_matches(&vec, &[65536, 256, 1]);
 
-        assert_eq!(vec.index(0), 65536);
-        assert_eq!(vec.index(1), 256);
-        assert_eq!(vec.index(2), 1);
+        vec.swap(1, 1);
+        assert_matches(&vec, &[65536, 256, 1]);
     }
 
+    /// Applies random operations to the vector and to a `Vec` model, with entries of every width so
+    /// that the entry width grows during the test.
     #[test]
-    #[cfg_attr(miri, ignore)] // bitvec violated Stacked Borrows.
-    fn test_random_bytevector_permute() {
+    #[cfg_attr(miri, ignore)] // Test is too slow under miri
+    fn test_random_operations_match_vec() {
         random_test(100, |rng| {
-            // Generate random vector to permute
-            let elements = (0..rng.random_range(1..10))
-                .map(|_| rng.random_range(0..100))
-                .collect::<Vec<_>>();
+            let mut vec = ByteCompressedVec::new();
+            let mut model: Vec<usize> = Vec::new();
 
-            let vec = ByteCompressedVec::with_iter(elements.iter().cloned());
-
-            for is_inverse in [false, true] {
-                println!("Inverse: {is_inverse}, Input: {:?}", vec);
-
-                let permutation = {
-                    let mut order: Vec<usize> = (0..elements.len()).collect();
-                    order.shuffle(rng);
-                    order
-                };
-
-                let mut permutated = vec.clone();
-                if is_inverse {
-                    permutated.permute_indices(|i| permutation[i]);
-                } else {
-                    permutated.permute(|i| permutation[i]);
+            for _ in 0..100 {
+                let width = rng.random_range(1..=8);
+                let value = value_of_width(rng, width);
+                match rng.random_range(0..6) {
+                    0 | 1 => {
+                        vec.push(value);
+                        model.push(value);
+                    }
+                    2 => assert_eq!(vec.pop(), model.pop()),
+                    3 if !model.is_empty() => {
+                        let index = rng.random_range(0..model.len());
+                        vec.set(index, value);
+                        model[index] = value;
+                    }
+                    4 if !model.is_empty() => {
+                        let (first, second) = (rng.random_range(0..model.len()), rng.random_range(0..model.len()));
+                        vec.swap(first, second);
+                        model.swap(first, second);
+                    }
+                    5 if !model.is_empty() => {
+                        let index = rng.random_range(0..model.len());
+                        vec.update(index, |entry| *entry = value);
+                        model[index] = value;
+                    }
+                    _ => {}
                 }
-
-                println!("Permutation: {:?}", permutation);
-                println!("After permutation: {:?}", permutated);
-
-                // Check that the permutation was applied correctly
-                for i in 0..elements.len() {
-                    let pos = if is_inverse {
-                        permutation[i]
-                    } else {
-                        permutation
-                            .iter()
-                            .position(|&j| i == j)
-                            .expect("Should find inverse mapping")
-                    };
-
-                    debug_assert_eq!(
-                        permutated.index(i),
-                        elements[pos],
-                        "Element at index {} should be {}",
-                        i,
-                        elements[pos]
-                    );
-                }
+                assert_matches(&vec, &model);
             }
+
+            let mut collected = ByteCompressedVec::with_iter(model.iter().copied());
+            assert_matches(&collected, &model);
+
+            let sum = collected.fold(0usize, |sum, entry| {
+                let old = *entry;
+                *entry = old / 2;
+                sum.wrapping_add(old)
+            });
+            assert_eq!(sum, model.iter().fold(0usize, |sum, &entry| sum.wrapping_add(entry)));
+            let halved: Vec<usize> = model.iter().map(|entry| entry / 2).collect();
+            assert_matches(&collected, &halved);
+
+            collected.map(|entry| *entry = entry.wrapping_mul(2));
+            let doubled: Vec<usize> = halved.iter().map(|entry| entry.wrapping_mul(2)).collect();
+            assert_matches(&collected, &doubled);
         });
     }
 
     #[test]
-    #[cfg_attr(miri, ignore)] // bitvec violated Stacked Borrows.
-    fn test_random_bytevector_permute_indices_fast() {
+    fn test_from_elem_and_set() {
+        let mut vector = bytevec![0; 10];
+        assert_matches(&vector, &[0; 10]);
+
+        vector.set(3, usize::MAX);
+        vector.set(7, 300);
+        assert_matches(&vector, &[0, 0, 0, usize::MAX, 0, 0, 0, 300, 0, 0]);
+        assert_eq!(
+            vector.iter_range(2, 8).collect::<Vec<_>>(),
+            [0, usize::MAX, 0, 0, 0, 300]
+        );
+    }
+
+    #[test]
+    fn test_resize_with_and_shrink_to_fit() {
+        let mut vec = ByteCompressedVec::with_capacity(1000, 1);
+        for i in 0..1000 {
+            vec.push(i);
+        }
+
+        vec.resize_with(10, || 0);
+        vec.shrink_to_fit();
+        assert_matches(&vec, &(0..10).collect::<Vec<_>>());
+
+        vec.resize_with(12, || 7);
+        assert_matches(&vec, &[0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 7, 7]);
+
+        vec.resize_with(0, || 0);
+        assert_matches(&vec, &[]);
+    }
+
+    /// A small deterministic permutation with a fixed point and a cycle of length three.
+    #[test]
+    #[cfg_attr(miri, ignore)] // bitvec violates Stacked Borrows.
+    fn test_permute_small() {
+        let elements = [10, 20, 30, 40];
+        let permutation = [2, 1, 3, 0];
+
+        // `permute` moves the element at position `i` to position `permutation[i]`.
+        let mut permuted = ByteCompressedVec::with_iter(elements.iter().copied());
+        permuted.permute(|i| permutation[i]);
+        assert_matches(&permuted, &[40, 20, 10, 30]);
+
+        // `permute_indices` puts the element at position `permutation[i]` at position `i`.
+        let mut indexed = ByteCompressedVec::with_iter(elements.iter().copied());
+        indexed.permute_indices(|i| permutation[i]);
+        assert_matches(&indexed, &[30, 20, 40, 10]);
+
+        let mut fast = ByteCompressedVec::with_iter(elements.iter().copied());
+        fast.permute_indices_fast(|i| permutation[i]);
+        assert_matches(&fast, &[30, 20, 40, 10]);
+    }
+
+    #[test]
+    #[cfg_attr(miri, ignore)] // bitvec violates Stacked Borrows.
+    fn test_random_permute() {
         random_test(100, |rng| {
-            // Generate a random vector to permute.
-            let elements = (0..rng.random_range(1..10))
-                .map(|_| rng.random_range(0..100))
-                .collect::<Vec<_>>();
+            let elements: Vec<usize> = (0..rng.random_range(1..10)).map(|_| rng.random_range(0..100)).collect();
+            let vec = ByteCompressedVec::with_iter(elements.iter().copied());
 
-            let vec = ByteCompressedVec::with_iter(elements.iter().cloned());
+            let mut permutation: Vec<usize> = (0..elements.len()).collect();
+            permutation.shuffle(rng);
 
-            let permutation = {
-                let mut order: Vec<usize> = (0..elements.len()).collect();
-                order.shuffle(rng);
-                order
-            };
+            // `permute` moves the element at position `i` to position `permutation[i]`.
+            let mut expected = vec![0; elements.len()];
+            for (i, &target) in permutation.iter().enumerate() {
+                expected[target] = elements[i];
+            }
+            let mut permuted = vec.clone();
+            permuted.permute(|i| permutation[i]);
+            assert_matches(&permuted, &expected);
+
+            // `permute_indices` and `permute_indices_fast` put the element at position
+            // `permutation[i]` at position `i`.
+            let expected: Vec<usize> = permutation.iter().map(|&source| elements[source]).collect();
+            let mut indexed = vec.clone();
+            indexed.permute_indices(|i| permutation[i]);
+            assert_matches(&indexed, &expected);
 
             let mut fast = vec.clone();
             fast.permute_indices_fast(|i| permutation[i]);
-
-            // The result must be [v_p(0), v_p(1), ..., v_p(n-1)].
-            for i in 0..elements.len() {
-                assert_eq!(
-                    fast.index(i),
-                    elements[permutation[i]],
-                    "Element at index {} should be {}",
-                    i,
-                    elements[permutation[i]]
-                );
-            }
-
-            // It must also agree with the slower `permute_indices`.
-            let mut slow = vec.clone();
-            slow.permute_indices(|i| permutation[i]);
-            assert_eq!(fast, slow, "fast and slow permutation must agree");
+            assert_matches(&fast, &expected);
         });
+    }
+
+    /// A value that needs exactly `bytes` bytes, for `bytes` in `1..=8`.
+    fn value_of_width(rng: &mut impl Rng, bytes: u32) -> usize {
+        let low = if bytes == 1 { 0 } else { 1usize << (8 * (bytes - 1)) };
+        let high = if bytes == 8 {
+            usize::MAX
+        } else {
+            (1usize << (8 * bytes)) - 1
+        };
+        rng.random_range(low..=high)
+    }
+
+    /// Asserts that the vector has the same contents as the model.
+    fn assert_matches(vec: &ByteCompressedVec<usize>, model: &[usize]) {
+        assert_eq!(vec.len(), model.len());
+        assert_eq!(vec.is_empty(), model.is_empty());
+        assert_eq!(vec.iter().collect::<Vec<_>>(), model);
+        for (index, &expected) in model.iter().enumerate() {
+            assert_eq!(vec.index(index), expected, "index {index}");
+        }
     }
 }

@@ -167,9 +167,11 @@ impl<W: Write> BitWriter<W> {
 
 #[cfg(test)]
 mod tests {
-    use rand::RngExt;
+    use std::io;
+    use std::io::Read;
 
     use merc_utilities::random_test;
+    use rand::RngExt;
 
     use super::BitReader;
     use super::BitWriter;
@@ -191,35 +193,20 @@ mod tests {
             .collect()
     }
 
-    #[test]
-    #[cfg_attr(miri, ignore)] // Test is too slow under miri
-    fn test_random_bits() {
-        random_test(100, |rng| {
-            let fields: Vec<(u64, u32)> = (0..200)
-                .map(|_| {
-                    let number_of_bits = rng.random_range(0..=64);
-                    let value = if number_of_bits == 0 {
-                        0
-                    } else {
-                        rng.random::<u64>() >> (64 - number_of_bits)
-                    };
-                    (value, number_of_bits)
-                })
-                .collect();
+    /// Writes the fields, checks the bytes against the reference encoding, and reads them back.
+    fn check_fields(fields: &[(u64, u32)]) {
+        let mut bytes = Vec::new();
+        let mut writer = BitWriter::new(&mut bytes);
+        for &(value, number_of_bits) in fields {
+            writer.write_bits(value, number_of_bits).unwrap();
+        }
+        writer.flush().unwrap();
+        assert_eq!(bytes, reference_encoding(fields));
 
-            let mut bytes = Vec::new();
-            let mut writer = BitWriter::new(&mut bytes);
-            for &(value, number_of_bits) in &fields {
-                writer.write_bits(value, number_of_bits).unwrap();
-            }
-            writer.flush().unwrap();
-            assert_eq!(bytes, reference_encoding(&fields));
-
-            let mut reader = BitReader::new(&bytes[..]);
-            for &(value, number_of_bits) in &fields {
-                assert_eq!(reader.read_bits(number_of_bits).unwrap(), value);
-            }
-        });
+        let mut reader = BitReader::new(&bytes[..]);
+        for &(value, number_of_bits) in fields {
+            assert_eq!(reader.read_bits(number_of_bits).unwrap(), value);
+        }
     }
 
     #[test]
@@ -233,7 +220,11 @@ mod tests {
         let mut reader = BitReader::new(&bytes[..]);
         assert_eq!(reader.read_bits(5).unwrap(), 0b10110);
         assert_eq!(reader.read_bits(3).unwrap(), 0, "The padding reads as zero bits");
-        assert!(reader.read_bits(1).is_err(), "Reading past the end must fail");
+        assert_eq!(
+            reader.read_bits(1).unwrap_err().kind(),
+            io::ErrorKind::UnexpectedEof,
+            "Reading past the end must fail"
+        );
     }
 
     #[test]
@@ -241,10 +232,10 @@ mod tests {
         /// Returns the given bytes, after which reading would block.
         struct Partial<'a>(&'a [u8]);
 
-        impl std::io::Read for Partial<'_> {
-            fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
+        impl Read for Partial<'_> {
+            fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
                 if self.0.is_empty() {
-                    return Err(std::io::ErrorKind::WouldBlock.into());
+                    return Err(io::ErrorKind::WouldBlock.into());
                 }
                 let read = self.0.len().min(buf.len());
                 buf[..read].copy_from_slice(&self.0[..read]);
@@ -263,9 +254,49 @@ mod tests {
     }
 
     #[test]
-    fn test_invalid_writes_are_rejected() {
+    fn test_invalid_requests_are_rejected() {
         let mut writer = BitWriter::new(Vec::new());
         assert!(writer.write_bits(0, 65).is_err(), "More than 64 bits must be rejected");
         assert!(writer.write_bits(0b100, 2).is_err(), "A value must fit in its bits");
+
+        let mut reader = BitReader::new(&[0u8; 16][..]);
+        assert_eq!(
+            reader.read_bits(65).unwrap_err().kind(),
+            io::ErrorKind::InvalidInput,
+            "More than 64 bits must be rejected"
+        );
+    }
+
+    /// A small deterministic case that crosses the 64-bit word boundary of both the writer and the
+    /// reader, including a full 64-bit field that is not aligned.
+    #[test]
+    fn test_fields_across_word_boundary() {
+        check_fields(&[
+            (0b101, 3),
+            (u64::MAX, 64),
+            (0, 0),
+            (0x1234_5678_9abc_def0, 64),
+            (1, 1),
+            (0x7f, 7),
+        ]);
+    }
+
+    #[test]
+    #[cfg_attr(miri, ignore)] // Test is too slow under miri
+    fn test_random_bits() {
+        random_test(100, |rng| {
+            let fields: Vec<(u64, u32)> = (0..200)
+                .map(|_| {
+                    let number_of_bits = rng.random_range(0..=64);
+                    let value = if number_of_bits == 0 {
+                        0
+                    } else {
+                        rng.random::<u64>() >> (64 - number_of_bits)
+                    };
+                    (value, number_of_bits)
+                })
+                .collect();
+            check_fields(&fields);
+        });
     }
 }
