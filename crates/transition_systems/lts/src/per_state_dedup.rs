@@ -61,13 +61,21 @@ impl<L: TransitionLabel> PerStateDedup<L> {
         F: FnMut(StateIndex, &L, StateIndex) -> Result<(), MercError>,
     {
         self.add_batched(from, label, to, |from, transitions| {
-            transitions.into_iter().try_for_each(|(label, to)| flush_one(from, label, to))
+            transitions
+                .into_iter()
+                .try_for_each(|(label, to)| flush_one(from, label, to))
         })
     }
 
     /// The same as [`Self::add`], but hands a flushed state's transitions to `flush_state` all at
     /// once, so that a consumer that has to synchronise can do so once per state.
-    pub fn add_batched<Q, F>(&mut self, from: StateIndex, label: &Q, to: StateIndex, flush_state: F) -> Result<(), MercError>
+    pub fn add_batched<Q, F>(
+        &mut self,
+        from: StateIndex,
+        label: &Q,
+        to: StateIndex,
+        flush_state: F,
+    ) -> Result<(), MercError>
     where
         L: Borrow<Q>,
         Q: ?Sized + ToOwned<Owned = L> + Eq + Hash,
@@ -105,7 +113,9 @@ impl<L: TransitionLabel> PerStateDedup<L> {
         F: FnMut(StateIndex, &L, StateIndex) -> Result<(), MercError>,
     {
         self.flush_batched(|from, transitions| {
-            transitions.into_iter().try_for_each(|(label, to)| flush_one(from, label, to))
+            transitions
+                .into_iter()
+                .try_for_each(|(label, to)| flush_one(from, label, to))
         })
     }
 

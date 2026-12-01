@@ -1325,7 +1325,6 @@ dependencies = [
  "merc_io",
  "merc_lts",
  "merc_reduction",
- "merc_sharedmutex",
  "merc_syntax",
  "merc_unsafety",
  "merc_utilities",

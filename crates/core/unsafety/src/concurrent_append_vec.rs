@@ -370,7 +370,10 @@ mod tests {
             assert_eq!(vec.get(index), Some(&value), "index resolves after the join");
         }
         assert_eq!(vec.len(), results.len(), "length counts every push");
-        assert!((0..results.len()).all(|index| seen.contains(&index)), "indices are dense");
+        assert!(
+            (0..results.len()).all(|index| seen.contains(&index)),
+            "indices are dense"
+        );
     }
 
     /// A small concurrent smoke test kept light enough for Miri's data-race

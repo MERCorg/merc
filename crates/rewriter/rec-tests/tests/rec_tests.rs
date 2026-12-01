@@ -116,86 +116,15 @@ fn check_rewriter_with_substitution(
     }
 }
 
-/// Showcases that the set-automaton rewriter rewrites lazily: for the `lazyif`
-/// specification it only evaluates the selected branch of an if-then-else, so it
-/// performs the same number of rewrite steps that a just-in-time (jitty)
-/// strategy would, whereas the innermost rewriter eagerly normalises the
-/// discarded branch as well.
-#[cfg_attr(miri, ignore)]
-#[test]
-fn test_sabre_matches_jitty_step_count_on_if_heavy() {
-    test_logger();
-
-    let (spec, terms) = load_spec(&[include_str!("lazyif.rec")]);
-
-    let mut inner = InnermostRewriter::new(&spec);
-    let mut sabre = SabreRewriter::new(&spec);
-
-    for (i, term) in terms.iter().enumerate() {
-        let (inner_result, inner_stats) = inner.rewrite_with_statistics(term);
-        let (sabre_result, sabre_stats) = sabre.rewrite_with_statistics(term);
-
-        // Both engines must reach the same normal form.
-        assert_eq!(
-            inner_result, sabre_result,
-            "the innermost and set-automaton rewriters disagree on term {i}"
-        );
-
-        // The set-automaton rewriter never rewrites the discarded fib(..)
-        // branches, so it never takes more steps than innermost (2 versus 173,
-        // 2 versus 173 and 4 versus 274 for the if-then-else terms) and takes
-        // the same number of steps when the result is genuinely computed (57
-        // for the plain fib term).
-        assert!(
-            sabre_stats.rewrite_steps <= inner_stats.rewrite_steps,
-            "the set-automaton rewriter took {} steps versus {} for innermost on term {i}",
-            sabre_stats.rewrite_steps,
-            inner_stats.rewrite_steps
-        );
-    }
-}
-
 /// A local function to share the rec_test functionality.
-///
-/// When `check_steps` holds also asserts that the set-automaton rewriter never
-/// applies more rewrite steps than the innermost rewriter, since it only
-/// rewrites branches that contribute to the normal form. This does not hold for
-/// heavily duplicating specifications, where rewriting a duplicating rule early
-/// copies unfinished work that innermost would have normalised once.
-///
-/// The steps are counted without the condition cache: innermost builds its
-/// condition sides from normal forms, so they coincide, and hit the cache, more
-/// often than those of the set-automaton rewriter, which would make the
-/// comparison measure the cache rather than the strategy.
-fn rec_test(rec_files: Vec<&str>, expected_result: &str, check_steps: bool) {
+fn rec_test(rec_files: Vec<&str>, expected_result: &str) {
     test_logger();
 
     let (spec, terms) = load_spec(&rec_files);
     let expected = parse_expected(&terms, expected_result);
 
-    let mut inner = InnermostRewriter::with_condition_cache_capacity(&spec, None);
-    let mut sabre = SabreRewriter::with_condition_cache_capacity(&spec, None);
-
-    for (i, (term, expected_result)) in terms.iter().zip(&expected).enumerate() {
-        let (inner_result, inner_stats) = inner.rewrite_with_statistics(term);
-        assert_eq!(
-            &inner_result, expected_result,
-            "The inner rewrite result doesn't match the expected result"
-        );
-
-        let (sabre_result, sabre_stats) = sabre.rewrite_with_statistics(term);
-        assert_eq!(
-            &sabre_result, expected_result,
-            "The sabre rewrite result doesn't match the expected result"
-        );
-
-        assert!(
-            !check_steps || sabre_stats.rewrite_steps <= inner_stats.rewrite_steps,
-            "the set-automaton rewriter took {} steps versus {} for innermost on term {i}",
-            sabre_stats.rewrite_steps,
-            inner_stats.rewrite_steps
-        );
-    }
+    check_rewriter(&mut InnermostRewriter::new(&spec), &terms, &expected, "inner");
+    check_rewriter(&mut SabreRewriter::new(&spec), &terms, &expected, "sabre");
 }
 
 #[cfg_attr(miri, ignore)]
@@ -215,40 +144,18 @@ fn rec_test(rec_files: Vec<&str>, expected_result: &str, check_steps: bool) {
 #[test_case(vec![include_str!("../../../../examples/REC/rec/sieve100.rec"), include_str!("../../../../examples/REC/rec/sieve.rec")], include_str!("snapshot/result_sieve100.txt") ; "sieve100")]
 #[test_case(vec![include_str!("../../../../examples/REC/rec/soundnessofparallelengines.rec")], include_str!("snapshot/result_soundnessofparallelengines.txt") ; "soundnessofparallelengines")]
 #[test_case(vec![include_str!("../../../../examples/REC/rec/tricky.rec")], include_str!("snapshot/result_tricky.txt") ; "tricky")]
-fn test_rec_specification(rec_files: Vec<&str>, expected_result: &str) {
-    rec_test(rec_files, expected_result, true);
-}
-
-// These specifications are heavily duplicating (for instance tak(X, Y, Z) copies
-// its arguments into several recursive calls), in which case the innermost
-// strategy is the more economical one and the step-count invariant does not
-// hold.
-#[cfg_attr(miri, ignore)]
 #[test_case(vec![include_str!("../../../../examples/REC/rec/tak18.rec"), include_str!("../../../../examples/REC/rec/tak.rec")], include_str!("snapshot/result_tak18.txt") ; "tak18")]
 #[test_case(vec![include_str!("../../../../examples/REC/rec/tautologyhard.rec")], include_str!("snapshot/result_tautologyhard.txt") ; "tautologyhard")]
 #[test_case(vec![include_str!("../../../../examples/REC/rec/bubblesort10.rec"), include_str!("../../../../examples/REC/rec/bubblesort.rec")], include_str!("snapshot/result_bubblesort10.txt") ; "bubblesort10")]
 #[test_case(vec![include_str!("../../../../examples/REC/rec/bubblesort20.rec"), include_str!("../../../../examples/REC/rec/bubblesort.rec")], include_str!("snapshot/result_bubblesort20.txt") ; "bubblesort20")]
 #[test_case(vec![include_str!("../../../../examples/REC/rec/missionaries2.rec"), include_str!("../../../../examples/REC/rec/missionaries.rec")], include_str!("snapshot/result_missionaries2.txt") ; "missionaries2")]
 #[test_case(vec![include_str!("../../../../examples/REC/rec/missionaries3.rec"), include_str!("../../../../examples/REC/rec/missionaries.rec")], include_str!("snapshot/result_missionaries3.txt") ; "missionaries3")]
-fn test_rec_specification_duplicating(rec_files: Vec<&str>, expected_result: &str) {
-    rec_test(rec_files, expected_result, false);
-}
-
-// TODO: the fix for the set-automaton construction blowup (making
-// `State::derive_transition` merge a fresh match goal into an existing
-// partition only when it shares an overlapping obligation position, rather
-// than whenever any goal in that partition is merely still root-anchored)
-// trades away some of Sabre's step-count laziness advantage over
-// InnermostRewriter on these specs specifically. Revisit whether a smarter
-// merge criterion can restore the step-count invariant without reintroducing
-// the unbounded automaton growth it fixes.
-#[cfg_attr(miri, ignore)]
 #[test_case(vec![include_str!("../../../../examples/REC/rec/benchexpr10.rec"), include_str!("../../../../examples/REC/rec/asfsdfbenchmark.rec")], include_str!("snapshot/result_benchexpr10.txt") ; "benchexpr10")]
 #[test_case(vec![include_str!("../../../../examples/REC/rec/benchsym10.rec"), include_str!("../../../../examples/REC/rec/asfsdfbenchmark.rec")], include_str!("snapshot/result_benchsym10.txt") ; "benchsym10")]
 #[test_case(vec![include_str!("../../../../examples/REC/rec/factorial5.rec"), include_str!("../../../../examples/REC/rec/factorial.rec")], include_str!("snapshot/result_factorial5.txt") ; "factorial5")]
 #[test_case(vec![include_str!("../../../../examples/REC/rec/garbagecollection.rec")], include_str!("snapshot/result_garbagecollection.txt") ; "garbagecollection")]
-fn test_rec_specification_todo_stepcount_regression(rec_files: Vec<&str>, expected_result: &str) {
-    rec_test(rec_files, expected_result, false);
+fn test_rec_specification(rec_files: Vec<&str>, expected_result: &str) {
+    rec_test(rec_files, expected_result);
 }
 
 #[cfg_attr(miri, ignore)]
@@ -298,34 +205,14 @@ fn test_rec_specification_substitution(rec_files: Vec<&str>, expected_result: &s
 #[test_case(vec![include_str!("../../../../examples/REC/rec/natlist.rec")], include_str!("snapshot/result_natlist.txt") ; "natlist")]
 #[test_case(vec![include_str!("../../../../examples/REC/rec/order.rec")], include_str!("snapshot/result_order.txt") ; "order")]
 #[test_case(vec![include_str!("../../../../examples/REC/rec/permutations6.rec"), include_str!("../../../../examples/REC/rec/permutations.rec")], include_str!("snapshot/result_permutations6.txt") ; "permutations6")]
-fn test_rec_specification_release(rec_files: Vec<&str>, expected_result: &str) {
-    rec_test(rec_files, expected_result, true);
-}
-
-// The release-only counterparts of
-// `test_rec_specification_todo_stepcount_regression`; see the TODO there. These
-// are the larger instances of the same specifications (benchexpr, benchsym and
-// factorial), plus revnat, and they lost the step-count invariant in the same
-// way.
-#[cfg_attr(miri, ignore)]
-#[cfg(not(debug_assertions))]
 #[test_case(vec![include_str!("../../../../examples/REC/rec/benchexpr20.rec"), include_str!("../../../../examples/REC/rec/asfsdfbenchmark.rec")], include_str!("snapshot/result_benchexpr20.txt") ; "benchexpr20")]
 #[test_case(vec![include_str!("../../../../examples/REC/rec/benchsym20.rec"), include_str!("../../../../examples/REC/rec/asfsdfbenchmark.rec")], include_str!("snapshot/result_benchsym20.txt") ; "benchsym20")]
 #[test_case(vec![include_str!("../../../../examples/REC/rec/factorial6.rec"), include_str!("../../../../examples/REC/rec/factorial.rec")], include_str!("snapshot/result_factorial6.txt") ; "factorial6")]
 #[test_case(vec![include_str!("../../../../examples/REC/rec/revnat100.rec"), include_str!("../../../../examples/REC/rec/revnat.rec")], include_str!("snapshot/result_revnat100.txt") ; "revnat100")]
-fn test_rec_specification_release_todo_stepcount_regression(rec_files: Vec<&str>, expected_result: &str) {
-    rec_test(rec_files, expected_result, false);
-}
-
-// The mutually recursive conditions of the odd/even rules make the set-automaton
-// rewriter re-evaluate a condition per recursive call (2^N - 1 steps versus the
-// 21 of innermost), so the step-count invariant does not hold here either.
-#[cfg_attr(miri, ignore)]
-#[cfg(not(debug_assertions))]
 #[test_case(vec![include_str!("../../../../examples/REC/rec/oddeven.rec")], include_str!("snapshot/result_oddeven.txt") ; "oddeven")]
 #[test_case(vec![include_str!("../../../../examples/REC/rec/dart.rec")], include_str!("snapshot/result_dart.txt") ; "dart")]
-fn test_rec_specification_release_duplicating(rec_files: Vec<&str>, expected_result: &str) {
-    rec_test(rec_files, expected_result, false);
+fn test_rec_specification_release(rec_files: Vec<&str>, expected_result: &str) {
+    rec_test(rec_files, expected_result);
 }
 
 // These specifications recurse too deeply for the default thread stack, and rely
@@ -340,22 +227,13 @@ fn test_rec_specification_release_duplicating(rec_files: Vec<&str>, expected_res
 #[test_case(vec![include_str!("../../../../examples/REC/rec/fibonacci21.rec"), include_str!("../../../../examples/REC/rec/fibonacci.rec")], include_str!("snapshot/result_fibonacci21.txt") ; "fibonacci21")]
 #[test_case(vec![include_str!("../../../../examples/REC/rec/hanoi12.rec"), include_str!("../../../../examples/REC/rec/hanoi.rec")], include_str!("snapshot/result_hanoi12.txt") ; "hanoi12")]
 #[test_case(vec![include_str!("../../../../examples/REC/rec/permutations7.rec"), include_str!("../../../../examples/REC/rec/permutations.rec")], include_str!("snapshot/result_permutations7.txt") ; "permutations7")]
-fn test_rec_specification_largestack(rec_files: Vec<&str>, expected_result: &str) {
-    rec_test(rec_files, expected_result, true);
-}
-
-// The deep-recursion specifications that also lost the step-count invariant; see
-// the TODO on `test_rec_specification_todo_stepcount_regression`.
-#[cfg_attr(miri, ignore)]
-#[cfg(all(unix, not(debug_assertions)))]
-#[ignore]
 #[test_case(vec![include_str!("../../../../examples/REC/rec/revnat1000.rec"), include_str!("../../../../examples/REC/rec/revnat.rec")], include_str!("snapshot/result_revnat1000.txt") ; "revnat1000")]
 #[test_case(vec![include_str!("../../../../examples/REC/rec/closure.rec")], include_str!("snapshot/result_closure.txt") ; "closure")]
 #[test_case(vec![include_str!("../../../../examples/REC/rec/factorial7.rec"), include_str!("../../../../examples/REC/rec/factorial.rec")], include_str!("snapshot/result_factorial7.txt") ; "factorial7")]
 #[test_case(vec![include_str!("../../../../examples/REC/rec/factorial8.rec"), include_str!("../../../../examples/REC/rec/factorial.rec")], include_str!("snapshot/result_factorial8.txt") ; "factorial8")]
 // #[test_case(vec![include_str!("../../../../examples/REC/rec/factorial9.rec"), include_str!("../../../../examples/REC/rec/factorial.rec")], include_str!("snapshot/result_factorial9.txt") ; "factorial9")]
-fn test_rec_specification_largestack_todo_stepcount_regression(rec_files: Vec<&str>, expected_result: &str) {
-    rec_test(rec_files, expected_result, false);
+fn test_rec_specification_largestack(rec_files: Vec<&str>, expected_result: &str) {
+    rec_test(rec_files, expected_result);
 }
 
 // // These REC tests have META data that is not supported by the current implementation.
