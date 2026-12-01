@@ -78,10 +78,11 @@ oxidd = { version = "0.13", features = ["multi-threading"] }
 # [patch."https://github.com/MERCorg/mCRL2-sys"]
 # mcrl2-sys = { path = "crates/mCRL2-sys" }
 
+# Use a fork of oxidd until the saturation branch is integrated.
 [patch.crates-io]
-oxidd = { git = "https://github.com/mlaveaux/oxidd", rev = "e8b64ed14469a174d447cda01274af4759b101c8" }
-oxidd-core = { git = "https://github.com/mlaveaux/oxidd", rev = "e8b64ed14469a174d447cda01274af4759b101c8" }
-oxidd-dump = { git = "https://github.com/mlaveaux/oxidd", rev = "e8b64ed14469a174d447cda01274af4759b101c8" }
-oxidd-reorder = { git = "https://github.com/mlaveaux/oxidd", rev = "e8b64ed14469a174d447cda01274af4759b101c8" }
-oxidd-rules-bdd = { git = "https://github.com/mlaveaux/oxidd", rev = "e8b64ed14469a174d447cda01274af4759b101c8" }
-oxidd-rules-ldd = { git = "https://github.com/mlaveaux/oxidd", rev = "e8b64ed14469a174d447cda01274af4759b101c8" }
+oxidd = { git = "https://github.com/mlaveaux/oxidd", rev = "ba2bdce7c2cbc8184341f0604673c68952388904" }
+oxidd-core = { git = "https://github.com/mlaveaux/oxidd", rev = "ba2bdce7c2cbc8184341f0604673c68952388904" }
+oxidd-dump = { git = "https://github.com/mlaveaux/oxidd", rev = "ba2bdce7c2cbc8184341f0604673c68952388904" }
+oxidd-reorder = { git = "https://github.com/mlaveaux/oxidd", rev = "ba2bdce7c2cbc8184341f0604673c68952388904" }
+oxidd-rules-bdd = { git = "https://github.com/mlaveaux/oxidd", rev = "ba2bdce7c2cbc8184341f0604673c68952388904" }
+oxidd-rules-ldd = { git = "https://github.com/mlaveaux/oxidd", rev = "ba2bdce7c2cbc8184341f0604673c68952388904" }

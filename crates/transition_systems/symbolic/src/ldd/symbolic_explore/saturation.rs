@@ -2,6 +2,7 @@ use std::ops::ControlFlow;
 use std::sync::atomic::AtomicBool;
 use std::sync::atomic::AtomicU32;
 use std::sync::atomic::Ordering;
+use std::time::Duration;
 
 use log::info;
 #[cfg(feature = "metrics")]
@@ -14,6 +15,7 @@ use oxidd::ldd::LDDFunction;
 use oxidd::ldd::LDDManagerRef;
 use oxidd::ldd::SaturationEvent;
 use oxidd_rules_ldd::LDDTerminal;
+use parking_lot::Mutex;
 
 use merc_io::TimeProgress;
 use merc_utilities::MercError;
@@ -84,77 +86,103 @@ where
         .filter(|group| !event_groups.iter().any(|event| event.group == *group))
         .collect();
 
-    timing.measure("reachability", || {
-        let mut states = lts.initial_state().clone();
-        let mut pass = 0;
-        let mut complete = true;
-        let mut len_cache = LddLenCache::new();
+    // The largest set of states that saturation has built so far: its node at the first level, which
+    // saturation reports every time a round of firing grows it, see `saturation_pass`. A pass can take
+    // long, so a thread of its own reports its size once per second.
+    let root: Mutex<Option<LDDFunction>> = Mutex::new(None);
+    let done = AtomicBool::new(false);
 
-        loop {
-            // Such a group projects every state onto the empty vector, so with the cached domain it
-            // learns at most once.
-            let mut grew = false;
-            for &group in &without_event {
-                grew |= relations.learn(group, &states)?;
+    std::thread::scope(|scope| {
+        let reporter = scope.spawn(|| {
+            // Counting is incremental: the cache keeps the counts of the nodes that did not change.
+            let mut len_cache = LddLenCache::new();
+            loop {
+                std::thread::park_timeout(Duration::from_secs(1));
+                if done.load(Ordering::Relaxed) {
+                    break;
+                }
+                if let Some(root) = root.lock().clone() {
+                    info!("explored at least {} state(s)", ldd_len(&root, &mut len_cache));
+                }
+            }
+        });
+
+        let result = timing.measure("reachability", || {
+            let mut states = lts.initial_state().clone();
+            let mut pass = 0;
+            let mut complete = true;
+            let mut len_cache = LddLenCache::new();
+
+            loop {
+                // Such a group projects every state onto the empty vector, so with the cached domain it
+                // learns at most once.
+                let mut grew = false;
+                for &group in &without_event {
+                    grew |= relations.learn(group, &states)?;
+                }
+
+                pass += 1;
+                let (next, grew_saturating) = saturation_pass(relations, &events, &event_groups, &states, &root)?;
+                let grew = grew || grew_saturating;
+
+                let changed = next != states;
+                states = next;
+                if !changed && !grew && pass > 1 {
+                    break;
+                }
+
+                if progress.is_due() {
+                    progress.print((pass, ldd_len(&states, &mut len_cache)));
+                }
+
+                #[cfg(feature = "metrics")]
+                {
+                    let nodes = storage.with_manager_shared(|m| m.num_inner_nodes());
+                    info!("pass {pass}: manager has {} inner node(s)", LargeFormatter(nodes));
+                    oxidd::ldd::print_stats();
+                }
+
+                if on_iteration(pass, &states).is_break() {
+                    // Whether `states` is closed is only known after a pass that learns nothing.
+                    complete = false;
+                    break;
+                }
             }
 
-            pass += 1;
-            let (next, grew_saturating) = saturation_pass(relations, &events, &event_groups, &states)?;
-            let grew = grew || grew_saturating;
+            info!("saturation finished after {pass} pass(es)");
 
-            let changed = next != states;
-            states = next;
-            if !changed && !grew && pass > 1 {
-                break;
-            }
+            let deadlocks = if !options.detect_deadlocks {
+                None
+            } else if !complete {
+                // The relations only cover the states that were learned from so far, so every state
+                // that was not would show up as a deadlock. Nothing is reported instead.
+                Some(storage.with_manager_shared(|m| LDDFunction::empty_set(m)))
+            } else {
+                // The last pass learned at every group's top position for all reachable states, so the
+                // relations are complete for them.
+                info!("checking for deadlocks");
+                let mut candidates = states.clone();
+                for group in 0..lts.transition_groups().len() {
+                    candidates = remove_states_with_successor(
+                        &states,
+                        &relations.relation(group),
+                        relations.meta(group),
+                        &candidates,
+                    )?;
+                }
+                Some(candidates)
+            };
 
-            if progress.is_due() {
-                progress.print((pass, ldd_len(&states, &mut len_cache)));
-            }
+            Ok(Explored {
+                states,
+                deadlocks,
+                complete,
+            })
+        });
 
-            #[cfg(feature = "metrics")]
-            {
-                let nodes = storage.with_manager_shared(|m| m.num_inner_nodes());
-                info!("pass {pass}: manager has {} inner node(s)", LargeFormatter(nodes));
-                oxidd::ldd::print_stats();
-            }
-
-            if on_iteration(pass, &states).is_break() {
-                // Whether `states` is closed is only known after a pass that learns nothing.
-                complete = false;
-                break;
-            }
-        }
-
-        info!("saturation finished after {pass} pass(es)");
-
-        let deadlocks = if !options.detect_deadlocks {
-            None
-        } else if !complete {
-            // The relations only cover the states that were learned from so far, so every state
-            // that was not would show up as a deadlock. Nothing is reported instead.
-            Some(storage.with_manager_shared(|m| LDDFunction::empty_set(m)))
-        } else {
-            // The last pass learned at every group's top position for all reachable states, so the
-            // relations are complete for them.
-            info!("checking for deadlocks");
-            let mut candidates = states.clone();
-            for group in 0..lts.transition_groups().len() {
-                candidates = remove_states_with_successor(
-                    &states,
-                    &relations.relation(group),
-                    relations.meta(group),
-                    &candidates,
-                )?;
-            }
-            Some(candidates)
-        };
-
-        Ok(Explored {
-            states,
-            deadlocks,
-            complete,
-        })
+        done.store(true, Ordering::Relaxed);
+        reporter.thread().unpark();
+        result
     })
 }
 
@@ -164,6 +192,7 @@ fn saturation_pass<T: GroupLearner + Sync>(
     events: &[SaturationEvent],
     event_groups: &[EventGroup],
     states: &LDDFunction,
+    root: &Mutex<Option<LDDFunction>>,
 ) -> Result<(LDDFunction, bool), MercError> {
     let epoch = NEXT_EPOCH.fetch_add(1, Ordering::Relaxed);
 
@@ -173,9 +202,14 @@ fn saturation_pass<T: GroupLearner + Sync>(
         events: event_groups,
         grew: AtomicBool::new(false),
     };
-    let result = states.saturate(events, epoch, |manager, event, set| {
-        on_the_fly.relation_for(manager, event, set)
-    })?;
+    // A node at the first level is a set of reachable states, and the reported ones only grow.
+    let result = states.saturate_with_progress(
+        events,
+        epoch,
+        |manager, event, set| on_the_fly.relation_for(manager, event, set),
+        0,
+        |_, _, set| *root.lock() = Some(set.clone()),
+    )?;
     Ok((result, on_the_fly.grew.into_inner()))
 }
 
