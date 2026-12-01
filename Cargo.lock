@@ -1469,6 +1469,7 @@ dependencies = [
 name = "merc_pbes"
 version = "3.0.0"
 dependencies = [
+ "ahash",
  "delegate",
  "ena",
  "log",

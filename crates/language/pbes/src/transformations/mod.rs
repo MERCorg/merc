@@ -1,8 +1,12 @@
 mod simple_expression;
+mod simplify;
 mod srf;
 mod srf_pbes;
 
 pub use simple_expression::is_simple_expression;
+pub use simplify::replace_instantiations;
+pub use simplify::simplify;
+pub use simplify::simplify_pbes;
 pub use srf::is_conjunctive;
 pub use srf::is_srf;
 pub use srf::pbes_to_pre_srf;
