@@ -60,6 +60,8 @@ pub use transformations::is_simple_expression;
 pub use transformations::is_srf;
 pub use transformations::pbes_to_pre_srf;
 pub use transformations::pbes_to_srf;
+pub use transformations::pre_srf_to_srf;
+pub use transformations::remove_counter_example_info;
 pub use transformations::replace_instantiations;
 pub use transformations::simplify;
 pub use transformations::simplify_pbes;
