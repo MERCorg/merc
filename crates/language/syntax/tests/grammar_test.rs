@@ -526,3 +526,12 @@ fn eqn_spec_span_does_not_absorb_trailing_whitespace() {
     let block = &text[eqn_spec.span.start..eqn_spec.span.end];
     assert_eq!(block, "var x: D;\neqn x = x;");
 }
+
+/// The grammar allows empty allow and comm sets, as written by tools that generate them, so they parse to no entries.
+#[test]
+#[cfg_attr(miri, ignore)] // pest calls into psm, which miri does not support.
+fn empty_allow_and_comm_sets() {
+    assert!(merc_syntax::parse_allow_action_names("{}").unwrap().is_empty());
+    assert!(merc_syntax::parse_comm_expr_set("{ }\r\n").unwrap().is_empty());
+    assert_eq!(merc_syntax::parse_comm_expr_set("{a|b -> c}").unwrap().len(), 1);
+}
