@@ -68,7 +68,7 @@ use crate::TransitionGroup;
 ///     <write parameter>: ATerm
 /// ```
 ///
-/// The LDDs are stored in the format of [BinaryLddReader], which shares the bit stream with the
+/// The LDDs are stored in the format of `BinaryLddReader`, which shares the bit stream with the
 /// ATerms. Copy nodes are not supported, so a stream that contains one is rejected.
 pub fn read_symbolic_lts<R: Read>(
     manager: &LDDManagerRef,

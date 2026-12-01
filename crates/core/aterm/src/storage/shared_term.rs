@@ -286,8 +286,8 @@ const _: () = assert!(offset_of!(SharedTerm, symbol) == 0);
 #[cfg(test)]
 mod tests {
     use allocator_api2::alloc::Global;
-
     use merc_unsafety::AllocatorDst;
+
     #[cfg(not(debug_assertions))]
     use merc_unsafety::SliceDst;
 

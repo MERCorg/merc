@@ -961,7 +961,7 @@ dependencies = [
 
 [[package]]
 name = "merc_explore"
-version = "2.0.0"
+version = "3.0.0"
 dependencies = [
  "clap",
  "core_affinity2",
@@ -976,7 +976,6 @@ dependencies = [
  "merc_data",
  "merc_io",
  "merc_lts",
- "merc_sharedmutex",
  "merc_syntax",
  "merc_unsafety",
  "merc_utilities",
@@ -1044,7 +1043,7 @@ dependencies = [
 
 [[package]]
 name = "merc_lts"
-version = "3.0.0"
+version = "4.0.0"
 dependencies = [
  "clap",
  "delegate",

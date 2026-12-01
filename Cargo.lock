@@ -1309,7 +1309,7 @@ dependencies = [
 
 [[package]]
 name = "merc_explore"
-version = "2.0.0"
+version = "3.0.0"
 dependencies = [
  "clap",
  "core_affinity2",
@@ -1371,7 +1371,7 @@ dependencies = [
 
 [[package]]
 name = "merc_lts"
-version = "3.0.0"
+version = "4.0.0"
 dependencies = [
  "bindgen",
  "cargo-emit",

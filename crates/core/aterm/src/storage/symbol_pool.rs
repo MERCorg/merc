@@ -335,10 +335,9 @@ impl Hash for SharedSymbol {
 mod tests {
     use merc_unsafety::SliceDst;
 
+    use super::SharedSymbol;
     use crate::Symb;
     use crate::Symbol;
-
-    use super::SharedSymbol;
 
     #[test]
     fn test_symbol_sharing() {

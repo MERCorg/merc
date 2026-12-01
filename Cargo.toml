@@ -170,8 +170,8 @@ merc_sabre = { version = "3.0", path = "crates/rewriter/sabre" }
 merc_sabre-compiling = { path = "crates/rewriter/sabre_compiling" }
 merc_sabre-ffi = { path = "crates/rewriter/sabre_compiling/sabre_ffi" }
 
-merc_explore = { version = "2.0", path = "crates/transition_systems/explore" }
-merc_lts = { version = "3.0", path = "crates/transition_systems/lts" }
+merc_explore = { version = "3.0", path = "crates/transition_systems/explore" }
+merc_lts = { version = "4.0", path = "crates/transition_systems/lts" }
 merc_reduction = { version = "3.0", path = "crates/transition_systems/reduction" }
 merc_refinement = { version = "3.0", path = "crates/transition_systems/refinement" }
 merc_symbolic = { version = "3.0",path = "crates/transition_systems/symbolic", features = ["clap"] }

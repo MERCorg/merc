@@ -2,7 +2,7 @@
 //! Exploration and symmetry reduction for mCRL2 parameterised boolean equation
 //! systems (PBESs).
 //!
-//! The [`merc-pbes`] binary is a thin command line wrapper around this crate: it
+//! The `merc-pbes` binary is a thin command line wrapper around this crate: it
 //! parses the arguments, reads the PBES and then calls into the algorithms
 //! defined here.
 //!

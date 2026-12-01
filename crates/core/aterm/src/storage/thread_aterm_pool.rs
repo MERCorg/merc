@@ -704,6 +704,7 @@ impl DerefMut for ProtectionSetGuard<'_> {
 #[cfg(test)]
 mod tests {
     use std::sync::mpsc;
+    use std::thread;
 
     use crate::ATerm;
     use crate::ATermRef;
@@ -711,8 +712,6 @@ mod tests {
     use crate::Symbol;
     use crate::Term;
     use crate::storage::THREAD_TERM_POOL;
-
-    use std::thread;
 
     #[test]
     #[cfg_attr(miri, ignore)] // On Windows the parking_lot uses an unsupported operation.
