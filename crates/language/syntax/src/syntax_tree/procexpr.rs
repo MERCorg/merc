@@ -490,6 +490,11 @@ impl Mcrl2Parser {
     }
 
     pub(crate) fn MultActIdSet(actions: ParseNode) -> ParseResult<Vec<MultiActionLabel>> {
+        // The list is optional in the grammar, so an empty set has no children.
+        if actions.children().count() == 0 {
+            return Ok(Vec::new());
+        }
+
         match_nodes!(actions.into_children();
             [MultActIdList(list)] => {
                 Ok(list)
@@ -614,6 +619,11 @@ impl Mcrl2Parser {
     }
 
     pub(crate) fn CommExprSet(actions: ParseNode) -> ParseResult<Vec<CommExpr>> {
+        // The list is optional in the grammar, so an empty set has no children.
+        if actions.children().count() == 0 {
+            return Ok(Vec::new());
+        }
+
         match_nodes!(actions.into_children();
             [CommExprList(list)] => {
                 Ok(list)
