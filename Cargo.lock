@@ -3326,6 +3326,7 @@ dependencies = [
  "flate2",
  "glob",
  "rpm",
+ "serde_json",
  "tar",
  "upon",
  "which",

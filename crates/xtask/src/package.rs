@@ -42,12 +42,10 @@ pub(crate) const MCRL2_TOOLS: &[&str] = &["merc-pbes", "merc-lps"];
 /// The tools built from the `tools/gui` workspace.
 pub(crate) const GUI_TOOLS: &[&str] = &["merc-ltsgraph"];
 
-/// The directory, in the `mcrl2-sys` build output and next to the installed
-/// binaries, that holds what the compiling rewriter of mCRL2 (jittyc) needs: the
-/// [COMPILE_REWRITER_SCRIPT] and an `include` directory with the mCRL2 headers.
-const COMPILE_REWRITER_DIR: &str = "jittyc";
-/// The script in [COMPILE_REWRITER_DIR] that jittyc runs to compile its generated code.
-const COMPILE_REWRITER_SCRIPT: &str = "mcrl2compilerewriter";
+/// The environment variable that the `mcrl2-sys` build script sets to the path
+/// of the script that the compiling rewriter of mCRL2 (jittyc) runs, see
+/// `mcrl2_sys::COMPILE_REWRITER_SCRIPT`.
+const COMPILE_REWRITER_ENV: &str = "MCRL2_SYS_COMPILE_REWRITER";
 
 /// The installer formats that can be created from the package directory.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, clap::ValueEnum)]
@@ -135,7 +133,7 @@ pub(crate) fn package(mcrl2: bool, gui: bool, installers: &[Installer]) -> Resul
     // Cargo only tells build scripts whether debug info is enabled, so `cc` compiles C and C++
     // dependencies (most notably mCRL2) with full `-g` even though the release profile asks for
     // line tables only. Appending `-g1` lowers that to line tables, which still give backtraces.
-    // The JSON messages on stdout tell where the build scripts wrote their output.
+    // The JSON messages on stdout contain the environment variables that build scripts set.
     let mut build = cmd!(
         "cargo",
         "build",
@@ -150,10 +148,11 @@ pub(crate) fn package(mcrl2: bool, gui: bool, installers: &[Installer]) -> Resul
     }
 
     // Build all workspaces in release mode
-    let mut mcrl2_sys_out_dir = None;
+    let mut compile_rewriter_script = None;
     for (workspace_path, workspace_bins) in &workspace_binaries {
         let output = build.dir(workspace_path).stdout_capture().run()?;
-        mcrl2_sys_out_dir = mcrl2_sys_out_dir.or(find_mcrl2_sys_out_dir(&String::from_utf8_lossy(&output.stdout)));
+        compile_rewriter_script =
+            compile_rewriter_script.or(find_compile_rewriter_script(&String::from_utf8_lossy(&output.stdout)));
 
         for binary_name in workspace_bins.iter() {
             let file_name = exe_name(binary_name);
@@ -190,24 +189,30 @@ pub(crate) fn package(mcrl2: bool, gui: bool, installers: &[Installer]) -> Resul
     let mut data_files = vec!["LICENSE".to_string(), "kahypar.ini".to_string()];
     let mut scripts = Vec::new();
 
-    // Add the script and headers that the compiling rewriter of mCRL2 needs, these only
-    // exist when mcrl2-sys was built with the jittyc feature on a unix platform.
-    if let Some(out_dir) = mcrl2_sys_out_dir.map(|dir| dir.join(COMPILE_REWRITER_DIR))
-        && out_dir.join(COMPILE_REWRITER_SCRIPT).is_file()
-    {
-        let jittyc_dir = package_dir.join(COMPILE_REWRITER_DIR);
-        if jittyc_dir.exists() {
-            fs::remove_dir_all(&jittyc_dir)?;
+    // Add the script that the compiling rewriter of mCRL2 runs, which only exists when
+    // mcrl2-sys was built with the jittyc feature on a unix platform. The script includes
+    // the headers from its own directory, so the whole directory is installed next to the
+    // binaries under the same name, which is where the mcrl2 crate looks for it.
+    if let Some(script) = compile_rewriter_script {
+        let script_dir = script.parent().expect("The script is in a directory");
+        let name = script_dir
+            .file_name()
+            .expect("The script directory has a name")
+            .to_string_lossy();
+        let script_name = script.file_name().expect("The script has a name").to_string_lossy();
+
+        let package_script_dir = package_dir.join(&*name);
+        if package_script_dir.exists() {
+            fs::remove_dir_all(&package_script_dir)?;
         }
-        for file in copy_dir_all(&out_dir, &jittyc_dir)? {
-            let file = format!("{COMPILE_REWRITER_DIR}/{file}");
-            if file == format!("{COMPILE_REWRITER_DIR}/{COMPILE_REWRITER_SCRIPT}") {
-                scripts.push(file);
+        for file in copy_dir_all(script_dir, &package_script_dir)? {
+            if file == script_name {
+                scripts.push(format!("{name}/{file}"));
             } else {
-                data_files.push(file);
+                data_files.push(format!("{name}/{file}"));
             }
         }
-        println!("Copied {COMPILE_REWRITER_DIR}/{COMPILE_REWRITER_SCRIPT} and its headers to package directory");
+        println!("Copied {name}/{script_name} and its headers to package directory");
     }
 
     println!("=== Package creation completed ===");
@@ -239,25 +244,22 @@ pub(crate) fn package(mcrl2: bool, gui: bool, installers: &[Installer]) -> Resul
     Ok(())
 }
 
-/// Returns the `OUT_DIR` of the `mcrl2-sys` build script from the JSON messages
-/// printed by `cargo build --message-format=json`.
-fn find_mcrl2_sys_out_dir(messages: &str) -> Option<PathBuf> {
+/// Returns the path that the `mcrl2-sys` build script exported as [COMPILE_REWRITER_ENV],
+/// from the JSON messages printed by `cargo build --message-format=json`.
+///
+/// This cannot be a compile time constant of xtask: it is a path in the build output of
+/// the mCRL2 tools, which depends on the workspace, profile and features of that build.
+fn find_compile_rewriter_script(messages: &str) -> Option<PathBuf> {
     messages
         .lines()
         .filter_map(|line| serde_json::from_str::<serde_json::Value>(line).ok())
         .filter(|message| message["reason"] == "build-script-executed")
-        .filter(|message| {
-            // The package id is `<source>#<name>@<version>`, or `<source>#<version>`
-            // when the name is the last component of the source.
-            message["package_id"].as_str().is_some_and(|id| {
-                id.contains("#mcrl2-sys@")
-                    || id
-                        .split('#')
-                        .next()
-                        .is_some_and(|source| source.ends_with("/mcrl2-sys"))
-            })
+        .filter_map(|message| message["env"].as_array().cloned())
+        .flatten()
+        .find_map(|pair| match pair.as_array()?.as_slice() {
+            [key, value] if key == COMPILE_REWRITER_ENV => value.as_str().map(PathBuf::from),
+            _ => None,
         })
-        .find_map(|message| message["out_dir"].as_str().map(PathBuf::from))
 }
 
 /// Recursively copies the files in `source` to `destination`, and returns their
