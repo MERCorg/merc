@@ -581,9 +581,11 @@ impl ExplicitSummand {
         let parameters = parameters.to_vec();
 
         // Collect free variables from the update expressions and identify
-        // which parameters are actually written.
-        let mut write_vars = Vec::new();
-        let mut write_assignments = Vec::new();
+        // which parameters are actually written. mCRL2 does not require the
+        // assignments to be in parameter order, so each one is keyed by the
+        // position of its left-hand side and sorted by it: the enumerated
+        // values are matched to `write_indices` positionally.
+        let mut writes = Vec::new();
 
         for assignment in summand.assignments().iter() {
             let lhs: DataVariable = assignment.arg(0).protect().into();
@@ -593,12 +595,17 @@ impl ExplicitSummand {
                 let rhs_vars = free_variables_data_expression(&rhs.copy().into());
                 read_vars.extend(rhs_vars);
 
-                write_vars.push(lhs);
-                write_assignments.push(assignment.protect());
+                let index = parameters
+                    .iter()
+                    .position(|param| *param == lhs)
+                    .expect("The left-hand side of an assignment must be a process parameter");
+                writes.push((index, assignment.protect()));
             }
         }
 
-        let write_assignments = ATermList::from_double_iter(write_assignments.into_iter());
+        writes.sort_unstable_by_key(|(index, _)| *index);
+        let write_indices: Vec<usize> = writes.iter().map(|(index, _)| *index).collect();
+        let write_assignments = ATermList::from_double_iter(writes.into_iter().map(|(_, assignment)| assignment));
 
         // The multi-action's data arguments (and time) may reference process
         // parameters that occur neither in the condition nor in any next-state
@@ -616,21 +623,9 @@ impl ExplicitSummand {
             .map(|(i, _)| i)
             .collect();
 
-        let write_indices: Vec<usize> = parameters
-            .iter()
-            .enumerate()
-            .filter(|(_, param)| write_vars.contains(param))
-            .map(|(i, _)| i)
-            .collect();
-
         let condition: DataExpression = summand.condition();
         let summation_variables: ATermList<DataVariable> = summand.summation_variables();
 
-        debug_assert_eq!(
-            write_indices.len(),
-            write_assignments.iter().count(),
-            "Number of write indices must match number of write assignments"
-        );
         debug_assert!(read_indices.iter().is_sorted(), "Read indices must be strictly sorted");
         debug_assert!(
             write_indices.iter().is_sorted(),
