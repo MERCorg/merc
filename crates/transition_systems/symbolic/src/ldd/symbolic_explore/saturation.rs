@@ -1,5 +1,4 @@
 use std::ops::ControlFlow;
-use std::sync::OnceLock;
 use std::sync::atomic::AtomicBool;
 use std::sync::atomic::AtomicU32;
 use std::sync::atomic::Ordering;
@@ -9,13 +8,12 @@ use log::info;
 use merc_io::LargeFormatter;
 use oxidd::Function;
 use oxidd::LevelNo;
-#[cfg(feature = "metrics")]
 use oxidd::Manager;
 use oxidd::ManagerRef;
 use oxidd::ldd::LDDFunction;
 use oxidd::ldd::LDDManagerRef;
 use oxidd::ldd::SaturationEvent;
-use oxidd::util::AllocResult;
+use oxidd_rules_ldd::LDDTerminal;
 
 use merc_io::TimeProgress;
 use merc_utilities::MercError;
@@ -25,6 +23,7 @@ use crate::GroupLearner;
 use crate::LddLenCache;
 use crate::SymbolicLPS;
 use crate::TransitionGroup;
+use crate::ldd::LddManager;
 use crate::ldd_len;
 
 use super::Explored;
@@ -172,15 +171,12 @@ fn saturation_pass<T: GroupLearner + Sync>(
     let on_the_fly = OnTheFly {
         relations,
         events: event_groups,
-        error: OnceLock::new(),
         grew: AtomicBool::new(false),
     };
-    let result = states.saturate(events, epoch, |event, set| on_the_fly.relation_for(event, set));
-
-    if let Some(error) = on_the_fly.error.into_inner() {
-        return Err(error);
-    }
-    Ok((result?, on_the_fly.grew.into_inner()))
+    let result = states.saturate(events, epoch, |manager, event, set| {
+        on_the_fly.relation_for(manager, event, set)
+    })?;
+    Ok((result, on_the_fly.grew.into_inner()))
 }
 
 /// The group of a saturation event, and what it learns with.
@@ -207,10 +203,7 @@ fn saturation_events<L: SymbolicLPS, T: GroupLearner>(
         .enumerate()
         .filter_map(|(group, (transition, relation))| {
             let top = relation.top()?;
-            let event = SaturationEvent {
-                meta_at_top: descend(transition.meta(), top),
-                top: top as LevelNo,
-            };
+            let event = SaturationEvent::new(transition.meta(), top as LevelNo);
             let projection_at_top = relations
                 .projection(group)
                 .filter(|_| !transition.read_indices().is_empty())
@@ -226,8 +219,8 @@ fn saturation_events<L: SymbolicLPS, T: GroupLearner>(
         .unzip()
 }
 
-/// Returns `ldd` descended `levels` times along its first `down` edges, which for a meta LDD is the
-/// meta from position `levels` on.
+/// Returns `ldd` descended `levels` times along its first `down` edges, which for a projection meta
+/// LDD is the projection from position `levels` on.
 fn descend(ldd: &LDDFunction, levels: usize) -> LDDFunction {
     let mut result = ldd.clone();
     for _ in 0..levels {
@@ -246,9 +239,6 @@ struct OnTheFly<'r, 'a, T> {
     relations: &'r LearnedRelations<'a, T>,
     events: &'r [EventGroup],
 
-    /// The first error of a learning call. After an error nothing more is learned.
-    error: OnceLock<MercError>,
-
     /// Whether a relation grew during the call.
     grew: AtomicBool,
 }
@@ -256,30 +246,29 @@ struct OnTheFly<'r, 'a, T> {
 impl<T: GroupLearner> OnTheFly<'_, '_, T> {
     /// Learns the transitions of `event`'s group for the vectors of `set`, which start at the
     /// event's top position, and returns the group's relation. Called by saturation right before
-    /// the event fires on `set`; an error is kept for the caller and stops further learning.
-    fn relation_for(&self, event: usize, set: &LDDFunction) -> AllocResult<LDDFunction> {
+    /// the event fires on `set`, on `manager`; an error stops saturation.
+    fn relation_for(
+        &self,
+        manager: &LddManager<'_>,
+        event: usize,
+        set: &LDDFunction,
+    ) -> Result<LDDFunction, MercError> {
         let state = &self.events[event];
 
-        if self.relations.is_learning() && self.error.get().is_none() {
-            match self.try_learn(state, set) {
-                Ok(true) => self.grew.store(true, Ordering::Relaxed),
-                Ok(false) => {}
-                Err(error) => {
-                    let _ = self.error.set(error);
-                }
-            }
+        if self.relations.is_learning() && self.try_learn(manager, state, set)? {
+            self.grew.store(true, Ordering::Relaxed);
         }
         Ok(self.relations.relation(state.group))
     }
 
     /// Learns the transitions of the group of `state` for the vectors of `set`, which start at the
     /// event's top position. Returns whether the relation grew.
-    fn try_learn(&self, state: &EventGroup, set: &LDDFunction) -> Result<bool, MercError> {
+    fn try_learn(&self, manager: &LddManager<'_>, state: &EventGroup, set: &LDDFunction) -> Result<bool, MercError> {
         let projected = match &state.projection_at_top {
-            Some(projection) => set.project(projection)?,
-            None if set.is_empty() => return Ok(false),
-            None => set.with_manager_shared(|manager, _| LDDFunction::empty_vector(manager)),
+            Some(projection) => LDDFunction::project_edge(manager, set.as_edge(manager), projection.as_edge(manager))?,
+            None if manager.get_node(set.as_edge(manager)).is_terminal(&LDDTerminal::Empty) => return Ok(false),
+            None => LDDFunction::empty_vector(manager),
         };
-        self.relations.learn_projected(state.group, &projected)
+        self.relations.learn_projected(manager, state.group, &projected)
     }
 }

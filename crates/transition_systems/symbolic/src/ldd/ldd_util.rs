@@ -148,7 +148,7 @@ fn relevel_rec(
 }
 
 /// The manager of [LDDFunction], as borrowed by [ManagerRef::with_manager_shared].
-type LddManager<'id> = <LDDFunction as Function>::Manager<'id>;
+pub(crate) type LddManager<'id> = <LDDFunction as Function>::Manager<'id>;
 
 /// Returns the `(value, down, right)` triple of the root node of `set`, or `None` if `set` is a terminal.
 ///

@@ -638,7 +638,7 @@ checksum = "2304e00983f87ffb38b55b444b5e3b60a884b5d30c0fca7d82fe33449bbe55ea"
 [[package]]
 name = "hugealloc"
 version = "0.1.1"
-source = "git+https://github.com/mlaveaux/oxidd?rev=ed8d84a3c62f137d5af391c95c6bfd72533838c9#ed8d84a3c62f137d5af391c95c6bfd72533838c9"
+source = "git+https://github.com/mlaveaux/oxidd?rev=e8b64ed14469a174d447cda01274af4759b101c8#e8b64ed14469a174d447cda01274af4759b101c8"
 dependencies = [
  "allocator-api2 0.2.21",
  "libc",
@@ -759,7 +759,7 @@ checksum = "65cd87c9a6d60536580b316ad985726104730a5151c99845f2490428ef91240a"
 [[package]]
 name = "linear-hashtbl"
 version = "0.1.4"
-source = "git+https://github.com/mlaveaux/oxidd?rev=ed8d84a3c62f137d5af391c95c6bfd72533838c9#ed8d84a3c62f137d5af391c95c6bfd72533838c9"
+source = "git+https://github.com/mlaveaux/oxidd?rev=e8b64ed14469a174d447cda01274af4759b101c8#e8b64ed14469a174d447cda01274af4759b101c8"
 dependencies = [
  "allocator-api2 0.2.21",
 ]
@@ -976,6 +976,7 @@ dependencies = [
  "merc_data",
  "merc_io",
  "merc_lts",
+ "merc_sharedmutex",
  "merc_syntax",
  "merc_unsafety",
  "merc_utilities",
@@ -1401,7 +1402,7 @@ dependencies = [
 [[package]]
 name = "oxidd"
 version = "0.13.0"
-source = "git+https://github.com/mlaveaux/oxidd?rev=ed8d84a3c62f137d5af391c95c6bfd72533838c9#ed8d84a3c62f137d5af391c95c6bfd72533838c9"
+source = "git+https://github.com/mlaveaux/oxidd?rev=e8b64ed14469a174d447cda01274af4759b101c8#e8b64ed14469a174d447cda01274af4759b101c8"
 dependencies = [
  "cfg-if",
  "derive-where",
@@ -1422,7 +1423,7 @@ dependencies = [
 [[package]]
 name = "oxidd-cache"
 version = "0.13.0"
-source = "git+https://github.com/mlaveaux/oxidd?rev=ed8d84a3c62f137d5af391c95c6bfd72533838c9#ed8d84a3c62f137d5af391c95c6bfd72533838c9"
+source = "git+https://github.com/mlaveaux/oxidd?rev=e8b64ed14469a174d447cda01274af4759b101c8#e8b64ed14469a174d447cda01274af4759b101c8"
 dependencies = [
  "allocator-api2 0.2.21",
  "document-features",
@@ -1434,7 +1435,7 @@ dependencies = [
 [[package]]
 name = "oxidd-core"
 version = "0.13.0"
-source = "git+https://github.com/mlaveaux/oxidd?rev=ed8d84a3c62f137d5af391c95c6bfd72533838c9#ed8d84a3c62f137d5af391c95c6bfd72533838c9"
+source = "git+https://github.com/mlaveaux/oxidd?rev=e8b64ed14469a174d447cda01274af4759b101c8#e8b64ed14469a174d447cda01274af4759b101c8"
 dependencies = [
  "dashu-int",
  "derive-where",
@@ -1446,7 +1447,7 @@ dependencies = [
 [[package]]
 name = "oxidd-derive"
 version = "0.13.0"
-source = "git+https://github.com/mlaveaux/oxidd?rev=ed8d84a3c62f137d5af391c95c6bfd72533838c9#ed8d84a3c62f137d5af391c95c6bfd72533838c9"
+source = "git+https://github.com/mlaveaux/oxidd?rev=e8b64ed14469a174d447cda01274af4759b101c8#e8b64ed14469a174d447cda01274af4759b101c8"
 dependencies = [
  "proc-macro-error",
  "proc-macro2",
@@ -1457,7 +1458,7 @@ dependencies = [
 [[package]]
 name = "oxidd-dump"
 version = "0.8.0"
-source = "git+https://github.com/mlaveaux/oxidd?rev=ed8d84a3c62f137d5af391c95c6bfd72533838c9#ed8d84a3c62f137d5af391c95c6bfd72533838c9"
+source = "git+https://github.com/mlaveaux/oxidd?rev=e8b64ed14469a174d447cda01274af4759b101c8#e8b64ed14469a174d447cda01274af4759b101c8"
 dependencies = [
  "document-features",
  "fixedbitset",
@@ -1470,7 +1471,7 @@ dependencies = [
 [[package]]
 name = "oxidd-manager-index"
 version = "0.13.1"
-source = "git+https://github.com/mlaveaux/oxidd?rev=ed8d84a3c62f137d5af391c95c6bfd72533838c9#ed8d84a3c62f137d5af391c95c6bfd72533838c9"
+source = "git+https://github.com/mlaveaux/oxidd?rev=e8b64ed14469a174d447cda01274af4759b101c8#e8b64ed14469a174d447cda01274af4759b101c8"
 dependencies = [
  "allocator-api2 0.2.21",
  "crossbeam-utils",
@@ -1487,7 +1488,7 @@ dependencies = [
 [[package]]
 name = "oxidd-reorder"
 version = "0.8.0"
-source = "git+https://github.com/mlaveaux/oxidd?rev=ed8d84a3c62f137d5af391c95c6bfd72533838c9#ed8d84a3c62f137d5af391c95c6bfd72533838c9"
+source = "git+https://github.com/mlaveaux/oxidd?rev=e8b64ed14469a174d447cda01274af4759b101c8#e8b64ed14469a174d447cda01274af4759b101c8"
 dependencies = [
  "fixedbitset",
  "oxidd-core",
@@ -1498,7 +1499,7 @@ dependencies = [
 [[package]]
 name = "oxidd-rules-bdd"
 version = "0.13.0"
-source = "git+https://github.com/mlaveaux/oxidd?rev=ed8d84a3c62f137d5af391c95c6bfd72533838c9#ed8d84a3c62f137d5af391c95c6bfd72533838c9"
+source = "git+https://github.com/mlaveaux/oxidd?rev=e8b64ed14469a174d447cda01274af4759b101c8#e8b64ed14469a174d447cda01274af4759b101c8"
 dependencies = [
  "document-features",
  "fixedbitset",
@@ -1510,7 +1511,7 @@ dependencies = [
 [[package]]
 name = "oxidd-rules-ldd"
 version = "0.8.0"
-source = "git+https://github.com/mlaveaux/oxidd?rev=ed8d84a3c62f137d5af391c95c6bfd72533838c9#ed8d84a3c62f137d5af391c95c6bfd72533838c9"
+source = "git+https://github.com/mlaveaux/oxidd?rev=e8b64ed14469a174d447cda01274af4759b101c8#e8b64ed14469a174d447cda01274af4759b101c8"
 dependencies = [
  "oxidd-core",
  "oxidd-derive",
@@ -1519,7 +1520,7 @@ dependencies = [
 [[package]]
 name = "oxidd-rules-mtbdd"
 version = "0.8.0"
-source = "git+https://github.com/mlaveaux/oxidd?rev=ed8d84a3c62f137d5af391c95c6bfd72533838c9#ed8d84a3c62f137d5af391c95c6bfd72533838c9"
+source = "git+https://github.com/mlaveaux/oxidd?rev=e8b64ed14469a174d447cda01274af4759b101c8#e8b64ed14469a174d447cda01274af4759b101c8"
 dependencies = [
  "document-features",
  "fixedbitset",
@@ -1531,7 +1532,7 @@ dependencies = [
 [[package]]
 name = "oxidd-rules-tdd"
 version = "0.8.0"
-source = "git+https://github.com/mlaveaux/oxidd?rev=ed8d84a3c62f137d5af391c95c6bfd72533838c9#ed8d84a3c62f137d5af391c95c6bfd72533838c9"
+source = "git+https://github.com/mlaveaux/oxidd?rev=e8b64ed14469a174d447cda01274af4759b101c8#e8b64ed14469a174d447cda01274af4759b101c8"
 dependencies = [
  "document-features",
  "oxidd-core",
@@ -1542,7 +1543,7 @@ dependencies = [
 [[package]]
 name = "oxidd-rules-zbdd"
 version = "0.13.0"
-source = "git+https://github.com/mlaveaux/oxidd?rev=ed8d84a3c62f137d5af391c95c6bfd72533838c9#ed8d84a3c62f137d5af391c95c6bfd72533838c9"
+source = "git+https://github.com/mlaveaux/oxidd?rev=e8b64ed14469a174d447cda01274af4759b101c8#e8b64ed14469a174d447cda01274af4759b101c8"
 dependencies = [
  "document-features",
  "fixedbitset",

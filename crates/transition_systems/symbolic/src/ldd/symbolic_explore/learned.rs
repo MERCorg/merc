@@ -2,9 +2,12 @@
 
 use std::fmt;
 
+use oxidd::Function;
+use oxidd::Manager;
 use oxidd::ManagerRef;
 use oxidd::ldd::LDDFunction;
 use oxidd::ldd::LDDManagerRef;
+use oxidd_rules_ldd::LDDTerminal;
 use parking_lot::Mutex;
 
 use merc_utilities::MercError;
@@ -12,6 +15,7 @@ use merc_utilities::MercError;
 use crate::GroupLearner;
 use crate::SymbolicLPS;
 use crate::TransitionGroup;
+use crate::ldd::LddManager;
 
 /// The relations of the transition groups of a [`SymbolicLPS`] during one exploration run, learned
 /// with its [`GroupLearner`] if it has one.
@@ -134,14 +138,23 @@ impl<'a, T: GroupLearner> LearnedRelations<'a, T> {
         let Some(projection) = self.projection(group) else {
             return Ok(false);
         };
-        self.learn_projected(group, &states.project(projection)?)
+        states.with_manager_shared(|manager, states| {
+            let projected = LDDFunction::project_edge(manager, states, projection.as_edge(manager))?;
+            self.learn_projected(manager, group, &projected)
+        })
     }
 
     /// Learns the transitions of `group` from the projected states `projected` (over the read
     /// indices of the group) and unites them into its relation. With caching, only the projected
     /// states that are not in the domain are learned. Returns whether the relation grew; without a
-    /// learner this does nothing and returns `false`.
-    pub fn learn_projected(&self, group: usize, projected: &LDDFunction) -> Result<bool, MercError> {
+    /// learner this does nothing and returns `false`. The set operations use `manager`, which must
+    /// be the manager of `projected`.
+    pub fn learn_projected(
+        &self,
+        manager: &LddManager<'_>,
+        group: usize,
+        projected: &LDDFunction,
+    ) -> Result<bool, MercError> {
         let State::Learning {
             learner,
             cached,
@@ -150,17 +163,22 @@ impl<'a, T: GroupLearner> LearnedRelations<'a, T> {
         else {
             return Ok(false);
         };
+
         let state = &groups[group];
 
+        // The new projected states to learn, which for caching is only the not
+        // yet seen values.
         let new = if *cached {
             let domain = state.learned.lock().1.clone();
-            projected.diff(&domain)?
+            LDDFunction::diff_edge(manager, 0, projected.as_edge(manager), domain.as_edge(manager))?
         } else {
             projected.clone()
         };
-        if new.is_empty() {
+
+        if manager.get_node(new.as_edge(manager)).is_terminal(&LDDTerminal::Empty) {
             return Ok(false);
         }
+
         let transitions = learner.learn(group, &new)?;
 
         // No lock is held during an LDD operation, which can wait for the pool. When another
@@ -168,8 +186,13 @@ impl<'a, T: GroupLearner> LearnedRelations<'a, T> {
         // only extended once the learner succeeded, so a failed call hides no states.
         loop {
             let (relation, domain) = state.learned.lock().clone();
-            let grown_relation = relation.union(&transitions)?;
-            let grown_domain = if *cached { domain.union(&new)? } else { domain.clone() };
+            let grown_relation =
+                LDDFunction::union_edge(manager, 0, relation.as_edge(manager), transitions.as_edge(manager))?;
+            let grown_domain = if *cached {
+                LDDFunction::union_edge(manager, 0, domain.as_edge(manager), new.as_edge(manager))?
+            } else {
+                domain.clone()
+            };
 
             let mut learned = state.learned.lock();
             if learned.0 == relation && learned.1 == domain {
