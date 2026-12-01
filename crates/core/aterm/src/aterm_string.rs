@@ -119,13 +119,16 @@ impl ATermStreamable for String {
 
 #[cfg(test)]
 mod tests {
+    use merc_utilities::test_logger;
+
     use crate::ATermString;
 
     #[test]
-    fn test_string() {
-        merc_utilities::test_logger();
+    fn test_string_term() {
+        test_logger();
 
         let s = ATermString::new("test");
+
         assert_eq!(s.value(), "test");
         assert_eq!(s.to_string(), "test");
     }

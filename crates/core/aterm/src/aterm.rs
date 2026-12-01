@@ -782,37 +782,17 @@ mod tests {
     #[test]
     #[should_panic(expected = "arg(1) is not defined")]
     fn test_arg_out_of_bounds_panics() {
-        // `arg` is safe, so an out-of-bounds index must panic in every build
-        // profile instead of reading past the term's arguments.
-        let f = Symbol::new("f_arg_oob_test", 1);
-        let a = ATerm::constant(&Symbol::new("a_arg_oob_test", 0));
-        let t = ATerm::with_args(&f, &[a.copy()]).protect();
+        // `arg` is safe, so an out-of-bounds index must panic in every build profile instead of
+        // reading past the term's arguments.
+        let t = ATerm::from_string("f(a)").unwrap();
 
         let _ = t.arg(1);
     }
 
     #[test]
-    fn test_debug_multi_arg_term_argument_order() {
-        // Pins the exact left-to-right, comma-separated output of the iterative
-        // formatter for a multi-argument, multi-level term.
-        let f = Symbol::new("f_debug_order_test", 3);
-        let g = Symbol::new("g_debug_order_test", 1);
-        let a = ATerm::constant(&Symbol::new("a_debug_order_test", 0));
-        let b = ATerm::constant(&Symbol::new("b_debug_order_test", 0));
-        let c = ATerm::with_args(&g, &[b.copy()]).protect();
-        let t = ATerm::with_args(&f, &[a.copy(), b.copy(), c.copy()]).protect();
-
-        assert_eq!(
-            format!("{t:?}"),
-            "f_debug_order_test(a_debug_order_test, b_debug_order_test, g_debug_order_test(b_debug_order_test))"
-        );
-    }
-
-    #[test]
     #[cfg_attr(miri, ignore)] // Building 300k terms is too slow under miri.
     fn test_debug_deeply_nested_term() {
-        // Debug formatting recurses once per nesting level, so a deeply nested
-        // term must not overflow the stack.
+        // Formatting must not recurse once per nesting level.
         let f = Symbol::new("f", 1);
         let mut t = ATerm::constant(&Symbol::new("a", 0));
         for _ in 0..300_000 {
@@ -826,33 +806,28 @@ mod tests {
 
     #[test]
     fn test_send_term_outlives_creating_thread() {
-        // An ATermSend created on a thread must keep its term alive after that thread exits,
-        // even across garbage collection. This pins the invariant relied upon when GC reclaims
-        // the send-term protection set slots of exited threads: a slot must not be released while
-        // a live ATermSend still references it.
+        // An ATermSend must keep its term alive after the creating thread exits, even across garbage
+        // collection.
         let symbol = Symbol::new("send_outlives", 0);
         let term = std::thread::spawn(|| ATermSend::from(ATerm::constant(&Symbol::new("send_outlives", 0))))
             .join()
-            .unwrap();
+            .expect("The thread does not panic");
 
-        // The creating thread has exited; force collections from this thread.
         THREAD_TERM_POOL.with(|tp| {
             tp.force_collect_garbage();
             tp.force_collect_garbage();
         });
 
-        // The term must still be alive and structurally intact.
         assert_eq!(term.get_head_symbol(), symbol.copy());
     }
 
     #[test]
     #[cfg_attr(miri, ignore)] // This test runs too slow under miri.
-    fn test_send_terms() {
-        // Run two threads that create and drop sendable terms, and check that the protection set is properly cleaned up.
+    fn test_send_terms_from_two_threads() {
         let symbol = Symbol::new("a", 0);
         let term = Arc::new(Mutex::new(ATermSend::from(ATerm::constant(&symbol))));
 
-        let thread_a = {
+        let thread = {
             let term = term.clone();
 
             std::thread::spawn(move || {
@@ -868,6 +843,15 @@ mod tests {
             *term.lock() = ATermSend::from(ATerm::constant(&symbol));
         }
 
-        thread_a.join().unwrap();
+        thread.join().expect("The thread does not panic");
+        assert_eq!(term.lock().get_head_symbol(), symbol.copy());
+    }
+
+    #[test]
+    fn test_debug_prints_arguments_left_to_right() {
+        assert_eq!(
+            format!("{:?}", ATerm::from_string("f(a, b, g(b))").unwrap()),
+            "f(a, b, g(b))"
+        );
     }
 }

@@ -136,30 +136,26 @@ mod tests {
     #[test]
     fn test_worker_local_poisoned_value_is_not_dropped_on_another_thread() {
         use std::marker::PhantomData;
-        use std::sync::Arc;
+
+        /// The thread an `Affine` was dropped on. A static rather than a field, because `Drop` of
+        /// the `WorkerLocal` leaks the value and anything it owns would show up as a leak in miri.
+        static DROPPED_ON: std::sync::Mutex<Option<ThreadId>> = std::sync::Mutex::new(None);
 
         /// Not `Send`; records the thread it is dropped on.
-        struct Affine {
-            dropped_on: Arc<std::sync::Mutex<Option<ThreadId>>>,
-            _not_send: PhantomData<*const ()>,
-        }
+        struct Affine(PhantomData<*const ()>);
 
         impl Drop for Affine {
             fn drop(&mut self) {
-                *self.dropped_on.lock().unwrap() = Some(thread::current().id());
+                *DROPPED_ON.lock().unwrap() = Some(thread::current().id());
             }
         }
 
-        let dropped_on = Arc::new(std::sync::Mutex::new(None));
         let local: WorkerLocal<Affine> = WorkerLocal::new(1);
         std::thread::scope(|s| {
             let result = s
                 .spawn(|| {
                     local.with(
-                        || Affine {
-                            dropped_on: dropped_on.clone(),
-                            _not_send: PhantomData,
-                        },
+                        || Affine(PhantomData),
                         |_| panic!("the closure panics while it holds the value"),
                     )
                 })
@@ -169,7 +165,7 @@ mod tests {
 
         drop(local);
         assert_ne!(
-            *dropped_on.lock().unwrap(),
+            *DROPPED_ON.lock().unwrap(),
             Some(thread::current().id()),
             "a thread-affine value was dropped on a thread that does not own it"
         );

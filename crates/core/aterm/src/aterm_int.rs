@@ -105,10 +105,11 @@ mod tests {
     use crate::is_int_term;
 
     #[test]
-    fn test_int_term() {
+    fn test_int_term_value() {
         test_logger();
 
         let int_term = ATermInt::new(42);
+
         assert_eq!(int_term.value(), 42);
         assert!(is_int_term(&int_term));
     }

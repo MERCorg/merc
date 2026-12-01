@@ -343,21 +343,27 @@ impl<'a, C: Transmutable> Deref for ProtectedReadGuard<'a, C> {
 
 #[cfg(test)]
 mod tests {
+    use merc_utilities::test_logger;
+
     use crate::ATerm;
     use crate::ATermRef;
     use crate::Protected;
+    use crate::Term;
+    use crate::storage::THREAD_TERM_POOL;
 
     #[test]
-    fn test_aterm_container() {
-        merc_utilities::test_logger();
+    fn test_protected_container_keeps_terms_alive() {
+        test_logger();
 
         let t = ATerm::from_string("f(g(a),b)").unwrap();
-
-        // First test the trait for a standard container.
         let mut container = Protected::<Vec<ATermRef<'static>>>::new(vec![]);
 
         for _ in 0..1000 {
             container.write(|write| write.push(t.get()));
         }
+
+        THREAD_TERM_POOL.with(|tp| tp.force_collect_garbage());
+        assert_eq!(container.read().len(), 1000);
+        assert!(container.read().iter().all(|entry| *entry == t.copy()));
     }
 }

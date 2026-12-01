@@ -84,12 +84,8 @@ mod tests {
     use crate::ATermInt;
     use crate::StructuralOrd;
 
-    fn term(text: &str) -> ATerm {
-        ATerm::from_string(text).unwrap()
-    }
-
     #[test]
-    fn test_structural_ord() {
+    fn test_structural_order() {
         test_logger();
 
         let ordered = [
@@ -107,7 +103,8 @@ mod tests {
         for (i, lhs) in ordered.iter().enumerate() {
             for (j, rhs) in ordered.iter().enumerate() {
                 assert_eq!(
-                    StructuralOrd(term(lhs)).cmp(&StructuralOrd(term(rhs))),
+                    StructuralOrd(ATerm::from_string(lhs).unwrap())
+                        .cmp(&StructuralOrd(ATerm::from_string(rhs).unwrap())),
                     i.cmp(&j),
                     "comparing {lhs} and {rhs}"
                 );
@@ -116,10 +113,10 @@ mod tests {
     }
 
     #[test]
-    fn test_structural_ord_int() {
+    fn test_structural_order_integers() {
         test_logger();
 
         assert!(StructuralOrd(ATermInt::new(2)) < StructuralOrd(ATermInt::new(10)));
-        assert!(StructuralOrd(ATerm::from(ATermInt::new(10))) < StructuralOrd(term("a")));
+        assert!(StructuralOrd(ATerm::from(ATermInt::new(10))) < StructuralOrd(ATerm::from_string("a").unwrap()));
     }
 }
