@@ -42,6 +42,10 @@ use crate::is_untyped_identifier;
 use crate::is_variable;
 use crate::is_where_clause;
 
+/// Visits a data expression of the mCRL2 term library.
+///
+/// This visitor has no context and no early exit. New visitors follow
+/// `merc_data::DataExpressionVisitor`, which is built on `merc_utilities::Step`.
 pub trait DataExpressionVisitor {
     fn visit_variable(&mut self, _var: &DataVariableRef<'_>) -> Option<DataExpression> {
         None

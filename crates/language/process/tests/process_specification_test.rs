@@ -4,6 +4,7 @@
 use merc_process::ProcessError;
 use merc_process::ProcessSpecification;
 use merc_syntax::UntypedProcessSpecification;
+use test_case::test_case;
 
 /// Type checks `text`, asserting it is accepted.
 #[track_caller]
@@ -212,8 +213,22 @@ fn test_assignment_form_instantiation_is_accepted() {
 
 #[test]
 #[cfg_attr(miri, ignore)] // Test is too slow under miri
-fn test_assignment_form_instantiation_may_omit_parameters() {
-    check_ok("proc P(n: Nat, b: Bool) = delta; init P(n = 1);");
+fn test_assignment_form_instantiation_inherits_omitted_parameters() {
+    check_ok("proc P(n: Nat, b: Bool) = P(n = n + 1); init P(n = 1, b = true);");
+}
+
+/// An omitted parameter takes its value from the parameter of the calling process with the same
+/// name and sort, so `init`, and a process without that parameter, must assign it (as in mCRL2).
+#[test_case("proc P(n: Nat, b: Bool) = delta; init P(n = 1);" ; "from init")]
+#[test_case("proc P(n: Nat, b: Bool) = delta; Q(n: Nat) = P(n = n); init Q(1);" ; "from a process without it")]
+#[test_case("proc P(n: Nat, b: Bool) = delta; Q(n: Nat, b: Nat) = P(n = n); init Q(1, 1);" ; "from a parameter of another sort")]
+#[cfg_attr(miri, ignore)] // Test is too slow under miri
+fn test_assignment_form_instantiation_rejects_unassigned_parameters(text: &str) {
+    let error = check_err(text);
+    assert!(
+        matches!(error, ProcessError::UnassignedProcessParameter { ref name, .. } if name == "b"),
+        "got {error:?}"
+    );
 }
 
 #[test]
@@ -397,6 +412,26 @@ fn test_comm_result_sort_too_narrow_is_rejected() {
         matches!(error, ProcessError::IncompatibleCommunication { .. }),
         "got {error:?}"
     );
+}
+
+#[test_case("act a, b, c, d, e; init comm({a|b -> c, a|d -> e}, delta);" ; "action_in_two_left_hand_sides")]
+#[test_case("act a, b, c, d, e; init comm({a|b -> c, c|d -> e}, delta);" ; "result_in_another_left_hand_side")]
+#[cfg_attr(miri, ignore)] // Test is too slow under miri
+fn test_comm_whose_result_depends_on_the_order_is_rejected(text: &str) {
+    let error = check_err(text);
+    assert!(
+        matches!(
+            error,
+            ProcessError::AmbiguousCommunication { .. } | ProcessError::CommunicationResultCommunicates { .. }
+        ),
+        "got {error:?}"
+    );
+}
+
+#[test]
+#[cfg_attr(miri, ignore)] // Test is too slow under miri
+fn test_comm_whose_result_is_in_its_own_left_hand_side_is_accepted() {
+    check_ok("act a; init comm({a|a -> a}, delta);");
 }
 
 #[test]

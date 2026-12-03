@@ -17,7 +17,7 @@ automorphism group. The resulting generators are turned into a stabilizer chain
 by `Bsgs`, which `QuotientLps` uses to canonicalize every next state to its
 orbit representative during exploration.
 
-The [`merc-pbes`](https://MERCorg.github.io/merc-website/) binary is a thin
+The `merc-pbes` binary is a thin
 command line wrapper around this crate: it parses the arguments, reads the PBES
 and then calls into the algorithms defined here.
 
@@ -127,9 +127,6 @@ Edges between formula nodes are solid; edges are unlabelled for commutative and
 flat operators (e.g. `&&`, `||`) and carry a 1-based position label for
 non-commutative applications. Update edges are dashed and drawn with zero spring
 weight so they do not distort the formula-tree layout.
-
-For a detailed description of the SDG construction and its relation to the
-technical report, see the page on the MERC website.
 
 ## Safety
 

@@ -1,3 +1,4 @@
+use std::collections::HashMap;
 use std::convert::Infallible;
 use std::ops::ControlFlow;
 
@@ -82,14 +83,14 @@ pub(super) fn check_process_specification(
         declare_variables(data, &mut scope, &mut typing, &declaration.params, sorts);
 
         collect_scope(data, &declaration.body, &mut scope, &mut sort_references, &mut typing)?;
-        check_process_expr(data, tables, &scope, &declaration.body, &mut typing)?;
+        check_process_expr(data, tables, Some(process), &scope, &declaration.body, &mut typing)?;
     }
 
     if let Some(init) = &spec.init {
         let mut scope = globals.clone();
         collect_scope(data, init, &mut scope, &mut sort_references, &mut typing)?;
 
-        check_process_expr(data, tables, &scope, init, &mut typing)?;
+        check_process_expr(data, tables, None, &scope, init, &mut typing)?;
     }
 
     push_sort_references(data, &sort_references, &mut typing);
@@ -117,9 +118,12 @@ fn collect_scope(
 /// Type-checks a process expression: every action instance/instantiation, `dist`'s weight,
 /// `cond -> ...`'s condition, an `@`-time, and the `hide`/`block`/`allow`/`comm`/`rename` action
 /// names and their sort compatibility.
+///
+/// `caller` is the process whose body `expr` is, or `None` for `init`.
 fn check_process_expr(
     data: &mut DataSpecification,
     tables: &DeclarationTables,
+    caller: Option<&ProcessDeclaration>,
     scope: &Scope,
     expr: &ProcessExpr,
     typing: &mut TypingInfo,
@@ -135,7 +139,7 @@ fn check_process_expr(
                 check_action_or_process(data, tables, scope, name, args, &expr.span, typing)?;
             }
             ProcessExprKind::Id(name, assignments) => {
-                check_instantiation(data, tables, scope, name, assignments, &expr.span, typing)?;
+                check_instantiation(data, tables, caller, scope, name, assignments, &expr.span, typing)?;
             }
 
             // Checked against `Real`: `dist`'s weight is the distribution's density over its own
@@ -169,6 +173,7 @@ fn check_process_expr(
                     check_action_names(tables, std::slice::from_ref(&c.to), typing)?;
                     check_comm_sorts(data, tables, c)?;
                 }
+                check_comm_set(comm)?;
             }
             ProcessExprKind::Rename { renames, .. } => {
                 for r in renames {
@@ -296,9 +301,18 @@ fn check_arguments(
 ///
 /// Merges only the single successful candidate's `TypingInfo` into `typing`, plus a
 /// [`ResolvedName::Process`] at `name`'s own span.
+///
+/// A parameter that `assignments` leaves out keeps the value of the parameter of `caller` with
+/// the same name, so `caller` must have a parameter with that name and sort, as in mCRL2; `init`
+/// (a `caller` of `None`) must assign every parameter.
+#[expect(
+    clippy::too_many_arguments,
+    reason = "the checks share the declaration tables and typing"
+)]
 fn check_instantiation(
     data: &mut DataSpecification,
     tables: &DeclarationTables,
+    caller: Option<&ProcessDeclaration>,
     scope: &Scope,
     name: &ActionName,
     assignments: &[Assignment],
@@ -354,6 +368,20 @@ fn check_instantiation(
         },
     );
     typing.merge(matched_typing);
+
+    let process = &tables.processes[index];
+    for (parameter, &sort) in process.declaration.params.iter().zip(&process.parameter_sorts) {
+        let name = &parameter.identifier.node;
+        let assigned = assignments.iter().any(|assignment| assignment.identifier == *name);
+        let inherited = caller.and_then(|caller| caller.parameter_sort(name)) == Some(sort);
+        if !assigned && !inherited {
+            return Err(ProcessError::UnassignedProcessParameter {
+                process: process.declaration.identifier.node.clone(),
+                name: name.clone(),
+                span: span.clone(),
+            });
+        }
+    }
     Ok(())
 }
 
@@ -469,6 +497,35 @@ fn check_comm_sorts(
         reason: reason.unwrap_or_else(|| "no declared overload combination matches".to_string()),
         span: comm.to.span.clone(),
     })
+}
+
+/// Checks conditions on the communications of one `comm`: an action name occurs
+/// in the left-hand side of at most one communication, and the result of a
+/// communication occurs in no other left-hand side. So `{a|a -> a}` is allowed,
+/// and `{a|b -> c, a|d -> e}` and `{a|b -> c, c|d -> e}` are not: their result
+/// would depend on the order in which the communications are applied.
+fn check_comm_set(comm: &[CommExpr]) -> Result<(), ProcessError> {
+    let mut owner: HashMap<&str, usize> = HashMap::new();
+    for (index, c) in comm.iter().enumerate() {
+        for name in &c.from.actions {
+            if *owner.entry(name.as_str()).or_insert(index) != index {
+                return Err(ProcessError::AmbiguousCommunication {
+                    name: name.node.clone(),
+                    span: name.span.clone(),
+                });
+            }
+        }
+    }
+
+    for (index, c) in comm.iter().enumerate() {
+        if owner.get(c.to.as_str()).is_some_and(|owner| *owner != index) {
+            return Err(ProcessError::CommunicationResultCommunicates {
+                name: c.to.node.clone(),
+                span: c.to.span.clone(),
+            });
+        }
+    }
+    Ok(())
 }
 
 /// Backtracks over every combination of one overload per left-hand action name.

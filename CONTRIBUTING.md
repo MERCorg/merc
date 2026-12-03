@@ -1,7 +1,6 @@
 # Contributing
 
 Source code documentation can be found at the Github
-[pages](https://mercorg.github.io/merc/index.html), and more general
-documentation can be found on our
-[website](https://mercorg.github.io/merc-website/). Especially the `Developer`
-section contains useful information for contributors.
+[pages](https://mercorg.github.io/merc/index.html). Definitions, algorithms and
+correctness arguments behind the code are described on the
+[website](https://mercorg.github.io/merc-website/).

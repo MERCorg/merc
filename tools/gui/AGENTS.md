@@ -18,10 +18,8 @@ this directory.
 - The renderer is picked with `--viewer`. The vello renderers reject the Windows WARP software
   adapter on purpose.
 - The installers (including the Windows MSI with WiX) are built from the root workspace by
-  `cargo xtask package`. Their templates are in `crates/xtask`, not here.
+  `cargo xtask package`, not from here.
 
 ## Skills
 
-The skills of the repository root apply here as well: see "Skills and agents" in
-[../../AGENTS.md](../../AGENTS.md). Run their commands from this directory; the notes above say
-where this workspace differs.
+The skills in `../../.agents/skills` cover this workspace; list them as `../../AGENTS.md` says.

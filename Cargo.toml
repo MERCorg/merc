@@ -46,6 +46,7 @@ members = [
 
     "crates/language/formula",
     "crates/language/lowering",
+    "crates/language/lps",
     "crates/language/pbes",
     "crates/language/pres",
     "crates/language/process",
@@ -54,6 +55,7 @@ members = [
 
     "crates/xtask",
     
+    "tools/lps",
     "tools/lts",
     "tools/rewrite",
     "tools/sym",
@@ -62,7 +64,7 @@ members = [
 
 [workspace.package]
 edition = "2024"
-homepage = "https://mercorg.github.io/merc-website/"
+homepage = "https://github.com/MERCorg/merc"
 repository = "https://github.com/MERCorg/merc.git"
 license = "BSL-1.0"
 # This version should not exceed the version supported by kani
@@ -185,6 +187,7 @@ merc_pres = { version = "3.0", path = "crates/language/pres" }
 merc_process = { version = "3.0", path = "crates/language/process" }
 merc_formula = { version = "3.0", path = "crates/language/formula" }
 merc_lowering = { version = "3.0", path = "crates/language/lowering" }
+merc_lps = { version = "3.0", path = "crates/language/lps" }
 
 # Vendored libraries
 merc_pest_consume = { version = "2.1", git = "https://github.com/MERCorg/pest_consume" }

@@ -11,9 +11,9 @@ the crate or tool you work on; a `cargo run --bin merc-lps` from the root fails 
 
 | Workspace | Directory | Contents |
 |---|---|---|
-| root | repository root | all `crates/*`, and the `merc-lts`, `merc-rewrite`, `merc-sym`, `merc-vpg` tools |
-| mCRL2 | `tools/mcrl2` | `merc-lps`, `merc-pbes` and their crates; links the mCRL2 C++ toolset, so it needs a C++ compiler. See [tools/mcrl2/AGENTS.md](tools/mcrl2/AGENTS.md) |
-| GUI | `tools/gui` | `merc-ltsgraph` (needs `libfontconfig1-dev`, `libfreetype6-dev` on Linux). See [tools/gui/AGENTS.md](tools/gui/AGENTS.md) |
+| root | repository root | all `crates/*`, and the `merc-*` tools |
+| mCRL2 | `tools/mcrl2` | `merc-*` and their `tools/mcrl2/crates/*`; links the mCRL2 C++ toolset, so it needs a C++ compiler. See [tools/mcrl2/AGENTS.md](tools/mcrl2/AGENTS.md) |
+| GUI | `tools/gui` | `merc-*` (needs `libfontconfig1-dev`, `libfreetype6-dev` on Linux). See [tools/gui/AGENTS.md](tools/gui/AGENTS.md) |
 
 - `tools/mcrl2` and `tools/gui` set `target-dir = "../../target"`, so every binary ends up in the
   root `target/`, for example `target/release/merc-lps`. Never pass `--target-dir` or set
@@ -27,7 +27,59 @@ the crate or tool you work on; a `cargo run --bin merc-lps` from the root fails 
 
 Prefer randomized tests with `merc_utilities::random_test`, which assert the postcondition over
 arbitrary inputs; `MERC_SEED=<seed>` reproduces a failure. They are far too slow for miri: mark them
-`#[cfg_attr(miri, ignore)]` and add a small deterministic test of the same postcondition.
+`#[cfg_attr(miri, ignore)]` and add a small deterministic test of the same postcondition. The
+`property-tests` skill says which properties to test.
+
+Put tests that use only the public API in the crate's `tests/` directory; an inline
+`#[cfg(test)]` module is for tests that need private items. Do not test struct layout, `Send`,
+`Sync` or private helpers: keep a layout invariant as a `const _: () = assert!(...)` next to the
+`unsafe` that relies on it.
+
+## Conventions
+
+Rules the code does not make obvious. Code that breaks one is a review finding.
+
+- No `unwrap` outside tests: use `expect("why this cannot fail")`. Input-dependent failures
+  return `merc_utilities::MercError` or a `thiserror` enum, never `anyhow`.
+- One `use` per item and no glob imports, except `use super::*` in tests. Formatting needs
+  nightly: `cargo +nightly fmt`.
+- Terms are maximally shared and can be very deep: never recurse natively over terms or syntax
+  trees, and keep the work linear in the number of distinct subterms. Use the existing
+  traversals instead of adding another.
+- Every `unsafe` block has a `// SAFETY:` comment that names the invariant it relies on; for a
+  borrowed term, that is what protects it. Modules without `unsafe` keep
+  `#![forbid(unsafe_code)]`.
+- No one-line helpers that only rename another call, and no `#[allow(dead_code)]`: delete the
+  code, or use `#[expect(..., reason = "...")]`.
+- Comments describe the code as it is: no history ("previously", "no longer"), no `TODO` that
+  asks whether something is correct (answer it with a test or an issue), and no references to
+  private items elsewhere, which rot when those are renamed.
+- The aterm binary stream is mCRL2's format: never change the encoding. A new dependency needs
+  `cargo deny check` and a reason.
+
+## Contracts
+
+Many functions have pre- and postconditions that come from the mathematics. A contract is part of
+the specification: code that violates it is a defect, and a contract is never weakened to make a
+test or a proof pass. Before you implement or change such a function, follow the `contracts`
+skill.
+
+## Documentation
+
+- Rustdoc holds the contract and item-level behaviour; a crate `README.md` its purpose and usage.
+  Definitions, algorithms, correctness arguments, measurements and design choices go on
+  [merc-website](https://github.com/MERCorg/merc-website) (its policy is
+  `docs/contributing/documentation.md`), Lean statements in
+  [merc-verified](https://github.com/MERCorg/merc-verified). Both are usually checked out next to
+  this repository. Never write the same explanation in two places.
+- Rust code never links to the website, not in comments nor in a `README.md` included as crate
+  documentation: rustdoc does not check external links. Cite the paper and its definition number
+  instead. The website links to the code.
+- `//!` docs of a private `mod` that is re-exported with `pub use` never render. Put them on the
+  crate or on the item.
+- The website names public items. Before renaming or removing a crate or public item, or changing
+  behaviour a page describes, run `grep -rn <name> ../merc-website/docs`, update those pages in
+  the same piece of work, and say so in the summary.
 
 ## When instructions and code disagree
 
@@ -38,23 +90,13 @@ report, not a reason to ignore the rule.
 
 ## Skills and agents
 
-Task-specific instructions are skills in `.agents/skills/<name>/SKILL.md`, and subagent
-definitions are in `.agents/agents/<name>.md`. Do not rely on your harness having loaded them:
+Task-specific instructions are skills in `.agents/skills/<name>/SKILL.md`. Not every agent
+discovers that directory by itself. At the start of a task, list them with their descriptions,
+`grep -H "^description:" .agents/skills/*/SKILL.md`, read every skill that matches the task, and
+follow it. "The `X` skill" means `.agents/skills/X/SKILL.md`.
 
-- At the start of a task, list the skills with their descriptions, for example
-  `grep -H "^description:" .agents/skills/*/SKILL.md`. Read the `SKILL.md` of every skill whose
-  description matches the task before you start, and follow it.
-- When a task calls for one of the subagents and your harness has not registered it, give a
-  general-purpose subagent the definition file as its instructions.
-- Bridges for a specific harness, such as a `CLAUDE.md` or links in `.claude/`, are optional and
-  local. One of the skills describes them. Never commit them.
+Subagent definitions are in `.agents/agents/`. If your harness cannot register them, give a
+general-purpose subagent the file as its instructions.
 
-## Related repositories
-
-- [merc-website](https://github.com/MERCorg/merc-website), served at
-  <https://mercorg.github.io/merc-website/>: definitions, algorithms and correctness arguments.
-- [merc-verified](https://github.com/MERCorg/merc-verified): Lean statements and proofs.
-
-Changes to them are made and committed in those repositories, which have their own `AGENTS.md`.
-Local checkouts, when present, are conventionally sibling directories (`../merc-website`,
-`../merc-verified`). Without one, read the published website or the sources on GitHub.
+Bridges for a specific harness, such as a `CLAUDE.md` or links in `.claude/`, are optional and
+local. Never commit them.

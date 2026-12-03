@@ -26,6 +26,7 @@ use merc_data::MachineWordOp;
 use merc_data::is_data_application;
 use merc_data::is_data_binder;
 use merc_data::is_data_function_symbol;
+use merc_data::is_data_machine_number;
 use merc_data::is_data_variable;
 use merc_data::is_data_where_clause;
 use merc_utilities::Step;
@@ -724,7 +725,7 @@ impl State {
 /// discriminates *that* a position holds a machine number, not *which* one. The
 /// bundled specifications never put a machine-number literal in a left-hand
 /// side (they use `@zero_word` and friends, which are ordinary function
-/// symbols), so nothing currently relies on telling two values apart here.
+/// symbols), and a user equation that does is not used, see [is_supported_rule].
 pub(crate) fn machine_number_symbol() -> DataFunctionSymbol {
     DataFunctionSymbol::new("@machine_number@")
 }
@@ -773,8 +774,9 @@ fn is_supported_term(t: &DataExpression, binders: bool) -> bool {
     true
 }
 
-/// Checks whether the set automaton can use this rule: no higher order rules or binders, and
-/// every variable of its condition or right-hand side occurs in its left-hand side.
+/// Checks whether the set automaton can use this rule: no higher order rules or binders, no
+/// machine number in its left-hand side, and every variable of its condition or right-hand side
+/// occurs in its left-hand side.
 pub fn is_supported_rule(rule: &Rule) -> bool {
     is_supported_rule_with(rule, false)
 }
@@ -784,6 +786,14 @@ pub fn is_supported_rule(rule: &Rule) -> bool {
 fn is_supported_rule_with(rule: &Rule, binders: bool) -> bool {
     // There should be no terms of the shape t(t0,...,t_n)
     if !is_supported_term(&rule.rhs, binders) || !is_supported_term(&rule.lhs, false) {
+        return false;
+    }
+
+    // All machine numbers share one symbol in the automaton, see [machine_number_symbol], so a
+    // left-hand side with a machine-number literal, such as `f(0)` of a user equation in the
+    // machine-word encoding, would also match `f(1)`.
+    if rule.lhs.iter().any(|subterm| is_data_machine_number(&subterm)) {
+        warn!("{} has a machine number in its left-hand side", rule.lhs);
         return false;
     }
 

@@ -78,8 +78,22 @@ mod inner {
     }
 
     impl DataExpression {
+        /// Returns the head of a data expression: the applied expression for an application,
+        /// which in a higher-order term can be any data expression, and the expression itself
+        /// otherwise.
+        pub fn data_head(&self) -> DataExpressionRef<'_> {
+            match self.kind() {
+                DataExpressionKind::Application(_) => self.term.arg(0).into(),
+                _ => self.term.copy().into(),
+            }
+        }
+
         /// Returns the head symbol of a data expression: itself for a function symbol, or the
         /// applied symbol for an application.
+        ///
+        /// The head of an application must be a function symbol, as it is in a first-order term;
+        /// use [DataExpression::data_head] for a higher-order term. This is only checked by a
+        /// debug assertion.
         ///
         /// # Panics
         ///
@@ -93,19 +107,22 @@ mod inner {
             }
         }
 
-        /// Same as [DataExpression::data_function_symbol], but returns `None` for a variable or
-        /// a binder instead of panicking.
+        /// Same as [DataExpression::data_function_symbol], but returns `None` for a variable, a
+        /// binder, or an application whose head is not a function symbol instead of panicking.
         ///
-        /// Pattern matching uses this to observe a symbol: a variable or an undecided
-        /// quantifier in the subject term has no head symbol and therefore matches no pattern
-        /// position.
+        /// Pattern matching uses this to observe a symbol: a variable, an undecided quantifier
+        /// or a higher-order application in the subject term has no head symbol and therefore
+        /// matches no pattern position.
         ///
         /// # Panics
         ///
         /// Panics for machine numbers and where clauses.
         pub fn try_data_function_symbol(&self) -> Option<DataFunctionSymbolRef<'_>> {
             match self.kind() {
-                DataExpressionKind::Application(_) => Some(self.term.arg(0).into()),
+                DataExpressionKind::Application(_) => {
+                    let head = self.term.arg(0);
+                    is_data_function_symbol(&head).then(|| head.into())
+                }
                 DataExpressionKind::FunctionSymbol(symbol) => Some(symbol),
                 DataExpressionKind::Variable(_) | DataExpressionKind::Abstraction(_) => None,
                 DataExpressionKind::MachineNumber(_) | DataExpressionKind::WhereClause(_) => {
@@ -114,20 +131,14 @@ mod inner {
             }
         }
 
-        /// Returns the data sub-expressions of a data expression.
-        ///     - function symbol                  f -> []
-        ///     - variable                         x -> []
-        ///     - machine number                   n -> []
+        /// Returns the arguments that [DataExpression::data_head] is applied to.
         ///     - application       f(t_0, ..., t_n) -> [t_0, ..., t_n]
+        ///     - any other expression               -> []
         ///
-        /// # Panics
-        ///
-        /// Panics for binders and where clauses, which have structured sub-terms that do not
-        /// map cleanly to a flat argument list.
+        /// A binder or a where clause is its own head, so its sub-expressions are not arguments.
         #[merc_ignore]
         pub fn data_arguments(&self) -> impl ExactSizeIterator<Item = DataExpressionRef<'_>> + use<'_> {
-            let skip = data_argument_skip_count(&self.kind())
-                .unwrap_or_else(|| panic!("data_arguments is not defined for binders and where clauses: {self}"));
+            let skip = data_argument_skip_count(&self.kind(), self.term.get_head_symbol().arity());
             self.term.arguments().skip(skip).map(|t| t.into())
         }
 
@@ -157,38 +168,35 @@ mod inner {
 
         /// Returns the sort of a data expression.
         ///
-        /// Only defined for function symbols and variables. Panics for applications (the result
-        /// sort requires traversing the SortArrow chain), machine numbers, binders, and where
-        /// clauses.
+        /// # Panics
+        ///
+        /// Panics when [DataExpression::try_data_sort] returns `None`.
         pub fn data_sort(&self) -> SortExpression {
-            match self.kind() {
-                DataExpressionKind::FunctionSymbol(symbol) => symbol.sort().protect(),
-                DataExpressionKind::Variable(variable) => variable.sort().protect(),
-                _ => panic!("data_sort not implemented for {self}"),
-            }
+            self.try_data_sort()
+                .unwrap_or_else(|| panic!("data_sort not defined for {self}"))
         }
 
         /// Returns the sort of a data expression, or `None` if it cannot be determined from the
         /// term alone, as for machine numbers, set or bag comprehensions, and applications whose
         /// head does not have a function sort.
-        pub fn try_sort(&self) -> Option<SortExpression> {
+        pub fn try_data_sort(&self) -> Option<SortExpression> {
             match self.kind() {
                 DataExpressionKind::FunctionSymbol(symbol) => Some(symbol.sort().protect()),
                 DataExpressionKind::Variable(variable) => Some(variable.sort().protect()),
                 DataExpressionKind::Application(application) => {
-                    let head = DataExpressionRef::from(application.copy().arg(0)).try_sort()?;
+                    let head = DataExpressionRef::from(application.copy().arg(0)).try_data_sort()?;
                     is_function_sort(&head).then(|| SortArrowRef::from(Term::copy(&head)).codomain().protect())
                 }
                 DataExpressionKind::Abstraction(binder) => match binder.binder_type() {
                     BinderType::Forall | BinderType::Exists => Some(SortExpression::bool()),
                     BinderType::Lambda => {
-                        let codomain = binder.body().try_sort()?;
+                        let codomain = binder.body().try_data_sort()?;
                         let domain = binder.variables().iter().map(|variable| variable.sort().protect());
                         Some(SortArrow::with_iter(domain, &codomain).into())
                     }
                     BinderType::SetComp | BinderType::BagComp => None,
                 },
-                DataExpressionKind::WhereClause(clause) => clause.body().try_sort(),
+                DataExpressionKind::WhereClause(clause) => clause.body().try_data_sort(),
                 DataExpressionKind::MachineNumber(_) => None,
             }
         }
@@ -439,7 +447,7 @@ mod inner {
         /// Assumes the term is an integer term, which is guaranteed by the constructor
         /// and [`is_data_machine_number`]. The cast reinterprets the stored `i64` bit
         /// pattern as `u64`, recovering values in `[0, 2^64-1]`.
-        pub(crate) fn value(&self) -> u64 {
+        pub fn value(&self) -> u64 {
             Into::<ATermIntRef<'_>>::into(self.term.copy()).value() as u64
         }
     }
@@ -745,19 +753,20 @@ pub enum DataExpressionKind<'a> {
     WhereClause(DataWhereClauseRef<'a>),
 }
 
-/// Returns the number of leading `ATerm` arguments that are *not* data sub-expressions and
-/// must therefore be skipped by `data_arguments`, or `None` for binders/where clauses which
-/// have no flat argument list.
+/// Returns the number of leading `ATerm` arguments, out of `arity`, that are *not* data
+/// arguments and must therefore be skipped by `data_arguments`.
 ///
-///   - application `f(t_0, ..., t_n)` -> skip 1 (the head function symbol)
-///   - function symbol / variable     -> skip 2 (name and sort)
+///   - application `f(t_0, ..., t_n)` -> skip 1 (the head)
 ///   - machine number                 -> skip 0 (int terms carry no `ATerm` children)
-fn data_argument_skip_count(kind: &DataExpressionKind<'_>) -> Option<usize> {
+///   - any other expression           -> skip all
+fn data_argument_skip_count(kind: &DataExpressionKind<'_>, arity: usize) -> usize {
     match kind {
-        DataExpressionKind::Application(_) => Some(1),
-        DataExpressionKind::FunctionSymbol(_) | DataExpressionKind::Variable(_) => Some(2),
-        DataExpressionKind::MachineNumber(_) => Some(0),
-        DataExpressionKind::Abstraction(_) | DataExpressionKind::WhereClause(_) => None,
+        DataExpressionKind::Application(_) => 1,
+        DataExpressionKind::MachineNumber(_) => 0,
+        DataExpressionKind::FunctionSymbol(_)
+        | DataExpressionKind::Variable(_)
+        | DataExpressionKind::Abstraction(_)
+        | DataExpressionKind::WhereClause(_) => arity,
     }
 }
 
@@ -796,9 +805,10 @@ impl<'a> DataExpressionRef<'a> {
         construct(term)
     }
 
+    /// Returns the arguments that [DataExpressionRef::data_head] is applied to; see
+    /// [DataExpression::data_arguments].
     pub fn data_arguments(&self) -> impl ExactSizeIterator<Item = DataExpressionRef<'a>> + use<'a> {
-        let skip = data_argument_skip_count(&self.kind())
-            .unwrap_or_else(|| panic!("data_arguments is not defined for binders and where clauses: {self}"));
+        let skip = data_argument_skip_count(&self.kind(), self.term.get_head_symbol().arity());
         self.term.arguments().skip(skip).map(|t| t.into())
     }
 
@@ -873,11 +883,15 @@ mod tests {
     use crate::is_data_machine_number;
     use crate::is_data_variable;
 
+    use super::DataAbstraction;
     use super::DataApplication;
     use super::DataEquation;
     use super::DataExpression;
     use super::DataFunctionSymbol;
     use super::DataVariable;
+    use super::MachineNumber;
+    use crate::BinderType;
+    use crate::SortArrow;
 
     #[test]
     fn test_function_symbol_with_sort() {
@@ -952,6 +966,24 @@ mod tests {
         assert!(is_data_variable(&expr));
         assert_eq!(expr.data_sort().name(), "@no_value@");
         assert_eq!(expr.data_arguments().count(), 0);
+    }
+
+    #[test]
+    fn test_try_data_sort() {
+        let one = DataFunctionSymbol::with_sort("1", SortExpression::pos().copy());
+        let f = DataFunctionSymbol::with_signature("f", &[SortExpression::pos()], &SortExpression::nat());
+        let application: DataExpression = DataApplication::with_args(&f, &[DataExpression::from(one)]).into();
+        assert_eq!(application.try_data_sort(), Some(SortExpression::nat()));
+
+        let x = DataVariable::with_sort("x", SortExpression::pos().copy());
+        let lambda: DataExpression = DataAbstraction::new(BinderType::Lambda, &[x], application).into();
+        assert_eq!(
+            lambda.try_data_sort(),
+            Some(SortArrow::new(&[SortExpression::pos()], &SortExpression::nat()).into())
+        );
+
+        let number: DataExpression = MachineNumber::new(42).into();
+        assert_eq!(number.try_data_sort(), None);
     }
 
     #[test]

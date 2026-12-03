@@ -2,6 +2,7 @@
 
 use std::fmt;
 use std::hash::Hash;
+use std::mem::ManuallyDrop;
 
 use delegate::delegate;
 use itertools::Itertools;
@@ -13,7 +14,7 @@ use merc_aterm::ATermList;
 use merc_aterm::ATermRef;
 use merc_aterm::ATermString;
 use merc_aterm::Markable;
-use merc_aterm::Symb;
+use merc_aterm::Symbol;
 use merc_aterm::SymbolRef;
 use merc_aterm::Term;
 use merc_aterm::TermIterator;
@@ -29,6 +30,28 @@ use merc_macros::merc_term;
 use merc_utilities::MercError;
 
 use crate::TransitionLabel;
+
+thread_local! {
+    static MULTI_ACTION_SYMBOLS: MultiActionSymbols = MultiActionSymbols::new();
+}
+
+/// The function symbols of the mCRL2 multi-action terms, which are wrapped in `ManuallyDrop` so
+/// that their destructors never run at thread exit.
+struct MultiActionSymbols {
+    timed_multi_action: ManuallyDrop<Symbol>,
+    action: ManuallyDrop<Symbol>,
+    action_label: ManuallyDrop<Symbol>,
+}
+
+impl MultiActionSymbols {
+    fn new() -> Self {
+        MultiActionSymbols {
+            timed_multi_action: ManuallyDrop::new(Symbol::new("TimedMultAct", 2)),
+            action: ManuallyDrop::new(Symbol::new("Action", 2)),
+            action_label: ManuallyDrop::new(Symbol::new("ActId", 2)),
+        }
+    }
+}
 
 /// Represents a multi-action, i.e., a multi set of action labels
 #[derive(Clone, PartialOrd, Ord, PartialEq, Eq, Hash)]
@@ -240,7 +263,6 @@ impl LtsMultiAction<LtsAction> {
 #[merc_derive_terms]
 mod inner {
     use merc_aterm::ATermStringRef;
-    use merc_aterm::Symbol;
     use merc_data::DataExpression;
     use merc_data::DataExpressionRef;
     use merc_data::SortExpression;
@@ -259,8 +281,9 @@ mod inner {
         #[merc_ignore]
         pub fn new(actions: ATermList<MCRL2Action>, time: DataExpressionRef<'_>) -> Self {
             let args: &[ATermRef<'_>] = &[actions.copy(), time.into()];
-            let term = ATerm::with_args(&Symbol::new("TimedMultAct", 2), args);
-            MCRL2TimedMultiAction { term: term.protect() }
+            let term =
+                MULTI_ACTION_SYMBOLS.with(|symbols| ATerm::with_args(&*symbols.timed_multi_action, args).protect());
+            MCRL2TimedMultiAction { term }
         }
 
         /// Returns the actions contained in the multi-action.
@@ -284,8 +307,8 @@ mod inner {
         #[merc_ignore]
         pub fn new(label: MCRL2ActionLabelRef<'_>, arguments: ATermList<DataExpression>) -> Self {
             let args: &[ATermRef<'_>] = &[label.into(), arguments.copy()];
-            let term = ATerm::with_args(&Symbol::new("Action", 2), args);
-            MCRL2Action { term: term.protect() }
+            let term = MULTI_ACTION_SYMBOLS.with(|symbols| ATerm::with_args(&*symbols.action, args).protect());
+            MCRL2Action { term }
         }
 
         /// Returns the label of the action.
@@ -309,8 +332,8 @@ mod inner {
         #[merc_ignore]
         pub fn new(name: ATermStringRef<'_>, sorts: ATermList<SortExpression>) -> Self {
             let args: &[ATermRef<'_>] = &[name.into(), sorts.copy()];
-            let term = ATerm::with_args(&Symbol::new("ActId", 2), args);
-            MCRL2ActionLabel { term: term.protect() }
+            let term = MULTI_ACTION_SYMBOLS.with(|symbols| ATerm::with_args(&*symbols.action_label, args).protect());
+            MCRL2ActionLabel { term }
         }
 
         /// Obtain the name of the action label.
@@ -344,27 +367,28 @@ fn is_mcrl2_action_label<'a, 'b, T: Term<'a, 'b>>(term: &'b T) -> bool {
 
 /// Checks if the given symbol represents a TimedMultiAction in mCRL2.
 fn is_mcrl2_timed_multi_action_symbol(symbol: &SymbolRef<'_>) -> bool {
-    symbol.name() == "TimedMultAct" && symbol.arity() == 2
+    MULTI_ACTION_SYMBOLS.with(|symbols| *symbol == symbols.timed_multi_action.copy())
 }
 
 /// Checks if the given symbol represents an Action in mCRL2.
 fn is_mcrl2_action_symbol(symbol: &SymbolRef<'_>) -> bool {
-    symbol.name() == "Action" && symbol.arity() == 2
+    MULTI_ACTION_SYMBOLS.with(|symbols| *symbol == symbols.action.copy())
 }
 
 /// Checks if the given symbol represents an ActionLabel in mCRL2.
 fn is_mcrl2_action_label_symbol(symbol: &SymbolRef<'_>) -> bool {
-    symbol.name() == "ActId" && symbol.arity() == 2
+    MULTI_ACTION_SYMBOLS.with(|symbols| *symbol == symbols.action_label.copy())
 }
 
 /// Returns true iff there is an argument for every sort, and every argument whose sort can be
 /// determined from the term alone has that sort.
 fn arguments_match_sorts(arguments: &[DataExpression], sorts: &[SortExpression]) -> bool {
     arguments.len() == sorts.len()
-        && arguments
-            .iter()
-            .zip(sorts)
-            .all(|(argument, sort)| argument.try_sort().is_none_or(|argument_sort| &argument_sort == sort))
+        && arguments.iter().zip(sorts).all(|(argument, sort)| {
+            argument
+                .try_data_sort()
+                .is_none_or(|argument_sort| &argument_sort == sort)
+        })
 }
 
 /// Represents a single action, with the sorts of its label and its (data) arguments.

@@ -54,6 +54,10 @@ pub enum ProcessError {
 
     #[error("'{name}' is not a parameter of process '{process}'")]
     UnknownProcessParameter { process: String, name: String, span: Span },
+    /// A process instance in assignment notation leaves out a parameter that the calling process
+    /// does not have, with the same sort, to take the value from.
+    #[error("the parameter '{name}' of process '{process}' is not assigned a value")]
+    UnassignedProcessParameter { process: String, name: String, span: Span },
 
     #[error("the action '{name}' is not declared")]
     UndeclaredAction {
@@ -76,6 +80,13 @@ pub enum ProcessError {
         reason: String,
         span: Span,
     },
+    /// The action `name` occurs in the left-hand sides of two communications of one `comm`.
+    #[error("the action '{name}' synchronises in different ways")]
+    AmbiguousCommunication { name: String, span: Span },
+    /// The result `name` of a communication occurs in the left-hand side of another
+    /// communication of the same `comm`.
+    #[error("the action '{name}' occurs at the left and the right of a communication")]
+    CommunicationResultCommunicates { name: String, span: Span },
     /// The `rename` counterpart: no declared overload of `from` has a sort
     /// assignable to any declared overload of `to`.
     #[error("the rename '{from} -> {to}' cannot be type checked: {reason}")]
@@ -102,8 +113,11 @@ impl ProcessError {
             | ProcessError::NoMatchingOverload { span, .. }
             | ProcessError::AmbiguousActionOrProcess { span, .. }
             | ProcessError::UnknownProcessParameter { span, .. }
+            | ProcessError::UnassignedProcessParameter { span, .. }
             | ProcessError::UndeclaredAction { span, .. }
             | ProcessError::IncompatibleCommunication { span, .. }
+            | ProcessError::AmbiguousCommunication { span, .. }
+            | ProcessError::CommunicationResultCommunicates { span, .. }
             | ProcessError::IncompatibleRename { span, .. } => Some(span),
         }
     }
