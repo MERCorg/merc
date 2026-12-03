@@ -1,6 +1,9 @@
 #![forbid(unsafe_code)]
 
 #[cfg(not(feature = "lean"))]
+use std::marker::PhantomData;
+
+#[cfg(not(feature = "lean"))]
 use merc_collections::ByteCompressedVec;
 #[cfg(not(feature = "lean"))]
 use merc_collections::CompressedEntry;
@@ -10,10 +13,8 @@ use crate::LabelIndex;
 use crate::StateIndex;
 
 /// Stores the incoming transitions for a given labelled transition system.
-///
-/// Owns its data outright to avoid issues with the Aeneas translation.
 #[cfg(not(feature = "lean"))]
-pub struct IncomingTransitions {
+pub struct IncomingTransitions<'a> {
     /// A flat list of all incoming transition labels in the LTS. They are stored in two separate
     /// arrays since the compression is based on the highest value.
     transition_labels: ByteCompressedVec<LabelIndex>,
@@ -22,11 +23,14 @@ pub struct IncomingTransitions {
     /// A mapping from the state to the `transition_labels` and
     /// `transition_from` that stores its incoming transitions.
     state2incoming: ByteCompressedVec<usize>,
+
+    /// Marker to tie the lifetime of the incoming transitions to the LTS.
+    _marker: PhantomData<&'a ()>,
 }
 
 #[cfg(not(feature = "lean"))]
-impl IncomingTransitions {
-    pub fn new<L: LTS>(lts: &L) -> Self {
+impl<'a> IncomingTransitions<'a> {
+    pub fn new<L: LTS>(lts: &'a L) -> Self {
         // Sized for their final byte width up front.
         let mut transition_labels =
             ByteCompressedVec::with_capacity(lts.num_of_transitions(), lts.num_of_labels().bytes_required());
@@ -95,11 +99,15 @@ impl IncomingTransitions {
             transition_labels,
             transition_from,
             state2incoming,
+            _marker: PhantomData,
         }
     }
 
     /// Returns an iterator over the incoming transitions for the given state.
-    #[cfg(not(feature = "lean"))]
+    ///
+    /// # Panics
+    ///
+    /// Panics if `state_index` is not less than the number of states in the underlying LTS.
     pub fn incoming_transitions(&self, state_index: StateIndex) -> impl Iterator<Item = FromTransition> + '_ {
         let start = self.state2incoming.index(state_index.value());
         let end = self.state2incoming.index(state_index.value() + 1);
@@ -117,6 +125,20 @@ impl IncomingTransitions {
         (start..end)
             .map(move |i| FromTransition::new(self.transition_labels.index(i), self.transition_from.index(i)))
             .take_while(|transition| transition.label == 0)
+    }
+}
+
+/// Represents an incoming transition in the LTS going to a known state.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub struct FromTransition {
+    pub label: LabelIndex,
+    pub from: StateIndex,
+}
+
+impl FromTransition {
+    /// Constructs a new transition.
+    pub fn new(label: LabelIndex, from: StateIndex) -> Self {
+        Self { label, from }
     }
 }
 
@@ -347,20 +369,6 @@ impl IncomingTransitions {
             result.push(transitions[i]);
         }
         result
-    }
-}
-
-/// Represents an incoming transition in the LTS going to a known state.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
-pub struct FromTransition {
-    pub label: LabelIndex,
-    pub from: StateIndex,
-}
-
-impl FromTransition {
-    /// Constructs a new transition.
-    pub fn new(label: LabelIndex, from: StateIndex) -> Self {
-        Self { label, from }
     }
 }
 
