@@ -1,6 +1,6 @@
 ---
 name: review
-description: Review a change (a diff, PR, commit or design) critically, checking it against its contracts and demonstrating each defect with a failing test. Use when asked to review code, judge an approach or give feedback on a change, including changes written by the user or by yourself.
+description: Review a change (a diff, PR, commit or design) critically, checking it against its contracts and the repository's conventions and demonstrating each defect with a failing test. Use when asked to review code, judge an approach or give feedback on a change, including changes written by the user, by yourself or by another agent, and when auditing a crate for code nobody decided to keep.
 ---
 
 # Critical review
@@ -24,27 +24,35 @@ user's code, your own and third-party code. For a review in a separate context, 
    `unsafe` (every `SAFETY:` comment is a claim; evidence comes from the `unsafe-verify` skill);
    concurrency (which interleaving is new, and does a loom test cover it); features that work
    alone but not together; performance claims without a baseline (`benchmark` skill);
-   idioms that differ from the existing ones (`architecture` skill), such as ad hoc recursion
-   instead of `Visit`/`Step` or `TermBuilder`. A second mechanism for something the repository
-   already does is a defect only when it causes a demonstrated problem (unbounded recursion on
-   deep terms, repeated work on shared subterms); otherwise report it as an inconsistency for the
-   `audit-generated-code` skill.
-4. **Judge the tests.** Tests written with the code are weak evidence: they check what the code
+   native recursion over terms of unbounded depth and repeated work on shared subterms.
+4. **Check consistency.** Generated code is not wrong by being generated; the target is code
+   nobody decided to keep. Measure the change against the "Conventions" in `AGENTS.md` and
+   against its neighbours, and run these on the changed files:
+
+   | Look for | Command |
+   |---|---|
+   | History in comments | `grep -niE "//.*\b(previously\|used to\|no longer\|refactor(ed)?\|legacy\|for now\|originally)\b"` |
+   | Suppressed warnings | `grep -nE "allow\((dead_code\|unused)"` |
+   | `unwrap` outside tests | `grep -n "\.unwrap()"`, ignoring `#[cfg(test)]` modules and `tests/` |
+   | Questions left as `TODO` | `grep -nE "TODO\|FIXME\|XXX"` |
+   | Tests of compiler guarantees | `grep -nE "size_of\|align_of\|assert_send\|assert_sync\|assert_impl"` |
+
+   Each hit is a reason to read, not a finding. Also read for comments longer than the code they
+   explain (reasoning belongs on the website), item docs that paraphrase the signature instead of
+   stating the contract, one-line helpers that only rename a call, and a
+   second mechanism for something the repository already does. "Sounds like an LLM" is not a
+   defect: correct and specific prose is fine. Never call a test, a `SAFETY:` comment or a
+   benchmark redundant because it is verbose; decide on evidence.
+5. **Judge the tests.** Tests written with the code are weak evidence: they check what the code
    does. Do they fail without the change (stash it and rerun)? Do they assert the contract on
    generated inputs (`property-tests` skill), or one memorised output?
-5. **Verify instead of assuming.** Grep the callers, read the invariant, run the checks (`check`
+6. **Verify instead of assuming.** Grep the callers, read the invariant, run the checks (`check`
    skill). Read the source of a library or API before citing its behaviour. Where the
    `rust-analyzer` MCP server is connected, use it for definitions and references.
-6. **Demonstrate each defect** with a test that fails on the reviewed code and would pass once
+7. **Demonstrate each defect** with a test that fails on the reviewed code and would pass once
    fixed: a `#[test]` or a `random_test`, a miri report for undefined behaviour
    (`unsafe-verify` skill), a loom failure for a race. That test becomes the regression test.
    A defect you cannot make fail is reported as plausible, never as confirmed.
-
-## Comments and documentation
-
-A comment describes the code as it stands, not its history. Item docs state what the item does
-and its contract, not a paraphrase of the signature or body. Public types and crate roots explain
-their role and invariants. Comments that name private helpers or list call sites rot; flag them.
 
 ## Report
 

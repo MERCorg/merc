@@ -30,6 +30,33 @@ arbitrary inputs; `MERC_SEED=<seed>` reproduces a failure. They are far too slow
 `#[cfg_attr(miri, ignore)]` and add a small deterministic test of the same postcondition. The
 `property-tests` skill says which properties to test.
 
+Put tests that use only the public API in the crate's `tests/` directory; an inline
+`#[cfg(test)]` module is for tests that need private items. Do not test struct layout, `Send`,
+`Sync` or private helpers: keep a layout invariant as a `const _: () = assert!(...)` next to the
+`unsafe` that relies on it.
+
+## Conventions
+
+Rules the code does not make obvious. Code that breaks one is a review finding.
+
+- No `unwrap` outside tests: use `expect("why this cannot fail")`. Input-dependent failures
+  return `merc_utilities::MercError` or a `thiserror` enum, never `anyhow`.
+- One `use` per item and no glob imports, except `use super::*` in tests. Formatting needs
+  nightly: `cargo +nightly fmt`.
+- Terms are maximally shared and can be very deep: never recurse natively over terms or syntax
+  trees, and keep the work linear in the number of distinct subterms. Use the existing
+  traversals (`merc_utilities::traversal`) instead of adding another.
+- Every `unsafe` block has a `// SAFETY:` comment that names the invariant it relies on; for a
+  borrowed term, that is what protects it. Modules without `unsafe` keep
+  `#![forbid(unsafe_code)]`.
+- No one-line helpers that only rename another call, and no `#[allow(dead_code)]`: delete the
+  code, or use `#[expect(..., reason = "...")]`.
+- Comments describe the code as it is: no history ("previously", "no longer"), no `TODO` that
+  asks whether something is correct (answer it with a test or an issue), and no references to
+  private items elsewhere, which rot when those are renamed.
+- The aterm binary stream is mCRL2's format: never change the encoding. A new dependency needs
+  `cargo deny check` and a reason.
+
 ## Contracts
 
 Many functions have pre- and postconditions that come from the mathematics. A contract is part of

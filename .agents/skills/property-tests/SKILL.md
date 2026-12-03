@@ -33,8 +33,6 @@ implementation. Typical shapes:
 - **mCRL2 as oracle.** Comparison tests read `MCRL2_PATH` (mCRL2's `build/stage/bin`) and skip
   silently when it is unset. Put `mcrl2` in the test name; CI runs those with an mCRL2 install.
   A local run without `MCRL2_PATH` has not run them: say so.
-- Under miri, randomized tests are too slow: mark them `#[cfg_attr(miri, ignore)]` and add a small
-  deterministic test of the same property (see the `unsafe-verify` skill).
 - A regression test fails without the fix. Check it: revert the fix, run the test, restore.
 
 ## Report
