@@ -130,10 +130,12 @@ pub fn raise_data_expression(expr: &DataExpression) -> DataExpr {
 /// Raises an application, recognising the system defined operators by the name and arity of
 /// their function symbol.
 fn raise_application(expr: &DataExpression) -> DataExpr {
-    let arguments = arguments(expr);
-    let name = head_name(expr);
+    let arguments: Vec<DataExpressionRef> = expr.data_arguments().collect();
+    let head = expr.data_head();
 
-    if let Some(name) = &name {
+    if let DataExpressionKind::FunctionSymbol(symbol) = head.kind() {
+        let name = symbol.name();
+        let name = name.value();
         if let Some(elements) = constructor_chain(expr, "|>", EMPTY_LIST) {
             return DataExprKind::List(elements).into();
         }
@@ -146,7 +148,7 @@ fn raise_application(expr: &DataExpression) -> DataExpr {
                 if let Some(op) = DataExprUnaryOp::ALL.iter().find(|op| op.to_string() == *name) {
                     return DataExprKind::Unary {
                         op: op.clone(),
-                        expr: Box::new(raise_data_expression(operand)),
+                        expr: Box::new(raise_data_expression(&operand.protect())),
                     }
                     .into();
                 }
@@ -155,8 +157,8 @@ fn raise_application(expr: &DataExpression) -> DataExpr {
                 if let Some(op) = DataExprBinaryOp::ALL.iter().find(|op| op.to_string() == *name) {
                     return DataExprKind::Binary {
                         op: op.clone(),
-                        lhs: Box::new(raise_data_expression(lhs)),
-                        rhs: Box::new(raise_data_expression(rhs)),
+                        lhs: Box::new(raise_data_expression(&lhs.protect())),
+                        rhs: Box::new(raise_data_expression(&rhs.protect())),
                     }
                     .into();
                 }
@@ -165,10 +167,12 @@ fn raise_application(expr: &DataExpression) -> DataExpr {
         }
     }
 
-    let head = DataExpression::from(expr.arg(0).protect());
     DataExprKind::Application {
-        function: Box::new(raise_data_expression(&head)),
-        arguments: arguments.iter().map(raise_data_expression).collect(),
+        function: Box::new(raise_data_expression(&head.protect())),
+        arguments: arguments
+            .iter()
+            .map(|argument| raise_data_expression(&argument.protect()))
+            .collect(),
     }
     .into()
 }
@@ -182,7 +186,8 @@ fn constructor_chain(expr: &DataExpression, insert: &str, empty: &str) -> Option
         match current.kind() {
             DataExpressionKind::FunctionSymbol(symbol) if symbol.name().value() == empty => return Some(elements),
             DataExpressionKind::Application(_)
-                if head_name(&current).as_deref() == Some(insert) && current.data_arguments().len() == 2 =>
+                if matches!(current.data_head().kind(), DataExpressionKind::FunctionSymbol(symbol) if symbol.name().value() == insert)
+                    && current.data_arguments().len() == 2 =>
             {
                 elements.push(raise_data_expression(&current.data_arg(0).protect()));
                 current = current.data_arg(1).protect();
@@ -252,26 +257,6 @@ fn raise_structured_sort(sort: &DataSortExpression) -> SortExpression {
     SortExpressionKind::Struct { inner: constructors }.into()
 }
 
-/// The name of the function symbol at the head of `expr`, when it is a function symbol or an
-/// application of one.
-fn head_name(expr: &DataExpression) -> Option<String> {
-    match expr.kind() {
-        DataExpressionKind::FunctionSymbol(symbol) => Some(symbol.name().value().to_string()),
-        DataExpressionKind::Application(_) => expr
-            .try_data_function_symbol()
-            .map(|symbol| symbol.name().value().to_string()),
-        _ => None,
-    }
-}
-
-/// The data arguments of `expr`, which are empty unless it is an application.
-fn arguments(expr: &DataExpression) -> Vec<DataExpression> {
-    match expr.kind() {
-        DataExpressionKind::Application(_) => expr.data_arguments().map(|argument| argument.protect()).collect(),
-        _ => Vec::new(),
-    }
-}
-
 /// Raises the numeric constructors in either encoding of [`merc_typecheck::NumberEncoding`], see
 /// `system_symbols`. A constant number becomes a literal; the constructors that embed one numeric
 /// sort into a wider one are left out otherwise, since type checking inserts them again.
@@ -280,23 +265,28 @@ fn decode_number(expr: &DataExpression) -> Option<DataExpr> {
         return Some(DataExprKind::Number(value.to_string()).into());
     }
 
-    let name = head_name(expr)?;
-    let kind = match (name.as_str(), arguments(expr).as_slice()) {
+    let head = expr.data_head();
+    let DataExpressionKind::FunctionSymbol(symbol) = head.kind() else {
+        return None;
+    };
+    let arguments: Vec<DataExpressionRef> = expr.data_arguments().collect();
+    let kind = match (symbol.name().value(), arguments.as_slice()) {
         (C_NEG, [positive]) => DataExprKind::Unary {
             op: DataExprUnaryOp::Minus,
-            expr: Box::new(raise_data_expression(positive)),
+            expr: Box::new(raise_data_expression(&positive.protect())),
         },
-        (C_NAT | POS2NAT | C_INT, [inner]) => return Some(raise_data_expression(inner)),
+        (C_NAT | POS2NAT | C_INT, [inner]) => return Some(raise_data_expression(&inner.protect())),
         (C_REAL, [numerator, denominator]) => {
-            let numerator = raise_data_expression(numerator);
-            if decode_natural(denominator).is_some_and(|denominator| denominator.digits == [1]) {
+            let numerator = raise_data_expression(&numerator.protect());
+            let denominator = denominator.protect();
+            if decode_natural(&denominator).is_some_and(|denominator| denominator.digits == [1]) {
                 return Some(numerator);
             }
 
             DataExprKind::Binary {
                 op: DataExprBinaryOp::Div,
                 lhs: Box::new(numerator),
-                rhs: Box::new(raise_data_expression(denominator)),
+                rhs: Box::new(raise_data_expression(&denominator)),
             }
         }
         _ => return None,
@@ -322,29 +312,34 @@ fn decode_natural(expr: &DataExpression) -> Option<Natural> {
             break Natural::from(word.value());
         }
 
-        let name = head_name(&current)?;
-        current = match (name.as_str(), arguments(&current).as_slice()) {
+        let head = current.data_head();
+        let DataExpressionKind::FunctionSymbol(symbol) = head.kind() else {
+            return None;
+        };
+        let arguments: Vec<DataExpressionRef> = current.data_arguments().collect();
+        let next = match (symbol.name().value(), arguments.as_slice()) {
             (C0, []) => break Natural::from(0),
             (C1, []) => break Natural::from(1),
             (C_DUB, [bit, rest]) => {
-                let bit = match head_name(bit)?.as_str() {
-                    "true" => 1,
-                    "false" => 0,
+                let bit = match bit.kind() {
+                    DataExpressionKind::FunctionSymbol(symbol) if symbol.name().value() == "true" => 1,
+                    DataExpressionKind::FunctionSymbol(symbol) if symbol.name().value() == "false" => 0,
                     _ => return None,
                 };
                 steps.push(Step::Bit(bit));
-                rest.clone()
+                rest.protect()
             }
             (CONCAT_DIGIT, [rest, word]) => {
                 let DataExpressionKind::MachineNumber(word) = word.kind() else {
                     return None;
                 };
                 steps.push(Step::Word(word.value()));
-                rest.clone()
+                rest.protect()
             }
-            (C_NAT | POS2NAT | MOST_SIGNIFICANT_DIGIT | MOST_SIGNIFICANT_DIGIT_NAT, [inner]) => inner.clone(),
+            (C_NAT | POS2NAT | MOST_SIGNIFICANT_DIGIT | MOST_SIGNIFICANT_DIGIT_NAT, [inner]) => inner.protect(),
             _ => return None,
         };
+        current = next;
     };
 
     for step in steps.into_iter().rev() {

@@ -78,8 +78,22 @@ mod inner {
     }
 
     impl DataExpression {
+        /// Returns the head of a data expression: the applied expression for an application,
+        /// which in a higher-order term can be any data expression, and the expression itself
+        /// otherwise.
+        pub fn data_head(&self) -> DataExpressionRef<'_> {
+            match self.kind() {
+                DataExpressionKind::Application(_) => self.term.arg(0).into(),
+                _ => self.term.copy().into(),
+            }
+        }
+
         /// Returns the head symbol of a data expression: itself for a function symbol, or the
         /// applied symbol for an application.
+        ///
+        /// The head of an application must be a function symbol, as it is in a first-order term;
+        /// use [DataExpression::data_head] for a higher-order term. This is only checked by a
+        /// debug assertion.
         ///
         /// # Panics
         ///
@@ -93,19 +107,22 @@ mod inner {
             }
         }
 
-        /// Same as [DataExpression::data_function_symbol], but returns `None` for a variable or
-        /// a binder instead of panicking.
+        /// Same as [DataExpression::data_function_symbol], but returns `None` for a variable, a
+        /// binder, or an application whose head is not a function symbol instead of panicking.
         ///
-        /// Pattern matching uses this to observe a symbol: a variable or an undecided
-        /// quantifier in the subject term has no head symbol and therefore matches no pattern
-        /// position.
+        /// Pattern matching uses this to observe a symbol: a variable, an undecided quantifier
+        /// or a higher-order application in the subject term has no head symbol and therefore
+        /// matches no pattern position.
         ///
         /// # Panics
         ///
         /// Panics for machine numbers and where clauses.
         pub fn try_data_function_symbol(&self) -> Option<DataFunctionSymbolRef<'_>> {
             match self.kind() {
-                DataExpressionKind::Application(_) => Some(self.term.arg(0).into()),
+                DataExpressionKind::Application(_) => {
+                    let head = self.term.arg(0);
+                    is_data_function_symbol(&head).then(|| head.into())
+                }
                 DataExpressionKind::FunctionSymbol(symbol) => Some(symbol),
                 DataExpressionKind::Variable(_) | DataExpressionKind::Abstraction(_) => None,
                 DataExpressionKind::MachineNumber(_) | DataExpressionKind::WhereClause(_) => {
@@ -114,20 +131,14 @@ mod inner {
             }
         }
 
-        /// Returns the data sub-expressions of a data expression.
-        ///     - function symbol                  f -> []
-        ///     - variable                         x -> []
-        ///     - machine number                   n -> []
+        /// Returns the arguments that [DataExpression::data_head] is applied to.
         ///     - application       f(t_0, ..., t_n) -> [t_0, ..., t_n]
+        ///     - any other expression               -> []
         ///
-        /// # Panics
-        ///
-        /// Panics for binders and where clauses, which have structured sub-terms that do not
-        /// map cleanly to a flat argument list.
+        /// A binder or a where clause is its own head, so its sub-expressions are not arguments.
         #[merc_ignore]
         pub fn data_arguments(&self) -> impl ExactSizeIterator<Item = DataExpressionRef<'_>> + use<'_> {
-            let skip = data_argument_skip_count(&self.kind())
-                .unwrap_or_else(|| panic!("data_arguments is not defined for binders and where clauses: {self}"));
+            let skip = data_argument_skip_count(&self.kind(), self.term.get_head_symbol().arity());
             self.term.arguments().skip(skip).map(|t| t.into())
         }
 
@@ -742,19 +753,20 @@ pub enum DataExpressionKind<'a> {
     WhereClause(DataWhereClauseRef<'a>),
 }
 
-/// Returns the number of leading `ATerm` arguments that are *not* data sub-expressions and
-/// must therefore be skipped by `data_arguments`, or `None` for binders/where clauses which
-/// have no flat argument list.
+/// Returns the number of leading `ATerm` arguments, out of `arity`, that are *not* data
+/// arguments and must therefore be skipped by `data_arguments`.
 ///
-///   - application `f(t_0, ..., t_n)` -> skip 1 (the head function symbol)
-///   - function symbol / variable     -> skip 2 (name and sort)
+///   - application `f(t_0, ..., t_n)` -> skip 1 (the head)
 ///   - machine number                 -> skip 0 (int terms carry no `ATerm` children)
-fn data_argument_skip_count(kind: &DataExpressionKind<'_>) -> Option<usize> {
+///   - any other expression           -> skip all
+fn data_argument_skip_count(kind: &DataExpressionKind<'_>, arity: usize) -> usize {
     match kind {
-        DataExpressionKind::Application(_) => Some(1),
-        DataExpressionKind::FunctionSymbol(_) | DataExpressionKind::Variable(_) => Some(2),
-        DataExpressionKind::MachineNumber(_) => Some(0),
-        DataExpressionKind::Abstraction(_) | DataExpressionKind::WhereClause(_) => None,
+        DataExpressionKind::Application(_) => 1,
+        DataExpressionKind::MachineNumber(_) => 0,
+        DataExpressionKind::FunctionSymbol(_)
+        | DataExpressionKind::Variable(_)
+        | DataExpressionKind::Abstraction(_)
+        | DataExpressionKind::WhereClause(_) => arity,
     }
 }
 
@@ -793,9 +805,10 @@ impl<'a> DataExpressionRef<'a> {
         construct(term)
     }
 
+    /// Returns the arguments that [DataExpressionRef::data_head] is applied to; see
+    /// [DataExpression::data_arguments].
     pub fn data_arguments(&self) -> impl ExactSizeIterator<Item = DataExpressionRef<'a>> + use<'a> {
-        let skip = data_argument_skip_count(&self.kind())
-            .unwrap_or_else(|| panic!("data_arguments is not defined for binders and where clauses: {self}"));
+        let skip = data_argument_skip_count(&self.kind(), self.term.get_head_symbol().arity());
         self.term.arguments().skip(skip).map(|t| t.into())
     }
 

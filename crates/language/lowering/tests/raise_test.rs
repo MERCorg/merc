@@ -43,3 +43,14 @@ fn test_raise(input: &str) {
         assert_eq!(lower_and_raise(SPEC, input, encoding), input, "{encoding:?}");
     }
 }
+
+/// An application whose head is not a function symbol, which the printer once took for one.
+#[test_case("(lambda b: Bool. [b])(true)", "lambda" ; "abstraction applied")]
+#[test_case("forall h: Nat -> Nat. h(1) > 0", "h(1)" ; "variable applied")]
+#[cfg_attr(miri, ignore)] // pest calls into psm, which miri does not support.
+fn test_raise_application_head(input: &str, expected: &str) {
+    for encoding in [NumberEncoding::Binary, NumberEncoding::MachineWord] {
+        let raised = lower_and_raise(SPEC, input, encoding);
+        assert!(raised.contains(expected), "{encoding:?}: {raised}");
+    }
+}
