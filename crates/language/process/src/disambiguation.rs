@@ -612,7 +612,9 @@ mod tests {
     }
 
     /// A three-way `+`-chain, each clause's action itself preceded by a `.`-sequence — combines
-    /// both swallow shapes at once.
+    /// both swallow shapes at once. The condition of `->` is a `DataExprUnit` and `+` is
+    /// left-associative, as in mCRL2's grammar, so the result is `((c1 -> x) + (c2 -> y)) + (c3 ->
+    /// z)`.
     #[test]
     #[cfg_attr(miri, ignore)] // Test is too slow under miri
     fn three_way_choice_with_sequenced_actions_is_recovered() {
@@ -622,78 +624,71 @@ mod tests {
         let ProcessExprKind::Binary {
             op: ProcExprBinaryOp::Choice,
             lhs,
-            rhs,
+            rhs: third,
         } = &body.node
         else {
             panic!("expected a Choice, got {body:?}");
         };
-        let ProcessExprKind::Condition { then: first_then, .. } = &lhs.node else {
-            panic!("expected a Condition, got {lhs:?}");
-        };
-        assert!(matches!(
-            &first_then.node,
-            ProcessExprKind::Binary {
-                op: ProcExprBinaryOp::Sequence,
-                ..
-            }
-        ));
-
         let ProcessExprKind::Binary {
             op: ProcExprBinaryOp::Choice,
-            lhs: second,
-            rhs: third,
-        } = &rhs.node
+            lhs: first,
+            rhs: second,
+        } = &lhs.node
         else {
-            panic!("expected a nested Choice, got {rhs:?}");
+            panic!("expected a nested Choice, got {lhs:?}");
         };
-        let ProcessExprKind::Condition { then: second_then, .. } = &second.node else {
-            panic!("expected a Condition, got {second:?}");
-        };
-        assert!(matches!(
-            &second_then.node,
-            ProcessExprKind::Binary {
-                op: ProcExprBinaryOp::Sequence,
-                ..
-            }
-        ));
+        for clause in [first, second] {
+            let ProcessExprKind::Condition { then, .. } = &clause.node else {
+                panic!("expected a Condition, got {clause:?}");
+            };
+            assert!(matches!(
+                &then.node,
+                ProcessExprKind::Binary {
+                    op: ProcExprBinaryOp::Sequence,
+                    ..
+                }
+            ));
+        }
         let ProcessExprKind::Condition { then: third_then, .. } = &third.node else {
             panic!("expected a Condition, got {third:?}");
         };
         assert!(matches!(&third_then.node, ProcessExprKind::Action(name, _) if name.node == "c"));
     }
 
-    /// A `+`-separated chain in `else_` position — `cond -> then <> a + cond2 -> then2 <> else2`,
-    /// mirroring `knights.mcrl2`'s `(...) -> jump . X(...) <> delta + (f==finalBoard) -> ready .
-    /// delta <> delta`. A bare `Binary { op: Choice, .. }` sitting directly in `then`/`else_`
-    /// position is indistinguishable from a genuine, deliberate `a + b` the user wrote (`cond ->
-    /// (a + b)` and `cond -> a + b` parse identically), so it is deliberately left alone — see
-    /// [`take_swallow`]'s doc comment.
+    /// A `+`-separated chain after an `else_` branch — `cond -> then <> a + cond2 -> then2 <>
+    /// else2`, mirroring `knights.mcrl2`'s `(...) -> jump . X(...) <> delta + (f==finalBoard) ->
+    /// ready . delta <> delta`. As in mCRL2's grammar, the else branch has the priority of the
+    /// condition, so it is `delta`, and the `+` combines the two conditions.
     #[test]
     #[cfg_attr(miri, ignore)] // Test is too slow under miri
-    fn choice_directly_in_else_position_is_left_alone() {
+    fn choice_after_else_branch_combines_the_conditions() {
         let body = disambiguated_proc_body(
             "act jump, ready; proc X(f: Bool) = (f) -> jump . X(f) <> delta + (!f) -> ready . delta <> delta; init X(true);",
         );
-        let ProcessExprKind::Condition { then, else_, .. } = &body.node else {
-            panic!("expected a Condition, got {body:?}");
+        let ProcessExprKind::Binary {
+            op: ProcExprBinaryOp::Choice,
+            lhs,
+            rhs,
+        } = &body.node
+        else {
+            panic!("expected a Choice, got {body:?}");
         };
-        assert!(matches!(
-            &then.node,
-            ProcessExprKind::Binary {
-                op: ProcExprBinaryOp::Sequence,
-                ..
-            }
-        ));
-        let Some(else_) = else_ else {
-            panic!("expected an else_ branch, got None");
-        };
-        assert!(matches!(
-            &else_.node,
-            ProcessExprKind::Binary {
-                op: ProcExprBinaryOp::Choice,
-                ..
-            }
-        ));
+        for clause in [lhs, rhs] {
+            let ProcessExprKind::Condition { then, else_, .. } = &clause.node else {
+                panic!("expected a Condition, got {clause:?}");
+            };
+            assert!(matches!(
+                &then.node,
+                ProcessExprKind::Binary {
+                    op: ProcExprBinaryOp::Sequence,
+                    ..
+                }
+            ));
+            assert!(matches!(
+                else_.as_deref().map(|e| &e.node),
+                Some(ProcessExprKind::Delta)
+            ));
+        }
     }
 
     /// Minimal form of the same shape: `then` hiding an unrelated (`Add`-shaped) swallow must never
