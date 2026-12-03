@@ -17,7 +17,7 @@ this file only adds what differs here. Run cargo from this directory.
   separate from the root ones. `oxidd` is patched to a fork.
 - Many `merc_*` dependencies are path dependencies on `../../crates`. After changing those crates,
   build this workspace as well.
-- Tests read their inputs from the root `examples/` directory (`examples/mCRL2`, `examples/pbes`).
+- Tests read their inputs from the root `examples/` directory.
 - Tests that compare with upstream mCRL2 tools pass silently when `MCRL2_PATH` is unset; see the
   check skill. Miri does not run on this workspace (FFI); the address and thread
   sanitizers do, through this workspace's own `xtask`.
@@ -25,6 +25,5 @@ this file only adds what differs here. Run cargo from this directory.
 
 ## Skills
 
-The skills of the repository root apply here as well: see "Skills and agents" in
-[../../AGENTS.md](../../AGENTS.md). Run their commands from this directory; the notes above say
-where this workspace differs.
+The skills in `../../.agents/skills` cover this workspace; list them as `../../AGENTS.md` says.
+FFI and `unsafe` changes need the sanitizers from the `unsafe-verify` skill.

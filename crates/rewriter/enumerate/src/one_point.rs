@@ -21,9 +21,7 @@ use crate::binding::BindingChain;
 use crate::binding::BindingGuard;
 use crate::binding::SingleSubstitution;
 
-/// Applies [the one-point
-/// rule](https://mercorg.github.io/merc-website/developer/rewriting/enumeration/#the-one-point-rule)
-/// to a fixpoint, for a quantifier of `kind` over `vars`, or a `sum` as
+/// Applies the one-point rule to a fixpoint, for a quantifier of `kind` over `vars`, or a `sum` as
 /// [`QuantifierKind::Exists`]. The rule eliminates a variable that a top-level (dis)equation
 /// fixes to a term mentioning none of the remaining variables.
 ///

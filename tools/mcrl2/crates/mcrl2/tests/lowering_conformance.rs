@@ -334,6 +334,11 @@ fn test_round_trip_arithmetic() {
 }
 
 // ─── known divergences ──────────────────────────────────────────────────────
+//
+// The specifications below lower differently from the toolset in exactly one
+// section each. Each test still checks every *other* section, so the parts that
+// do conform stay guarded and the excluded section names the open item rather
+// than the case being dropped.
 
 #[test]
 fn test_round_trip_structured_sort() {
