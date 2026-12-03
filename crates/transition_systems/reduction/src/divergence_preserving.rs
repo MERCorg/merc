@@ -138,7 +138,11 @@ impl<L: LTS> LTS for DivergencePreservingLts<'_, L> {
 /// A free function with an index loop, since Aeneas hits an internal error on
 /// the equivalent `for` loop over the transitions inside the trait method.
 #[cfg(feature = "lean")]
-fn rename_tau_self_loops<L: LTS>(lts: &L, tau_self_loops_label: LabelIndex, state_index: StateIndex) -> Vec<Transition> {
+fn rename_tau_self_loops<L: LTS>(
+    lts: &L,
+    tau_self_loops_label: LabelIndex,
+    state_index: StateIndex,
+) -> Vec<Transition> {
     let transitions = lts.outgoing_transitions(state_index);
     let mut result = Vec::new();
 

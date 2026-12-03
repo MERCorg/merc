@@ -48,9 +48,9 @@ pub use signatures::SignatureBuilder;
 pub use signatures::branching_bisim_signature;
 pub use signatures::branching_bisim_signature_inductive;
 pub use signatures::branching_bisim_signature_sorted;
+pub use signatures::strong_bisim_signature;
 #[cfg(feature = "lean")]
 pub use signatures::tau_cycle_elimination_and_reorder;
-pub use signatures::strong_bisim_signature;
 pub use signatures::weak_bisim_presignature_sorted;
 pub use signatures::weak_bisim_signature_sorted;
 pub use signatures::weak_bisim_signature_sorted_full;

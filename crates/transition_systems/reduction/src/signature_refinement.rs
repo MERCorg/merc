@@ -42,7 +42,6 @@ use crate::weak_bisim_signature_sorted;
 use crate::weak_bisim_signature_sorted_full;
 use crate::weak_bisim_signature_sorted_taus;
 
-
 /// Computes a strong bisimulation partitioning using signature refinement
 #[cfg(not(feature = "lean"))]
 pub fn strong_bisim_sigref<L: LTS>(lts: L, timing: &Timing) -> (L, BlockPartition) {
@@ -394,7 +393,6 @@ fn weak_bisim_sigref_naive_impl<L: LTS>(
 
     (preprocessed_lts, mapped_state, partition)
 }
-
 
 /// Signature refinement algorithm that accepts an arbitrary signature and uses
 /// process-the-smaller-half optimisation by marking dirty states.
@@ -1233,7 +1231,9 @@ pub fn strong_bisim_sigref<L: LTS>(lts: L, timing: &Timing) -> (L, BlockPartitio
 pub fn branching_bisim_sigref_impl<L: LTS>(preprocessed_lts: &L, timing: &Timing) -> BlockPartition {
     let incoming = IncomingTransitions::new(preprocessed_lts);
 
-    timing.measure("reduction", || branching_signature_refinement(preprocessed_lts, &incoming))
+    timing.measure("reduction", || {
+        branching_signature_refinement(preprocessed_lts, &incoming)
+    })
 }
 
 /// Registers a new occurrence of block `index` in `block_sizes`, growing it
@@ -1326,7 +1326,9 @@ fn mark_dirty_states<L: LTS, const BRANCHING: bool>(
         for transition in incoming.incoming_transitions(state_index) {
             if BRANCHING {
                 // Mark incoming states into old blocks, or visible actions.
-                if !lts.is_hidden_label(transition.label) || partition.block_number(transition.from).value() < num_blocks {
+                if !lts.is_hidden_label(transition.label)
+                    || partition.block_number(transition.from).value() < num_blocks
+                {
                     let other_block = partition.block_number(transition.from);
                     if !partition.block(other_block).has_marked() {
                         // If block was not already marked then add it to the worklist.

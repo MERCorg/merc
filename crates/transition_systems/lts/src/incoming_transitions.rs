@@ -232,7 +232,12 @@ fn sort_all_incoming(
     n: usize,
 ) {
     for state_index in 0..n {
-        sort_incoming(transition_labels, transition_from, state2incoming[state_index], state2incoming[state_index + 1]);
+        sort_incoming(
+            transition_labels,
+            transition_from,
+            state2incoming[state_index],
+            state2incoming[state_index + 1],
+        );
     }
 }
 
@@ -263,7 +268,12 @@ fn place_incoming<L: LTS>(
 
 /// Moves the entry at `i` down to its sorted position in `start..i`.
 #[cfg(feature = "lean")]
-fn insert_sorted(transition_labels: &mut Vec<LabelIndex>, transition_from: &mut Vec<StateIndex>, start: usize, i: usize) {
+fn insert_sorted(
+    transition_labels: &mut Vec<LabelIndex>,
+    transition_from: &mut Vec<StateIndex>,
+    start: usize,
+    i: usize,
+) {
     let label = transition_labels[i];
     let from = transition_from[i];
 
@@ -280,7 +290,12 @@ fn insert_sorted(transition_labels: &mut Vec<LabelIndex>, transition_from: &mut 
 
 /// Sorts the range `start..end` by label using a stable insertion sort.
 #[cfg(feature = "lean")]
-fn sort_incoming(transition_labels: &mut Vec<LabelIndex>, transition_from: &mut Vec<StateIndex>, start: usize, end: usize) {
+fn sort_incoming(
+    transition_labels: &mut Vec<LabelIndex>,
+    transition_from: &mut Vec<StateIndex>,
+    start: usize,
+    end: usize,
+) {
     for i in start + 1..end {
         insert_sorted(transition_labels, transition_from, start, i);
     }
@@ -323,7 +338,12 @@ impl IncomingTransitions {
 
         // Sort the incoming transitions of every state by label such that silent
         // transitions come first (a stable insertion sort).
-        sort_all_incoming(&state2incoming, &mut transition_labels, &mut transition_from, num_of_states);
+        sort_all_incoming(
+            &state2incoming,
+            &mut transition_labels,
+            &mut transition_from,
+            num_of_states,
+        );
 
         Self {
             transition_labels,

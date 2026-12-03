@@ -15,10 +15,10 @@ use rustc_hash::FxHashSet;
 use super::BlockPartition;
 #[cfg(not(feature = "lean"))]
 use super::sort_topological;
-#[cfg(feature = "lean")]
-use crate::sort_topological_hidden;
 use crate::Partition;
 use crate::quotient_lts_naive;
+#[cfg(feature = "lean")]
+use crate::sort_topological_hidden;
 use crate::tau_scc_decomposition_iterative;
 
 /// The builder used to construct the signature.
