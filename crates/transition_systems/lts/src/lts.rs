@@ -95,8 +95,8 @@ where
     /// disjoint merged LTS and the initial state of the other LTS in the merged
     /// LTS.
     ///
-    /// Not part of the trait under `lean`: Aeneas cannot translate a generic
-    /// trait method that consumes `Self` and returns a different concrete type.
+    /// Not part of the trait under `lean`: Aeneas cannot translate the body of
+    /// [`LabelledTransitionSystem::merge_disjoint`]; use `merc_lts::merge_disjoint_generic` there.
     ///
     /// TODO: Can this be generalised to returning `Self`?
     #[cfg(not(feature = "lean"))]

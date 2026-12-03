@@ -2,6 +2,7 @@
 
 use merc_collections::IndexedPartition;
 
+#[cfg(feature = "lean")]
 use merc_collections::BlockIndex;
 use merc_collections::scc_decomposition;
 #[cfg(not(feature = "lean"))]
