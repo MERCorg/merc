@@ -11,8 +11,12 @@
 //! position fails immediately. [`with_markers`] maps the spans of the parsed tree back to the
 //! original text afterwards.
 //!
-//! The scan only approximates where pest would find a condition. A misplaced or missing marker
-//! can only make the parse fail, because the grammar requires them; it can never change the AST.
+//! A condition is a `DataExprUnit`, as in mCRL2's grammar (`DataExprUnit '->' ProcExpr`), so the
+//! scan places a marker only where a unit starts that is followed by `->`. The `DataExpr` that the
+//! grammar then parses after the marker ends at that `->`. A marker in front of a longer data
+//! expression would change the AST: in `c | a . P + (x == 3) -> q` it would make
+//! `a . P + (x == 3)` the condition, since `.` and `+` are also data operators. A missing marker
+//! makes the parse fail.
 //! There is no fallback to the unmarked text, so scan gaps surface as parse errors, and the
 //! positions in such errors refer to the marked text.
 
@@ -83,9 +87,9 @@ const OPERATORS: &[&str] = &[
 /// Returns the source text with condition markers inserted, together with the sorted byte offsets
 /// of the inserted markers in the *marked* text, or `None` when there is no condition to mark.
 ///
-/// Walks the tokens once. At every position where a process operand may start it computes how
-/// far a `DataExpr` could extend ([`run_end`]); if that run ends in `->` the position is a
-/// condition. The run is skipped as a whole, so each token is visited a bounded number of times.
+/// Walks the tokens once. At every position where a process operand may start it computes where
+/// the `DataExprUnit` that starts there ends ([`unit_end`]); if it is followed by `->` the
+/// position is a condition.
 pub fn mark_process_conditions(source: &str) -> Option<(String, Vec<usize>)> {
     let tokens = tokenize(source);
     let (matching, process_like) = match_brackets(source, &tokens);
@@ -94,10 +98,6 @@ pub fn mark_process_conditions(source: &str) -> Option<(String, Vec<usize>)> {
     let mut insertions: Vec<(usize, bool)> = Vec::new();
     // Conditions still waiting for a `<>`, innermost last, as (bracket depth, index into `insertions`).
     let mut pending_ifs: Vec<(usize, usize)> = Vec::new();
-    // Per bracket depth: operand starts before this token index are inside a data expression run
-    // that was already found not to end in `->`, so they cannot be conditions either. This keeps
-    // the scan linear for long operand chains.
-    let mut doomed: Vec<usize> = vec![0];
     let mut depth = 0;
     // Per bracket depth: whether the bracket contains process expressions. Argument lists and
     // sets contain data and sorts instead, where a `->` is not a condition.
@@ -117,17 +117,18 @@ pub fn mark_process_conditions(source: &str) -> Option<(String, Vec<usize>)> {
             in_proc = true;
         }
 
-        if in_proc && operand && proc_ctx[depth] && i >= doomed[depth] {
-            // The maximal data expression starting here is a condition iff it is followed by `->`.
-            let end = run_end(source, &tokens, &matching, &process_like, i);
-            if end > i && end < tokens.len() && &source[tokens[end].clone()] == "->" {
+        if in_proc && operand && proc_ctx[depth] {
+            // The unit starting here is a condition iff it is followed by `->`.
+            if let Some(end) = unit_end(source, &tokens, &matching, &process_like, i)
+                && end < tokens.len()
+                && &source[tokens[end].clone()] == "->"
+            {
                 // Skip the condition itself; the process operand after the `->` is scanned next.
                 insertions.push((tokens[i].start, false));
                 pending_ifs.push((depth, insertions.len() - 1));
                 i = end + 1;
                 continue;
             }
-            doomed[depth] = end;
         }
 
         let was_operand = operand;
@@ -142,8 +143,6 @@ pub fn mark_process_conditions(source: &str) -> Option<(String, Vec<usize>)> {
                 let process = text == "("
                     && (was_operand || i > 0 && is_process_operator_keyword(&source[tokens[i - 1].clone()]));
                 proc_ctx.push(process);
-                doomed.resize(depth + 1, 0);
-                doomed[depth] = 0;
                 operand = process;
             }
             ")" | "]" | "}" => {
@@ -203,31 +202,75 @@ pub fn with_markers<T: OffsetSpans, E>(spec: &str, parse: impl FnOnce(&str) -> R
     Ok(result)
 }
 
-/// Index of the first token after the maximal run of tokens, starting at `start`, that a
-/// `DataExpr` could consume. Bracketed groups are skipped as a whole unless they are
-/// `process_like` (see [`match_brackets`]).
-fn run_end(
+/// Index of the first token after the `DataExprUnit` that starts at `start`, or `None` when no
+/// unit starts there: prefixes (`!`, `-`, `#`, and the binders `forall`, `exists` and `lambda`
+/// with their variables), a primary (an identifier, a number, or a bracketed group that is not
+/// `process_like`, see [`match_brackets`]), and postfixes (application, function update and
+/// `whr … end`).
+fn unit_end(
     source: &str,
     tokens: &[Range<usize>],
     matching: &[Option<usize>],
     process_like: &[bool],
     start: usize,
-) -> usize {
-    let mut j = start;
-    while j < tokens.len() {
-        let text = &source[tokens[j].clone()];
-        match text {
-            "(" | "[" | "{" => match matching[j] {
-                Some(close) if !process_like[j] => j = close,
-                _ => return j,
-            },
-            ")" | "]" | "}" | ";" | "," | "<>" | "->" | "=" | ":" | "|" | "||_" | "<<" | "@" => return j,
-            _ if is_stop_keyword(text) => return j,
-            _ => {}
+) -> Option<usize> {
+    let text = |j: usize| &source[tokens[j].clone()];
+    // The index after the bracketed group that opens at `j`, if it is data.
+    let group_end = |j: usize| -> Option<usize> {
+        if process_like[j] {
+            return None;
         }
-        j += 1;
+        matching[j].map(|close| close + 1)
+    };
+
+    let mut j = start;
+    // Prefixes.
+    loop {
+        match text(j) {
+            "!" | "-" | "#" => j += 1,
+            "forall" | "exists" | "lambda" => {
+                // The variables end at the `.` of the binder.
+                j += 1;
+                while j < tokens.len() && text(j) != "." {
+                    j += 1;
+                }
+                j += 1;
+            }
+            _ => break,
+        }
+        if j >= tokens.len() {
+            return None;
+        }
     }
-    j
+
+    // The primary.
+    let first = text(j);
+    j = match first {
+        "(" | "[" | "{" => group_end(j)?,
+        _ if first
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'\'')
+            && !is_stop_keyword(first) =>
+        {
+            j + 1
+        }
+        _ => return None,
+    };
+
+    // Postfixes.
+    while j < tokens.len() {
+        match text(j) {
+            "(" | "[" => j = group_end(j)?,
+            "whr" => {
+                while j < tokens.len() && text(j) != "end" {
+                    j += 1;
+                }
+                j += 1;
+            }
+            _ => break,
+        }
+    }
+    Some(j)
 }
 
 /// For every opening bracket, the index of its closing bracket (if any), and whether it is
@@ -306,6 +349,20 @@ mod tests {
         let parsed = UntypedProcessSpecification::parse(&spec).unwrap();
         let body = &parsed.process_declarations[0].body;
         assert_eq!(&spec[body.span.start..body.span.end], terms.join(" + "));
+    }
+
+    /// The condition of `->` is a unit, as in mCRL2: in `c(3) | a(x) . P(x) + (x == 3) -> e`
+    /// the condition is `(x == 3)`, and `c(3) | a(x)` is a multi-action.
+    #[test]
+    #[cfg_attr(miri, ignore)] // pest calls into psm, which miri does not support.
+    fn condition_is_a_unit() {
+        let spec = "act a, c: Nat; e;\nproc P(x: Nat) = c(3) | a(x) . P(x) + (x == 3) -> e;\ninit P(1);";
+        let parsed = UntypedProcessSpecification::parse(spec).unwrap();
+        let printed = parsed.to_string();
+        assert!(
+            printed.contains("(((c(3) | a(x)) . P(x)) + ((x == 3) -> (e)))"),
+            "{printed}"
+        );
     }
 
     /// `x -> y -> a <> b <> e` pairs the first `<>` with `y` and the second with `x`, as mCRL2 does.
