@@ -47,16 +47,7 @@ pub enum ExplorationStrategy {
     DFS,
 }
 
-/// Merges `impl_lts` with `spec_lts`, returning the merged LTS and `spec_lts`'s
-/// initial state within it.
-///
-/// Delegates to [`LabelledTransitionSystem::merge_disjoint`] where available.
-/// Under `lean` that trait method doesn't exist (Aeneas cannot translate a
-/// generic trait method that consumes `Self` and returns a different concrete
-/// type), so this falls back to [`merc_lts::merge_disjoint_generic`], which
-/// isn't part of the trait and works for any `LTS` implementation, but
-/// materialises `impl_lts` into a fresh `LabelledTransitionSystem` first
-/// instead of reusing its buffers in place.
+/// [`LTS::merge_disjoint`], which is not part of the trait under `lean`.
 #[cfg(not(feature = "lean"))]
 fn merge_lts<L: LTS>(impl_lts: L, spec_lts: &L) -> (LabelledTransitionSystem<L::Label>, StateIndex) {
     impl_lts.merge_disjoint(spec_lts)

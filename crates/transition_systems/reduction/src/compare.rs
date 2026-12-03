@@ -32,15 +32,11 @@ pub fn compare_lts<L: LTS>(
     counter_example: bool,
     timing: &Timing,
 ) -> (bool, Option<DistinguishingFormula<L::Label>>) {
-    // `merge_disjoint` isn't on the `LTS` trait under `lean` (Aeneas cannot
-    // translate a generic trait method that consumes `Self` and returns a
-    // different concrete type), so this falls back to the free-function
-    // equivalent.
+    // `merge_disjoint` is not on the `LTS` trait under `lean`.
     #[cfg(feature = "lean")]
     let (merged, rhs_initial) = timing.measure("merge lts", || merc_lts::merge_disjoint_generic(&left, &right));
     #[cfg(not(feature = "lean"))]
     let (merged, rhs_initial) = timing.measure("merge lts", || left.merge_disjoint(&right));
-
     drop(right); // No longer needed.
 
     if counter_example {

@@ -857,11 +857,9 @@ impl<Label: TransitionLabel, S: StateLabels> LabelledTransitionSystem<Label, S> 
 /// Merges any two `LTS` implementations into a single disjoint `LabelledTransitionSystem`,
 /// returning the initial state of `other` in the merged system.
 ///
-/// Unlike [`LTS::merge_disjoint`], this isn't a trait method, so it stays available
-/// under `lean` (where `LTS::merge_disjoint` is excluded from the trait because Aeneas
-/// cannot translate a generic trait method that consumes `Self` and returns a different
-/// concrete type). `lts` is materialised into a fresh `LabelledTransitionSystem` first, so
-/// unlike the trait method this cannot reuse its buffers in place.
+/// Replaces `LTS::merge_disjoint` under `lean`, where it is not part of the trait. `lts` is
+/// materialised into a fresh `LabelledTransitionSystem` first, so unlike the trait method this
+/// cannot reuse its buffers in place.
 pub fn merge_disjoint_generic<S: LTS, O: LTS<Label = S::Label>>(
     lts: &S,
     other: &O,

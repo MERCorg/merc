@@ -1,21 +1,24 @@
 #![forbid(unsafe_code)]
-// `write_lts` and its imports are not compiled under `lean`.
-#![cfg_attr(feature = "lean", allow(unused_imports))]
 
 use std::io::BufReader;
+#[cfg(not(feature = "lean"))]
 use std::io::BufWriter;
 use std::io::Read;
+#[cfg(not(feature = "lean"))]
 use std::io::Write;
 
 use log::debug;
 use log::info;
 use merc_aterm::ATerm;
+#[cfg(not(feature = "lean"))]
 use merc_aterm::ATermList;
 use merc_aterm::ATermRead;
 use merc_aterm::ATermRef;
 use merc_aterm::ATermStreamable;
+#[cfg(not(feature = "lean"))]
 use merc_aterm::ATermWrite;
 use merc_aterm::BinaryATermReader;
+#[cfg(not(feature = "lean"))]
 use merc_aterm::BinaryATermWriter;
 use merc_aterm::GarbageCollectionPause;
 use merc_aterm::Protected;
@@ -23,6 +26,7 @@ use merc_aterm::Symbol;
 use merc_aterm::Term;
 use merc_aterm::is_list_term;
 use merc_data::Mcrl2DataSpecification;
+#[cfg(not(feature = "lean"))]
 use merc_io::LargeFormatter;
 use merc_io::TimeProgress;
 use merc_utilities::MercError;
