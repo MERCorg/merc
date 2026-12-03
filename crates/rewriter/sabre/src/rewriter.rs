@@ -5,6 +5,7 @@ use merc_data::DataExpression;
 use crate::NaiveRewriter;
 use crate::RewriteEngine;
 use crate::RewriteSpecification;
+use crate::utilities::RewriteSubstitution;
 use crate::SabreRewriter;
 
 /// The rewrite engines that can drive the exploration of an LPS.
@@ -48,6 +49,15 @@ impl RewriteEngine for DataRewriter {
             DataRewriter::Innermost(rewriter) => rewriter.rewrite(term),
             // DataRewriter::InnermostCompiling(rewriter) => rewriter.rewrite(term),
             DataRewriter::Sabre(rewriter) => rewriter.rewrite(term),
+        }
+    }
+
+    fn rewrite_with<S: RewriteSubstitution>(&mut self, term: &DataExpression, sigma: &S) -> DataExpression {
+        match self {
+            DataRewriter::Naive(rewriter) => rewriter.rewrite_with(term, sigma),
+            DataRewriter::Innermost(rewriter) => rewriter.rewrite_with(term, sigma),
+            // DataRewriter::InnermostCompiling(rewriter) => rewriter.rewrite_with(term, sigma),
+            DataRewriter::Sabre(rewriter) => rewriter.rewrite_with(term, sigma),
         }
     }
 }
