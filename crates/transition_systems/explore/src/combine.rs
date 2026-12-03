@@ -18,6 +18,7 @@ use merc_data::DataExpression;
 use merc_data::SortExpression;
 use merc_io::TimeProgress;
 use merc_lts::ConcurrentLtsBuilder;
+use merc_lts::DedupTransitions;
 use merc_lts::LTS;
 use merc_lts::LabelIndex;
 use merc_lts::LabelledTransitionSystem;
@@ -186,10 +187,11 @@ where
         1,
     );
 
-    // Forwards a deduplicated transition into the shared builder, see [`combine_lts`].
-    let flush_one = |from, label: &L::Label, to| {
-        transitions.increment();
-        builder_ref.add_transition_shared(from, label, to)
+    // Forwards a state's deduplicated transitions into the shared builder at once, so a locking
+    // builder is locked once per state rather than once per transition, see [`combine_lts`].
+    let flush_state = |from, state_transitions: DedupTransitions<'_, L::Label>| {
+        transitions.add(state_transitions.len() as u64);
+        builder_ref.add_transitions_shared(from, state_transitions)
     };
 
     let (initial, max_state) = timing.measure("explore", || -> Result<_, MercError> {
@@ -207,13 +209,13 @@ where
                     }
                     Ok(())
                 },
-                |(dedup, _, _), from, label, to| dedup.add(from, label, to, flush_one),
+                |(dedup, _, _), from, label, to| dedup.add_batched(from, label, to, flush_state),
             )?;
 
             // Every discovered state is explored, so this bounds the source and target of every transition.
             let mut max_state = initial.value();
             for (mut dedup, _, local_max) in locals {
-                dedup.flush(flush_one)?;
+                dedup.flush_batched(flush_state)?;
                 max_state = max_state.max(local_max);
             }
             Ok((initial, max_state))

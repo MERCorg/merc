@@ -42,6 +42,7 @@ use merc_explore::explore_parallel;
 use merc_io::TimeProgress;
 use merc_lowering::Pretty;
 use merc_lts::ConcurrentLtsBuilder;
+use merc_lts::DedupTransitions;
 use merc_lts::LtsAction;
 use merc_lts::LtsBuilder;
 use merc_lts::LtsMultiAction;
@@ -284,11 +285,12 @@ where
     let transitions = ShardedCounter::new();
     let progress = lps_progress();
 
-    // Forwards a deduplicated transition into the shared builder, counting it only once it is
-    // actually written (see the `Local` doc below).
-    let flush_one = |from, label: &LpsMultiActionLabel, to| {
-        transitions.increment();
-        builder_ref.add_transition_shared(from, label, to)
+    // Forwards a state's deduplicated transitions into the shared builder at once, so a locking
+    // builder is locked once per state rather than once per transition. Transitions are only
+    // counted once they are actually written.
+    let flush_state = |from, state_transitions: DedupTransitions<'_, LpsMultiActionLabel>| {
+        transitions.add(state_transitions.len() as u64);
+        builder_ref.add_transitions_shared(from, state_transitions)
     };
 
     let initial = timing.measure("explore", || -> Result<_, MercError> {
@@ -305,14 +307,14 @@ where
                     if progress.is_due() {
                         progress.print((states.get() as usize, transitions.get() as usize));
                     }
-                    local.add(from, label, to, flush_one)
+                    local.add_batched(from, label, to, flush_state)
                 },
             )?;
 
             // Each worker's last state is still sitting in its buffer; flush them all now that
             // exploration is complete.
             for local in &mut locals {
-                local.flush(flush_one)?;
+                local.flush_batched(flush_state)?;
             }
 
             Ok(initial)
