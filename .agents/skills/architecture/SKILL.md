@@ -108,7 +108,7 @@ traits. The older one is not the model for new code.
   `MERC_SEED=<seed>`); `test-case` for tables; small deterministic cases for miri. Expected
   outputs live in `snapshot/` files next to the test.
 - **Docs:** rustdoc for the contract (`# Panics`, `# Safety`), crate README for the architecture
-  (included as crate docs), the website for algorithms and measurements. See `documentation`.
+  (included as crate docs), the website for algorithms and measurements. See "Documentation" in `AGENTS.md`.
 - **Unsafe:** every block has a `// SAFETY:` comment stating the invariant upheld, and is covered
   by the `unsafe-verify` skill.
 - **Comments:** describe the code as it is now; no change history, no TODO apologies. See `review`.
