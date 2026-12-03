@@ -11,9 +11,9 @@ the crate or tool you work on; a `cargo run --bin merc-lps` from the root fails 
 
 | Workspace | Directory | Contents |
 |---|---|---|
-| root | repository root | all `crates/*`, and the `merc-lts`, `merc-rewrite`, `merc-sym`, `merc-vpg` tools |
-| mCRL2 | `tools/mcrl2` | `merc-lps`, `merc-pbes` and their crates; links the mCRL2 C++ toolset, so it needs a C++ compiler. See [tools/mcrl2/AGENTS.md](tools/mcrl2/AGENTS.md) |
-| GUI | `tools/gui` | `merc-ltsgraph` (needs `libfontconfig1-dev`, `libfreetype6-dev` on Linux). See [tools/gui/AGENTS.md](tools/gui/AGENTS.md) |
+| root | repository root | all `crates/*`, and the `merc-*` tools |
+| mCRL2 | `tools/mcrl2` | `merc-*` and their `tools/mcrl2/crates/*`; links the mCRL2 C++ toolset, so it needs a C++ compiler. See [tools/mcrl2/AGENTS.md](tools/mcrl2/AGENTS.md) |
+| GUI | `tools/gui` | `merc-*` (needs `libfontconfig1-dev`, `libfreetype6-dev` on Linux). See [tools/gui/AGENTS.md](tools/gui/AGENTS.md) |
 
 - `tools/mcrl2` and `tools/gui` set `target-dir = "../../target"`, so every binary ends up in the
   root `target/`, for example `target/release/merc-lps`. Never pass `--target-dir` or set
@@ -45,7 +45,7 @@ Rules the code does not make obvious. Code that breaks one is a review finding.
   nightly: `cargo +nightly fmt`.
 - Terms are maximally shared and can be very deep: never recurse natively over terms or syntax
   trees, and keep the work linear in the number of distinct subterms. Use the existing
-  traversals (`merc_utilities::traversal`) instead of adding another.
+  traversals instead of adding another.
 - Every `unsafe` block has a `// SAFETY:` comment that names the invariant it relies on; for a
   borrowed term, that is what protects it. Modules without `unsafe` keep
   `#![forbid(unsafe_code)]`.
