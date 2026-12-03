@@ -174,11 +174,8 @@ fn decimal_bits_lsb_first(decimal: &str) -> Vec<bool> {
     bits
 }
 
-/// Builds the `Pos` term for a positive decimal literal (`"0"` is not valid
-/// input; `Pos` has no zero) as the binary `@c1`/`@cDub` chain
-/// `crates/syntax/spec/pos.mcrl2` declares: `@cDub(b, p)` denotes `2*p + b`,
-/// so the least-significant bit is the *outermost* `@cDub`, built up from the
-/// leading (most-significant) bit's `@c1` inward.
+/// Builds the `Pos` term for a positive decimal literal as the binary
+/// `@c1`/`@cDub` chain.
 fn pos_literal_binary(decimal: &str) -> DataExpression {
     let bits = decimal_bits_lsb_first(decimal);
     debug_assert!(
@@ -220,11 +217,9 @@ fn decimal_words_lsb_first(decimal: &str) -> Vec<u64> {
 }
 
 /// Folds the base-`2^64` digits of `decimal` into a digit chain, starting from
-/// `leading` applied to the most significant digit and wrapping each successively
-/// less significant digit in `concat`, an `@concat_digit` overload, which denotes `2^64 * p + w`.
-///
-/// This mirrors mCRL2's `sort_pos::pos` / `sort_nat::nat` construction in
-/// `standard_numbers_utility.h` when `MCRL2_ENABLE_MACHINENUMBERS` is set.
+/// `leading` applied to the most significant digit and wrapping each
+/// successively less significant digit in `concat`, an `@concat_digit`
+/// overload, which denotes `2^64 * p + w`.
 fn digit_chain_literal(decimal: &str, leading: DataFunctionSymbol, concat: DataFunctionSymbol) -> DataExpression {
     let words = decimal_words_lsb_first(decimal);
 
@@ -237,8 +232,7 @@ fn digit_chain_literal(decimal: &str, leading: DataFunctionSymbol, concat: DataF
     term
 }
 
-/// Builds the `Pos` term for a positive decimal literal (`"0"` is not valid
-/// input; `Pos` has no zero).
+/// Builds the `Pos` term for a positive decimal literal.
 fn pos_literal(decimal: &str, encoding: NumberEncoding) -> DataExpression {
     match encoding {
         NumberEncoding::Binary => pos_literal_binary(decimal),
@@ -272,16 +266,14 @@ fn nat_literal(decimal: &str, encoding: NumberEncoding) -> DataExpression {
 }
 
 /// Builds the `Int` term for a decimal literal. A `Number` node is always a
-/// non-negative decimal string (mCRL2 has no negative numeral syntax;
-/// negation is the unary `-` operator applied afterwards), so this is always
-/// `@cInt`, never `@cNeg`. Both encodings share the `@cInt` constructor.
+/// non-negative decimal string. In the grammar `-` is applied as a unary
+/// operator afterwards, so this is always. So this is always `@cInt`, never
+/// `@cNeg`.
 fn int_literal(decimal: &str, encoding: NumberEncoding) -> DataExpression {
     DataApplication::with_args(&system_symbols::c_int(), &[nat_literal(decimal, encoding)]).into()
 }
 
-/// Builds the `Real` term for a decimal literal: `@cReal(n, 1)`, matching
-/// `Int2Real`'s equation in `crates/syntax/spec/real.mcrl2` (and `real64.mcrl2`,
-/// which declares `@cReal` identically).
+/// Builds the `Real` term for a decimal literal: `@cReal(n, 1)`.
 fn real_literal(decimal: &str, encoding: NumberEncoding) -> DataExpression {
     DataApplication::with_args(
         &system_symbols::c_real(),
