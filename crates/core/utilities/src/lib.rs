@@ -61,7 +61,6 @@ pub use random_test::random_test_threads;
 pub use sharded_counter::ShardedCounter;
 pub use slot_list::SlotList;
 pub use snapshot::check_snapshot;
-pub use snapshot::ensure_snapshot_version;
 pub use source_map::SourceId;
 pub use source_map::SourceMap;
 pub use span::Span;
