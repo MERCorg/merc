@@ -384,10 +384,11 @@ fn is_mcrl2_action_label_symbol(symbol: &SymbolRef<'_>) -> bool {
 /// determined from the term alone has that sort.
 fn arguments_match_sorts(arguments: &[DataExpression], sorts: &[SortExpression]) -> bool {
     arguments.len() == sorts.len()
-        && arguments
-            .iter()
-            .zip(sorts)
-            .all(|(argument, sort)| argument.try_sort().is_none_or(|argument_sort| &argument_sort == sort))
+        && arguments.iter().zip(sorts).all(|(argument, sort)| {
+            argument
+                .try_data_sort()
+                .is_none_or(|argument_sort| &argument_sort == sort)
+        })
 }
 
 /// Represents a single action, with the sorts of its label and its (data) arguments.

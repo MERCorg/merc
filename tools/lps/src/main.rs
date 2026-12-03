@@ -37,7 +37,6 @@ use merc_utilities::Timing;
 
 use merc_lps::DEFAULT_PREPROCESSING;
 use merc_lps::LpsMultiActionLabel;
-use merc_lps::LtsMultiActionAdapter;
 use merc_lps::Rewriter;
 use merc_lps::TransformedLps;
 use merc_lps::explore_lps_explicit;
@@ -241,27 +240,31 @@ fn handle_explore(cli: &Cli, args: &ExploreArgs, timing: &Timing, preprocess_lps
         order: args.reorder.variable_order()?,
     };
 
-    let mut stopped_after = None;
-    let on_iteration = args.max_iterations.on_iteration(&mut stopped_after);
+    let on_iteration = args.max_iterations.on_iteration();
 
-    if let Some(output) = &args.output {
-        let (lts, deadlocks) = explore_lps_symbolic_to_sym(&storage, lps, &encoding, &options, timing, on_iteration)?;
-        println!("Number of states: {}", ldd_len(lts.states(), &mut LddLenCache::new()));
-        if let Some(deadlocks) = &deadlocks {
+    let complete = if let Some(output) = &args.output {
+        let result = explore_lps_symbolic_to_sym(&storage, lps, &encoding, &options, timing, on_iteration)?;
+        println!(
+            "Number of states: {}",
+            ldd_len(result.lts.states(), &mut LddLenCache::new())
+        );
+        if let Some(deadlocks) = &result.deadlocks {
             println!("Number of deadlocks: {}", ldd_len(deadlocks, &mut LddLenCache::new()));
         }
 
         let mut file = BufWriter::new(File::create(output)?);
-        write_symbolic_lts(&storage, &mut file, &lts)?;
+        write_symbolic_lts(&storage, &mut file, &result.lts)?;
+        result.complete
     } else {
         let result = explore_lps_symbolic(&storage, lps, &encoding, &options, timing, on_iteration)?;
         println!("Number of states: {}", ldd_len(&result.states, &mut LddLenCache::new()));
         if let Some(deadlocks) = &result.deadlocks {
             println!("Number of deadlocks: {}", ldd_len(deadlocks, &mut LddLenCache::new()));
         }
-    }
+        result.complete
+    };
 
-    MaxIterationsArgs::warn_if_stopped(stopped_after);
+    args.max_iterations.warn_if_incomplete(complete);
 
     Ok(())
 }
@@ -380,7 +383,7 @@ fn handle_explore_explicit_lts(
     let stream = LtsStream::new(File::create(output)?, &data_spec)?;
 
     if args.threads > 1 {
-        let mut builder = MutexLtsBuilder::new(LtsMultiActionAdapter::new(stream));
+        let mut builder = MutexLtsBuilder::new(stream);
         explore_lps_explicit_parallel(
             &mut builder,
             lps,
@@ -391,7 +394,7 @@ fn handle_explore_explicit_lts(
             timing,
         )?;
     } else {
-        let mut builder = LtsMultiActionAdapter::new(stream);
+        let mut builder = stream;
         explore_lps_explicit(
             &mut builder,
             lps,

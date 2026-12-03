@@ -239,7 +239,7 @@ impl Checker<'_> {
         let matches = arguments.len() == parameters.len()
             && arguments.iter().zip(parameters.iter()).all(|(argument, parameter)| {
                 DataExpressionRef::from(argument.copy())
-                    .try_sort()
+                    .try_data_sort()
                     .is_none_or(|sort| sort.copy() == parameter.sort())
             });
         if !matches {
