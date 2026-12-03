@@ -760,7 +760,11 @@ impl BlockPartition {
     /// (from [`Self::marked_elements_sorted`]) with `builder.index_to_block`
     /// fully populated (one `BlockIndex` per `old_elements` entry) and
     /// `builder.block_sizes` grown to fit.
-    pub(crate) fn finish_partition_marked(&mut self, block_index: BlockIndex, builder: &mut BlockPartitionBuilder) -> Vec<BlockIndex> {
+    pub(crate) fn finish_partition_marked(
+        &mut self,
+        block_index: BlockIndex,
+        builder: &mut BlockPartitionBuilder,
+    ) -> Vec<BlockIndex> {
         let block = self.blocks[block_index];
 
         // Convert block sizes into block offsets.
@@ -824,8 +828,7 @@ impl BlockPartition {
         // at two sequential loops: Aeneas cannot translate functions whose
         // statements spill across more than two sequential loops (they become
         // nested in the preceding loop's `None` arm).
-        let (max_block_index, new_block_indices) =
-            self.new_block_to_swap(block_index, end_of_blocks);
+        let (max_block_index, new_block_indices) = self.new_block_to_swap(block_index, end_of_blocks);
         self.swap_blocks(block_index, max_block_index);
 
         self.assert_consistent();
@@ -841,11 +844,7 @@ impl BlockPartition {
     /// two-sequential-loops limit. Mirrors `Vec::max_by_key` with its "last
     /// element wins on ties" tie-breaking (using `>=`). A manual index loop
     /// instead of `.iter().skip(1)` because Aeneas doesn't model `Skip`.
-    fn new_block_to_swap(
-        &self,
-        block_index: BlockIndex,
-        end_of_blocks: usize,
-    ) -> (BlockIndex, Vec<BlockIndex>) {
+    fn new_block_to_swap(&self, block_index: BlockIndex, end_of_blocks: usize) -> (BlockIndex, Vec<BlockIndex>) {
         let mut new_block_indices = Vec::with_capacity(1 + (self.blocks.len() - end_of_blocks));
         new_block_indices.push(block_index);
         for i in end_of_blocks..self.blocks.len() {
@@ -942,8 +941,7 @@ impl BlockPartition {
                 let element = self.elements[offset];
                 for transition in incoming_transitions.incoming_silent_transitions(element) {
                     debug_assert!(
-                        self.block_number(transition.from) != block_index
-                            || self.is_element_marked(transition.from),
+                        self.block_number(transition.from) != block_index || self.is_element_marked(transition.from),
                         "All silent transitions from marked elements should be marked"
                     );
                 }

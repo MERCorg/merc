@@ -566,7 +566,10 @@ impl<Label: TransitionLabel, S: StateLabels> LabelledTransitionSystem<Label, S> 
             self.states.len() >= 1,
             "states array must have at least one entry (the sentinel)"
         );
-        assert!(self.initial_state.value() < num_states, "initial_state is out of bounds");
+        assert!(
+            self.initial_state.value() < num_states,
+            "initial_state is out of bounds"
+        );
         assert!(
             self.states.index(num_states) == num_transitions,
             "sentinel value must equal the number of transitions"
@@ -579,7 +582,10 @@ impl<Label: TransitionLabel, S: StateLabels> LabelledTransitionSystem<Label, S> 
             self.labels.len() >= 1,
             "At least one label (the hidden label) must be provided"
         );
-        assert!(self.labels[0].is_tau_label(), "The first label must be the hidden label.");
+        assert!(
+            self.labels[0].is_tau_label(),
+            "The first label must be the hidden label."
+        );
         assert!(
             self.state_labels.is_empty() || self.state_labels.len() == num_states,
             "There must be either no state labels or one for each state."
@@ -868,9 +874,11 @@ pub fn merge_disjoint_generic<S: LTS, O: LTS<Label = S::Label>>(
         lts.initial_state_index(),
         Some(lts.num_of_states()),
         || {
-            lts.iter_states()
-                .into_iter()
-                .flat_map(|state| lts.outgoing_transitions(state).into_iter().map(move |t| (state, t.label, t.to)))
+            lts.iter_states().into_iter().flat_map(|state| {
+                lts.outgoing_transitions(state)
+                    .into_iter()
+                    .map(move |t| (state, t.label, t.to))
+            })
         },
         lts.labels().to_vec(),
     );

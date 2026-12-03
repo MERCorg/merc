@@ -197,7 +197,11 @@ mod tests {
     ) -> Vec<(StateIndex, LabelIndex, StateIndex)> {
         lts.iter_states()
             .into_iter()
-            .flat_map(|state| lts.outgoing_transitions(state).into_iter().map(move |t| (state, t.label, t.to)))
+            .flat_map(|state| {
+                lts.outgoing_transitions(state)
+                    .into_iter()
+                    .map(move |t| (state, t.label, t.to))
+            })
             .collect()
     }
 
