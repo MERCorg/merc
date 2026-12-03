@@ -13,6 +13,8 @@ repository.workspace = true
 rust-version.workspace = true
 
 [features]
+# Switches to the Aeneas-translatable shape.
+lean = ["merc_lts/lean"]
 # Enable deriving some convenience traits for clap.
 clap = ["dep:clap"]
 

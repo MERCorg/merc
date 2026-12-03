@@ -43,11 +43,13 @@ pub use io_bcg::write_bcg;
 pub use io_lts::LtsStateLabel;
 pub use io_lts::LtsStateLabels;
 pub use io_lts::read_lts;
+#[cfg(not(feature = "lean"))]
 pub use io_lts::write_lts;
 pub use io_lts_stream::LtsStream;
 pub use io_lts_stream::LtsTermLabel;
 pub use labelled_transition_system::LabelledTransitionSystem;
 pub use labelled_transition_system::LtsMetrics;
+pub use labelled_transition_system::merge_disjoint_generic;
 pub use lts::AsGraph;
 pub use lts::LTS;
 pub use lts::LabelIndex;

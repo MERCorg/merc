@@ -20,6 +20,8 @@ workspace = true
 cadp = ["dep:bindgen", "dep:cargo-emit"]
 # Derive some additional traits for clap.
 clap = ["dep:clap"]
+# Switches to the Aeneas-translatable shape.
+lean = ["merc_utilities/lean"]
 
 [dependencies]
 merc_aterm.workspace = true

@@ -4,6 +4,7 @@ use std::mem::swap;
 use bumpalo::Bump;
 use log::debug;
 use log::info;
+#[cfg(not(feature = "lean"))]
 use log::log_enabled;
 use log::trace;
 use merc_io::TimeProgress;
@@ -31,6 +32,7 @@ use crate::branching_bisim_signature;
 use crate::branching_bisim_signature_inductive;
 use crate::branching_bisim_signature_sorted;
 use crate::is_tau_hat;
+#[cfg(not(feature = "lean"))]
 use crate::longest_tau_path;
 use crate::quotient_lts_block;
 use crate::strong_bisim_signature;
@@ -40,7 +42,9 @@ use crate::weak_bisim_signature_sorted;
 use crate::weak_bisim_signature_sorted_full;
 use crate::weak_bisim_signature_sorted_taus;
 
+
 /// Computes a strong bisimulation partitioning using signature refinement
+#[cfg(not(feature = "lean"))]
 pub fn strong_bisim_sigref<L: LTS>(lts: L, timing: &Timing) -> (L, BlockPartition) {
     let incoming = timing.measure("preprocess", || IncomingTransitions::new(&lts));
 
@@ -101,6 +105,7 @@ fn strong_bisim_sigref_naive_impl<L: LTS, R: RefinementForest>(
 /// `StateIndex` correspond to `state` after preprocessing, not before. When
 /// `divergence_preserving` is true, computes divergence-preserving branching
 /// bisimulation instead.
+#[cfg(not(feature = "lean"))]
 pub fn branching_bisim_sigref<L: LTS>(
     lts: L,
     state: StateIndex,
@@ -120,7 +125,32 @@ pub fn branching_bisim_sigref<L: LTS>(
     (preprocessed_lts, mapped_state, partition)
 }
 
+/// The Aeneas-translatable variant of [branching_bisim_sigref], which calls the
+/// preprocessing directly instead of through the `timing.measure` closure (that
+/// would have to move `lts` in).
+#[cfg(feature = "lean")]
+pub fn branching_bisim_sigref<L: LTS>(
+    lts: L,
+    state: StateIndex,
+    divergence_preserving: bool,
+    timing: &Timing,
+) -> (LabelledTransitionSystem<L::Label>, StateIndex, BlockPartition) {
+    let (preprocessed_lts, mapped_state) = tau_cycle_elimination_and_reorder(lts, state, !divergence_preserving);
+
+    let partition = if divergence_preserving {
+        let divergence_preserving_lts = DivergencePreservingLts::new(&preprocessed_lts);
+        branching_bisim_sigref_impl(&divergence_preserving_lts, timing)
+    } else {
+        branching_bisim_sigref_impl(&preprocessed_lts, timing)
+    };
+
+    (preprocessed_lts, mapped_state, partition)
+}
+
 /// Implementation of [branching_bisim_sigref].
+
+/// Implementation of [branching_bisim_sigref].
+#[cfg(not(feature = "lean"))]
 fn branching_bisim_sigref_impl<L: LTS>(preprocessed_lts: &L, timing: &Timing) -> BlockPartition {
     let incoming = timing.measure("preprocess", || IncomingTransitions::new(preprocessed_lts));
 
@@ -365,6 +395,7 @@ fn weak_bisim_sigref_naive_impl<L: LTS>(
     (preprocessed_lts, mapped_state, partition)
 }
 
+
 /// Signature refinement algorithm that accepts an arbitrary signature and uses
 /// process-the-smaller-half optimisation by marking dirty states.
 ///
@@ -379,6 +410,7 @@ fn weak_bisim_sigref_naive_impl<L: LTS>(
 /// `state_to_key` mapping that contains the signature index for every state,
 /// required for inductive signatures. And the signatures are computed in the
 /// order of the given `lts`.
+#[cfg(not(feature = "lean"))]
 fn signature_refinement<F, G, L, const BRANCHING: bool>(
     lts: &L,
     incoming: &IncomingTransitions,
@@ -1169,4 +1201,598 @@ mod tests {
             let _ = weak_bisim_sigref_inductive_naive(lts, StateIndex::new(0), false, false, &timing);
         });
     }
+}
+
+// ---------------------------------------------------------------------------
+// Aeneas/Lean-translatable variants (`lean` feature).
+//
+// Kept separate from the block above (which matches the original, non-`lean`
+// implementation as closely as possible) so the two can be compared side by
+// side. See `bugs/README.md` for the underlying Aeneas translation
+// limitations each rewrite works around.
+// ---------------------------------------------------------------------------
+
+/// Computes a strong bisimulation partitioning using signature refinement
+#[cfg(feature = "lean")]
+pub fn strong_bisim_sigref<L: LTS>(lts: L, timing: &Timing) -> (L, BlockPartition) {
+    let incoming = IncomingTransitions::new(&lts);
+
+    let partition = timing.measure("reduction", || strong_signature_refinement(&lts, &incoming));
+
+    (lts, partition)
+}
+
+/// Implementation of [branching_bisim_sigref] for the Aeneas translation.
+///
+/// Specialized to the (inductive) branching signature, like
+/// [`strong_signature_refinement`] is to the strong one, so that no generic
+/// `FnMut` closures capturing `preprocessed_lts` need to be threaded through
+/// the translated loop. The debug-only cross-check against the non-inductive
+/// signature and the logging of the longest tau path are left out.
+#[cfg(feature = "lean")]
+pub fn branching_bisim_sigref_impl<L: LTS>(preprocessed_lts: &L, timing: &Timing) -> BlockPartition {
+    let incoming = IncomingTransitions::new(preprocessed_lts);
+
+    timing.measure("reduction", || branching_signature_refinement(preprocessed_lts, &incoming))
+}
+
+/// Registers a new occurrence of block `index` in `block_sizes`, growing it
+/// first if `index` is new.
+///
+/// Pulled out because Aeneas fails to translate the merged context after
+/// conditionally resizing `block_sizes` when inlined directly in
+/// `signature_refinement`.
+///
+/// Only exists under `lean`: inlined back into the monolithic
+/// `signature_refinement` under the default build, matching upstream.
+#[cfg(feature = "lean")]
+fn count_block_occurrence(block_sizes: &mut Vec<usize>, index: BlockIndex) {
+    if index.value() + 1 > block_sizes.len() {
+        block_sizes.resize(index.value() + 1, 0);
+    }
+    block_sizes[index] += 1;
+}
+
+/// Arena-free strong-signature interning.
+///
+/// The generic pipeline interns arena-allocated `Signature<'a>` slices. The
+/// strong-specialized pipeline instead interns *owned* signatures (`Vec`
+/// keys), because Aeneas cannot translate a function that reborrows a `&mut`
+/// `HashMap` whose keys borrow an outer arena region more than once (it
+/// double-registers the same borrow when re-exploring the arena region's
+/// abstraction, raising an "already registered mapping" internal error).
+#[allow(clippy::too_many_arguments)]
+#[cfg(feature = "lean")]
+fn strong_intern_signature(
+    id: &mut FxHashMap<SignatureBuilder, BlockIndex>,
+    key_to_signature: &mut Vec<SignatureBuilder>,
+    signature_builder: &SignatureBuilder,
+) -> BlockIndex {
+    if let Some((_, index)) = id.get_key_value(signature_builder) {
+        *index
+    } else {
+        let signature = signature_builder.clone();
+        let number = BlockIndex::new(key_to_signature.len());
+        id.insert(signature.clone(), number);
+        key_to_signature.push(signature);
+        number
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+#[cfg(feature = "lean")]
+fn strong_process_marked_elements<L: LTS>(
+    lts: &L,
+    lts_partition: &BlockPartition,
+    id: &mut FxHashMap<SignatureBuilder, BlockIndex>,
+    key_to_signature: &mut Vec<SignatureBuilder>,
+    signature_builder: &mut SignatureBuilder,
+    split_builder: &mut BlockPartitionBuilder,
+    state_to_key: &mut Vec<BlockIndex>,
+) {
+    let mut element_index = 0;
+    while element_index < split_builder.old_elements.len() {
+        let state_index = split_builder.old_elements[element_index];
+        strong_bisim_signature(state_index, lts, lts_partition, signature_builder);
+        let index = strong_intern_signature(id, key_to_signature, signature_builder);
+        split_builder.index_to_block[element_index] = index;
+        count_block_occurrence(&mut split_builder.block_sizes, index);
+        state_to_key[state_index] = index;
+        element_index += 1;
+    }
+}
+
+/// Marks the states with incoming transitions into `new_block_index` as
+/// dirty (queuing their blocks on `worklist` if not already marked).
+///
+/// Pulled out because Aeneas fails to translate this nested-loop
+/// dirty-marking logic when inlined directly in `signature_refinement`.
+///
+/// Only exists under `lean`; see [`signature_refinement`]'s non-`lean` body.
+#[cfg(feature = "lean")]
+fn mark_dirty_states<L: LTS, const BRANCHING: bool>(
+    lts: &L,
+    partition: &mut BlockPartition,
+    incoming: &IncomingTransitions,
+    worklist: &mut Vec<BlockIndex>,
+    states: &mut Vec<StateIndex>,
+    new_block_index: BlockIndex,
+    num_blocks: usize,
+) {
+    states.clear();
+    states.extend(partition.iter_block(new_block_index));
+
+    for &state_index in states.iter() {
+        for transition in incoming.incoming_transitions(state_index) {
+            if BRANCHING {
+                // Mark incoming states into old blocks, or visible actions.
+                if !lts.is_hidden_label(transition.label) || partition.block_number(transition.from).value() < num_blocks {
+                    let other_block = partition.block_number(transition.from);
+                    if !partition.block(other_block).has_marked() {
+                        // If block was not already marked then add it to the worklist.
+                        worklist.push(other_block);
+                    }
+                    partition.mark_element(transition.from);
+                }
+            } else {
+                // In this case mark all incoming states.
+                let other_block = partition.block_number(transition.from);
+                if !partition.block(other_block).has_marked() {
+                    // If block was not already marked then add it to the worklist.
+                    worklist.push(other_block);
+                }
+                partition.mark_element(transition.from);
+            }
+        }
+    }
+}
+
+/// Marks the incoming states of every newly-created block (any
+/// `new_block_indices` entry other than `block_index` itself) as dirty.
+///
+/// Pulled out because Aeneas fails to translate this loop over
+/// [`mark_dirty_states`] when inlined directly in `signature_refinement`.
+#[cfg(feature = "lean")]
+fn mark_dirty_new_blocks<L: LTS, const BRANCHING: bool>(
+    lts: &L,
+    partition: &mut BlockPartition,
+    incoming: &IncomingTransitions,
+    worklist: &mut Vec<BlockIndex>,
+    states: &mut Vec<StateIndex>,
+    block_index: BlockIndex,
+    new_block_indices: Vec<BlockIndex>,
+    num_blocks: usize,
+) {
+    for new_block_index in new_block_indices {
+        if block_index != new_block_index {
+            mark_dirty_states::<L, BRANCHING>(lts, partition, incoming, worklist, states, new_block_index, num_blocks);
+        }
+    }
+}
+
+/// Aeneas cannot translate the mixed mutable-borrow if/else here, so this is
+/// pulled out into its own function.
+#[cfg(feature = "lean")]
+fn maybe_mark_backward_closure<const BRANCHING: bool>(
+    partition: &mut BlockPartition,
+    block_index: BlockIndex,
+    incoming: &IncomingTransitions,
+) {
+    if BRANCHING {
+        partition.mark_backward_closure(block_index, incoming);
+    }
+}
+
+/// Logs the progress of [signature_refinement]'s worklist loop.
+///
+/// Pulled out (instead of an inline closure) because Aeneas cannot translate
+/// the `log` crate's macro expansion.
+#[cfg(feature = "lean")]
+fn log_signature_refinement_progress((iteration, blocks): (usize, usize)) {
+    info!("Iteration {iteration}, found {blocks} blocks...");
+}
+
+/// Builds the [`TimeProgress`] tracker for [`run_worklist_loop`]'s progress logging.
+///
+/// Pulled out into its own non-generic function - defining the wrapping
+/// closure directly inside `run_worklist_loop` (itself generic over the
+/// const parameter `BRANCHING`) makes Aeneas generate a `FnMut` instance for
+/// the closure with a mismatched (unresolved `BRANCHING`) shape, even though
+/// the closure doesn't capture or depend on `BRANCHING` at all.
+#[cfg(feature = "lean")]
+fn new_worklist_progress() -> TimeProgress<(usize, usize)> {
+    TimeProgress::new(|args| log_signature_refinement_progress(args), 5)
+}
+
+/// Bundles the state [`strong_process_worklist_block`] threads across
+/// worklist-loop iterations into a single mutable borrow, mirroring
+/// [`WorklistContext`] but specialized to strong signatures (no generic
+/// closures `F`/`G`).
+#[cfg(feature = "lean")]
+struct WorklistContextStrong {
+    partition: BlockPartition,
+    worklist: Vec<BlockIndex>,
+    states: Vec<StateIndex>,
+    builder: SignatureBuilder,
+    split_builder: BlockPartitionBuilder,
+    state_to_key: Vec<BlockIndex>,
+}
+
+/// The strong-signature analogue of [`partition_marked`], calling
+/// [`strong_signature_refinement`]'s concrete signature directly instead of
+/// through the generic `F` closure.
+#[allow(clippy::too_many_arguments)]
+#[cfg(feature = "lean")]
+fn strong_partition_marked<L: LTS>(
+    lts: &L,
+    partition: &mut BlockPartition,
+    block_index: BlockIndex,
+    id: &mut FxHashMap<SignatureBuilder, BlockIndex>,
+    key_to_signature: &mut Vec<SignatureBuilder>,
+    signature_builder: &mut SignatureBuilder,
+    split_builder: &mut BlockPartitionBuilder,
+    state_to_key: &mut Vec<BlockIndex>,
+) -> Vec<BlockIndex> {
+    if partition.is_trivially_partitioned(block_index) {
+        return partition.trivial_partition_marked(block_index);
+    }
+
+    partition.marked_elements_sorted(block_index, split_builder);
+
+    strong_process_marked_elements(
+        lts,
+        partition,
+        id,
+        key_to_signature,
+        signature_builder,
+        split_builder,
+        state_to_key,
+    );
+
+    partition.finish_partition_marked(block_index, split_builder)
+}
+
+/// The strong-signature analogue of [`process_worklist_block`].
+#[cfg(feature = "lean")]
+fn strong_process_worklist_block<L: LTS, const BRANCHING: bool>(
+    lts: &L,
+    incoming: &IncomingTransitions,
+    ctx: &mut WorklistContextStrong,
+    block_index: BlockIndex,
+) {
+    // A fresh signature index for this iteration only. Unlike the generic
+    // pipeline this needs no `Bump` arena, since the strong pipeline interns
+    // owned signatures (see [`strong_intern_signature`]).
+    let mut id: FxHashMap<SignatureBuilder, BlockIndex> = FxHashMap::default();
+    let mut key_to_signature: Vec<SignatureBuilder> = Vec::new();
+
+    debug_assert!(
+        ctx.partition.block(block_index).has_marked(),
+        "Every block in the worklist should have at least one marked state"
+    );
+
+    maybe_mark_backward_closure::<BRANCHING>(&mut ctx.partition, block_index, incoming);
+
+    // Blocks above this number are new in this iteration.
+    let num_blocks = ctx.partition.num_of_blocks();
+
+    let new_block_indices: Vec<BlockIndex> = strong_partition_marked(
+        lts,
+        &mut ctx.partition,
+        block_index,
+        &mut id,
+        &mut key_to_signature,
+        &mut ctx.builder,
+        &mut ctx.split_builder,
+        &mut ctx.state_to_key,
+    );
+
+    // If this is a new block, mark the incoming states as dirty.
+    mark_dirty_new_blocks::<L, BRANCHING>(
+        lts,
+        &mut ctx.partition,
+        incoming,
+        &mut ctx.worklist,
+        &mut ctx.states,
+        block_index,
+        new_block_indices,
+        num_blocks,
+    );
+}
+
+/// The strong-signature analogue of [`run_worklist_loop`].
+#[cfg(feature = "lean")]
+fn strong_run_worklist_loop<L: LTS, const BRANCHING: bool>(
+    lts: &L,
+    incoming: &IncomingTransitions,
+    ctx: &mut WorklistContextStrong,
+) {
+    let mut iteration = 0usize;
+    let progress = new_worklist_progress();
+
+    while let Some(block_index) = ctx.worklist.pop() {
+        strong_process_worklist_block::<L, BRANCHING>(lts, incoming, ctx, block_index);
+
+        iteration += 1;
+
+        progress.print((iteration, ctx.partition.num_of_blocks()));
+    }
+}
+
+/// The strong-signature analogue of [`signature_refinement`]: the worklist
+/// signature-refinement algorithm specialized to the strong signature, so
+/// that no generic `FnMut` closures need to be threaded through the
+/// translated loop (which Aeneas cannot borrow-check).
+#[cfg(feature = "lean")]
+fn strong_signature_refinement<L: LTS>(lts: &L, incoming: &IncomingTransitions) -> BlockPartition {
+    let mut state_to_key: Vec<BlockIndex> = Vec::new();
+    state_to_key.resize_with(lts.num_of_states(), || BlockIndex::new(0));
+
+    // Used to keep track of dirty blocks.
+    // `Vec::from([..])` instead of `vec![..]` because Aeneas cannot
+    // translate the `vec!` macro expansion.
+    let mut ctx = WorklistContextStrong {
+        partition: BlockPartition::new(lts.num_of_states()),
+        worklist: Vec::from([BlockIndex::new(0)]),
+        states: Vec::new(),
+        builder: SignatureBuilder::default(),
+        split_builder: BlockPartitionBuilder::default(),
+        state_to_key,
+    };
+
+    // Delegated to `strong_run_worklist_loop` because Aeneas cannot
+    // translate this `while` loop inlined here.
+    strong_run_worklist_loop::<L, false>(lts, incoming, &mut ctx);
+
+    ctx.partition
+}
+
+/// Returns true iff every element of `subset`, except `exclude`, occurs in
+/// `superset`. Both slices must be sorted.
+///
+/// The index-loop version of [`Signature::is_subset_of`], which uses slice
+/// iterators with `filter` that Aeneas cannot translate.
+#[cfg(feature = "lean")]
+fn is_subset_excluding(
+    superset: &[(LabelIndex, BlockIndex)],
+    subset: &[(LabelIndex, BlockIndex)],
+    exclude: (LabelIndex, BlockIndex),
+) -> bool {
+    let mut i = 0;
+    let mut j = 0;
+    let mut result = true;
+
+    while result && j < subset.len() {
+        let other = subset[j];
+        if other == exclude {
+            // The excluded element does not have to occur in the superset.
+            j += 1;
+        } else if i < superset.len() && superset[i] == other {
+            // Match found, move both indices forward.
+            i += 1;
+            j += 1;
+        } else if i < superset.len() && matches!(superset[i].cmp(&other), std::cmp::Ordering::Less) {
+            // Move only the superset index forward. Written with `cmp` instead of `<`
+            // so only the (specified) tuple `cmp` is needed as an external function.
+            i += 1;
+        } else {
+            // No match found in the superset for `other`.
+            result = false;
+        }
+    }
+
+    result
+}
+
+/// The branching-signature analogue of the `renumber` closure of the generic
+/// [`signature_refinement`]: the inductive renumbering of `signature`, if it
+/// applies.
+///
+/// Walks the `tau_hat` entries of `signature` from the largest one down, and
+/// returns the key of the first whose signature contains the rest of
+/// `signature`; stops at the first visible (non-`tau_hat`) entry.
+#[cfg(feature = "lean")]
+fn renumber_branching<L: LTS>(
+    lts: &L,
+    signature: &[(LabelIndex, BlockIndex)],
+    key_to_signature: &Vec<SignatureBuilder>,
+) -> Option<BlockIndex> {
+    let mut result = None;
+    let mut index = signature.len();
+    let mut done = false;
+
+    while !done && index > 0 {
+        index -= 1;
+        let (label, key) = signature[index];
+
+        if is_tau_hat(label, lts) {
+            if is_subset_excluding(&key_to_signature[key], signature, (label, key)) {
+                result = Some(key);
+                done = true;
+            }
+        } else {
+            done = true;
+        }
+    }
+
+    result
+}
+
+/// Computes the `BlockIndex` for the signature in `signature_builder`: the
+/// inductive renumbering if it applies, otherwise the interned flat signature.
+///
+/// Pulled out because Aeneas cannot translate the merged context of the
+/// `Option` branches when inlined in the loop of
+/// [`branching_process_marked_elements`].
+#[cfg(feature = "lean")]
+fn branching_signature_index<L: LTS>(
+    lts: &L,
+    id: &mut FxHashMap<SignatureBuilder, BlockIndex>,
+    key_to_signature: &mut Vec<SignatureBuilder>,
+    signature_builder: &SignatureBuilder,
+) -> BlockIndex {
+    if let Some(key) = renumber_branching(lts, signature_builder, key_to_signature) {
+        key
+    } else {
+        strong_intern_signature(id, key_to_signature, signature_builder)
+    }
+}
+
+/// The branching-signature analogue of [`strong_process_marked_elements`].
+#[allow(clippy::too_many_arguments)]
+#[cfg(feature = "lean")]
+fn branching_process_marked_elements<L: LTS>(
+    lts: &L,
+    lts_partition: &BlockPartition,
+    id: &mut FxHashMap<SignatureBuilder, BlockIndex>,
+    key_to_signature: &mut Vec<SignatureBuilder>,
+    signature_builder: &mut SignatureBuilder,
+    split_builder: &mut BlockPartitionBuilder,
+    state_to_key: &mut Vec<BlockIndex>,
+) {
+    let mut element_index = 0;
+    while element_index < split_builder.old_elements.len() {
+        let state_index = split_builder.old_elements[element_index];
+        branching_bisim_signature_inductive(state_index, lts, lts_partition, state_to_key, signature_builder);
+        let index = branching_signature_index(lts, id, key_to_signature, signature_builder);
+        split_builder.index_to_block[element_index] = index;
+        count_block_occurrence(&mut split_builder.block_sizes, index);
+
+        // Keep track of the signature for every block in the next partition.
+        state_to_key[state_index] = index;
+        element_index += 1;
+    }
+}
+
+/// Bundles the state [`branching_process_worklist_block`] threads across
+/// worklist-loop iterations into a single mutable borrow, see
+/// [`WorklistContextStrong`].
+#[cfg(feature = "lean")]
+struct WorklistContextBranching {
+    partition: BlockPartition,
+    worklist: Vec<BlockIndex>,
+    states: Vec<StateIndex>,
+    builder: SignatureBuilder,
+    split_builder: BlockPartitionBuilder,
+    state_to_key: Vec<BlockIndex>,
+}
+
+/// The branching-signature analogue of [`strong_partition_marked`].
+#[allow(clippy::too_many_arguments)]
+#[cfg(feature = "lean")]
+fn branching_partition_marked<L: LTS>(
+    lts: &L,
+    partition: &mut BlockPartition,
+    block_index: BlockIndex,
+    id: &mut FxHashMap<SignatureBuilder, BlockIndex>,
+    key_to_signature: &mut Vec<SignatureBuilder>,
+    signature_builder: &mut SignatureBuilder,
+    split_builder: &mut BlockPartitionBuilder,
+    state_to_key: &mut Vec<BlockIndex>,
+) -> Vec<BlockIndex> {
+    if partition.is_trivially_partitioned(block_index) {
+        return partition.trivial_partition_marked(block_index);
+    }
+
+    partition.marked_elements_sorted(block_index, split_builder);
+
+    branching_process_marked_elements(
+        lts,
+        partition,
+        id,
+        key_to_signature,
+        signature_builder,
+        split_builder,
+        state_to_key,
+    );
+
+    partition.finish_partition_marked(block_index, split_builder)
+}
+
+/// The branching-signature analogue of [`strong_process_worklist_block`].
+#[cfg(feature = "lean")]
+fn branching_process_worklist_block<L: LTS>(
+    lts: &L,
+    incoming: &IncomingTransitions,
+    ctx: &mut WorklistContextBranching,
+    block_index: BlockIndex,
+) {
+    // A fresh signature index for this iteration only.
+    let mut id: FxHashMap<SignatureBuilder, BlockIndex> = FxHashMap::default();
+    let mut key_to_signature: Vec<SignatureBuilder> = Vec::new();
+
+    debug_assert!(
+        ctx.partition.block(block_index).has_marked(),
+        "Every block in the worklist should have at least one marked state"
+    );
+
+    maybe_mark_backward_closure::<true>(&mut ctx.partition, block_index, incoming);
+
+    // Blocks above this number are new in this iteration.
+    let num_blocks = ctx.partition.num_of_blocks();
+
+    let new_block_indices: Vec<BlockIndex> = branching_partition_marked(
+        lts,
+        &mut ctx.partition,
+        block_index,
+        &mut id,
+        &mut key_to_signature,
+        &mut ctx.builder,
+        &mut ctx.split_builder,
+        &mut ctx.state_to_key,
+    );
+
+    // If this is a new block, mark the incoming states as dirty.
+    mark_dirty_new_blocks::<L, true>(
+        lts,
+        &mut ctx.partition,
+        incoming,
+        &mut ctx.worklist,
+        &mut ctx.states,
+        block_index,
+        new_block_indices,
+        num_blocks,
+    );
+}
+
+/// The branching-signature analogue of [`strong_run_worklist_loop`].
+#[cfg(feature = "lean")]
+fn branching_run_worklist_loop<L: LTS>(lts: &L, incoming: &IncomingTransitions, ctx: &mut WorklistContextBranching) {
+    let mut iteration = 0usize;
+    let progress = new_worklist_progress();
+
+    while let Some(block_index) = ctx.worklist.pop() {
+        branching_process_worklist_block::<L>(lts, incoming, ctx, block_index);
+
+        iteration += 1;
+
+        progress.print((iteration, ctx.partition.num_of_blocks()));
+    }
+}
+
+/// The branching-signature analogue of [`strong_signature_refinement`]: the
+/// worklist signature-refinement algorithm specialized to the inductive
+/// branching signature. Assumes the LTS has no tau-cycles and is
+/// topologically sorted (see [`tau_cycle_elimination_and_reorder`]).
+#[cfg(feature = "lean")]
+fn branching_signature_refinement<L: LTS>(lts: &L, incoming: &IncomingTransitions) -> BlockPartition {
+    let mut state_to_key: Vec<BlockIndex> = Vec::new();
+    state_to_key.resize_with(lts.num_of_states(), || BlockIndex::new(0));
+
+    // `Vec::from([..])` instead of `vec![..]` because Aeneas cannot
+    // translate the `vec!` macro expansion.
+    let mut ctx = WorklistContextBranching {
+        partition: BlockPartition::new(lts.num_of_states()),
+        worklist: Vec::from([BlockIndex::new(0)]),
+        states: Vec::new(),
+        builder: SignatureBuilder::default(),
+        split_builder: BlockPartitionBuilder::default(),
+        state_to_key,
+    };
+
+    // Delegated to `branching_run_worklist_loop` because Aeneas cannot
+    // translate this `while` loop inlined here.
+    branching_run_worklist_loop::<L>(lts, incoming, &mut ctx);
+
+    ctx.partition
 }

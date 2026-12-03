@@ -596,8 +596,10 @@ mod tests {
             let lts = &lts;
             let transitions = lts
                 .iter_states()
+                .into_iter()
                 .flat_map(|state| {
                     lts.outgoing_transitions(state)
+                        .into_iter()
                         .map(move |t| (state, lts.labels()[t.label].clone(), t.to))
                 })
                 .collect::<Vec<_>>();

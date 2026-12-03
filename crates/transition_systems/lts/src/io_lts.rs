@@ -1,4 +1,6 @@
 #![forbid(unsafe_code)]
+// `write_lts` and its imports are not compiled under `lean`.
+#![cfg_attr(feature = "lean", allow(unused_imports))]
 
 use std::io::BufReader;
 use std::io::BufWriter;
@@ -55,8 +57,10 @@ impl Clone for LtsStateLabels {
 }
 
 impl StateLabels for LtsStateLabels {
+    #[cfg(not(feature = "lean"))]
     type Label<'a> = ATermRef<'a>;
 
+    #[cfg(not(feature = "lean"))]
     fn get(&self, state_index: StateIndex) -> Option<ATermRef<'_>> {
         self.labels.read().get(state_index.value()).map(|label| label.copy())
     }
@@ -242,6 +246,7 @@ pub fn read_lts<R: Read>(
 ///
 /// state_label (index derived from order of appearance):
 ///    `state_label: ATermList::<DataExpression>`
+#[cfg(not(feature = "lean"))] // Under `lean` the `LTS` trait has no state labels.
 pub fn write_lts<'a, L, W>(writer: &mut W, lts: &'a L, data_spec: &Mcrl2DataSpecification) -> Result<(), MercError>
 where
     L: LTS<Label = LtsMultiAction<LtsAction>>,
@@ -332,7 +337,7 @@ fn probabilistic_transition_mark() -> ATerm {
     ATerm::constant(&Symbol::new("probabilistic_transition", 0))
 }
 
-#[cfg(test)]
+#[cfg(all(test, not(feature = "lean")))]
 mod tests {
     use merc_aterm::ATerm;
     use merc_aterm::ATermInt;
