@@ -1,39 +1,28 @@
 ---
 name: benchmark
-description: Build and run the criterion benchmarks in the crates/*/*/benchmarks crates, and compare performance before and after a change using saved baselines. Use when asked to benchmark, measure performance, or check for regressions.
+description: Run the criterion benchmarks and compare performance before and after a change using saved baselines. Use when asked to benchmark, measure performance or check for regressions, and before claiming that a change makes something faster.
 ---
 
 # Benchmarks
 
-Benchmarks are criterion-based and live in dedicated sub-crates, so that they don't burden normal builds: the `benchmarks` directory of a crate holds its benchmark package (`ls -d crates/*/*/benchmarks`; the package name is in its `Cargo.toml`). The GUI workspace (`tools/gui`) has its own; run those from that directory.
+Benchmarks are separate crates in `benchmarks/` directories next to the crate they measure
+(`ls -d crates/*/*/benchmarks tools/*/*/benchmarks`); the package name is in their
+`Cargo.toml`. Run only the package of the changed crate, never all of them: a full run takes
+very long. `cargo bench --no-run` only checks that they compile, which is all CI does.
 
-## Instructions
-
-### Step 1: Pick scope
-
-Never run all benchmarks for a scoped change — a full run takes very long. Select the package matching the changed crate:
-
-```bash
-cargo bench -p benchmarks_sharedmutex
-# narrow further to one criterion filter:
-cargo bench -p benchmarks_sharedmutex -- <name-substring>
-```
-
-CI only verifies benchmarks compile; you can do the same quickly with `cargo bench --no-run`.
-
-### Step 2: Compare against a baseline for before/after claims
-
-A single run proves nothing. Save a baseline on the **unmodified** code, then compare. `git stash` only sets aside uncommitted changes — if the change is already committed, check out the base commit (`git switch main` or `git checkout <base>`) for the baseline run instead:
+A single run proves nothing. Save a baseline on the unmodified code, then compare:
 
 ```bash
-git stash                                             # uncommitted change; else: git switch main
-cargo bench -p <package> -- --save-baseline before
-git stash pop                                         # else: git switch -
-cargo bench -p <package> -- --baseline before
+git stash                                        # if committed: git switch <base>
+cargo bench -p <package> -- --save-baseline before [<filter>]
+git stash pop                                    # if committed: git switch -
+cargo bench -p <package> -- --baseline before [<filter>]
 ```
 
-Criterion prints the relative change and whether it is statistically significant. HTML reports land in `target/criterion/`. Make sure both runs use the same benchmark filter and machine conditions (no parallel builds or tests running).
+Use the same filter for both runs and nothing else running on the machine.
 
-### Step 3: Report honestly
+## Report
 
-Quote criterion's own change estimate and significance verdict, not just the raw times. Mention that results from a shared/dev machine (codespace) are noisy — treat small differences (< ~5%) as noise unless criterion marks them significant across runs.
+Quote criterion's change estimate and its significance verdict, not raw times. Treat differences
+under about 5% as noise unless criterion marks them significant in repeated runs. If an
+optimisation does not measurably help, say so.

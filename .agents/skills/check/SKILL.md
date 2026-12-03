@@ -1,69 +1,46 @@
 ---
 name: check
-description: Run the merc validation suite (build, tests, formatting, clippy, cargo deny) the same way CI does, across all three cargo workspaces. Use before committing, after finishing a code change, or when asked to run the tests, lints, or checks.
+description: Run the merc validation suite (tests, formatting, clippy, docs, cargo deny) the same way CI does. Use before committing, after finishing a code change, or when asked to run the tests, lints or checks.
 ---
 
 # Validate changes
 
-The repository contains **three independent cargo workspaces**, listed with their directories in `AGENTS.md`. A change is only fully checked when the affected workspaces all pass.
-
-For a change scoped to one crate, run tests for that crate first (`-p <crate>`), then the workspace-wide checks before committing.
-
-## Instructions
-
-### Step 1: Tests
-
-CI uses nextest and includes ignored tests:
+Run each step in every affected workspace (see `AGENTS.md`): a change under `crates/` can break
+`tools/mcrl2` or `tools/gui`. For a change to one crate, run its tests first with `-p <crate>`.
 
 ```bash
+# Tests, as CI runs them (fall back to `cargo test -- --include-ignored` without nextest)
 cargo nextest run --no-fail-fast -- --include-ignored
-```
 
-If `cargo-nextest` is not installed, either install it (`cargo install cargo-nextest`) or fall back to `cargo test -- --include-ignored`. Repeat inside `tools/mcrl2` and `tools/gui` when those workspaces are affected. When debugging a failure, rerun with `RUST_BACKTRACE=full RUST_LOG=debug`.
+# Release mode: disables debug_assertions and overflow checks. Needed when a change touches
+# arithmetic, assertions or deep recursion.
+RUST_MIN_STACK=104857600 cargo nextest run --release --no-fail-fast -- --include-ignored
 
-CI additionally runs the same suite in **release mode** with `RUST_MIN_STACK=104857600` — release builds disable `debug_assertions` and overflow checks, so a debug-only pass can still fail there. Run `RUST_MIN_STACK=104857600 cargo nextest run --release --no-fail-fast -- --include-ignored` when a change touches arithmetic, assertions, or deep recursion.
+# Formatting needs nightly: stable rustfmt silently ignores `imports_granularity = "Item"`
+cargo +nightly fmt --all -- --check
 
-### Step 2: Formatting
-
-Formatting **requires nightly rustfmt** — `rustfmt.toml` uses `imports_granularity = "Item"`, which stable rustfmt silently ignores:
-
-```bash
-cargo +nightly fmt --all               # apply
-cargo +nightly fmt --all -- --check    # what CI verifies
-```
-
-Run in each affected workspace directory (rustfmt is per-workspace).
-
-### Step 3: Clippy
-
-```bash
+# CI fails on warnings; fix them instead of adding #[allow]
 cargo clippy --all-targets
-```
 
-CI fails on clippy warnings — fix them rather than `#[allow]`-ing them; run in each affected workspace.
-
-### Step 4: Documentation (when doc comments or public APIs changed)
-
-CI runs doc tests and builds documentation with rustdoc warnings promoted to errors:
-
-```bash
+# When doc comments or public APIs changed
 cargo test --doc
 RUSTDOCFLAGS="-D warnings" cargo doc --no-deps
-```
 
-Broken intra-doc links or malformed doc comments fail CI even when everything else passes.
-
-### Step 5: Dependency policy (only when Cargo.toml changed)
-
-License and dependency checks are enforced with `cargo deny` (config in `deny.toml`, one per workspace):
-
-```bash
+# When a Cargo.toml changed
 cargo deny check
 ```
 
-### Additional CI-only gates to keep in mind
+Debug a failure with `RUST_BACKTRACE=full RUST_LOG=debug`.
 
-- MSRV is pinned (`rust-version` in `Cargo.toml`); avoid features newer than it.
-- `cargo semver-checks` runs on published crates — breaking a public API of a `crates/*` crate requires a version bump.
-- Tests that compare against the upstream mCRL2 toolset read `MCRL2_PATH` (pointing at mCRL2's `build/stage/bin`) and skip when it is unset — a locally green run does not cover them. CI runs them with the filter `mcrl2`.
-- Changes to `unsafe` or concurrent code need the deeper verification described in the `unsafe-verify` skill (miri, loom, sanitizers, kani).
+Not covered by a local run:
+
+- Tests that compare with mCRL2 skip silently unless `MCRL2_PATH` is set.
+- `cargo semver-checks` runs on published crates: breaking the public API of a `crates/*` crate
+  needs a version bump. MSRV is `rust-version` in `Cargo.toml`.
+- `unsafe` or concurrent code also needs the `unsafe-verify` skill.
+
+## Report
+
+Give the commands you ran and the relevant lines of their output, and say which steps you
+skipped and why. "The tests pass" without the output is not a result. Never make a check pass by
+weakening a test, ignoring it, or loosening an assertion.

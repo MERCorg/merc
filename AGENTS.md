@@ -27,7 +27,32 @@ the crate or tool you work on; a `cargo run --bin merc-lps` from the root fails 
 
 Prefer randomized tests with `merc_utilities::random_test`, which assert the postcondition over
 arbitrary inputs; `MERC_SEED=<seed>` reproduces a failure. They are far too slow for miri: mark them
-`#[cfg_attr(miri, ignore)]` and add a small deterministic test of the same postcondition.
+`#[cfg_attr(miri, ignore)]` and add a small deterministic test of the same postcondition. The
+`property-tests` skill says which properties to test.
+
+## Contracts
+
+Many functions have pre- and postconditions that come from the mathematics. A contract is part of
+the specification: code that violates it is a defect, and a contract is never weakened to make a
+test or a proof pass. Before you implement or change such a function, follow the `contracts`
+skill.
+
+## Documentation
+
+- Rustdoc holds the contract and item-level behaviour; a crate `README.md` its purpose and usage.
+  Definitions, algorithms, correctness arguments, measurements and design choices go on
+  [merc-website](https://github.com/MERCorg/merc-website) (its policy is
+  `docs/contributing/documentation.md`), Lean statements in
+  [merc-verified](https://github.com/MERCorg/merc-verified). Both are usually checked out next to
+  this repository. Never write the same explanation in two places.
+- Rust code never links to the website, not in comments nor in a `README.md` included as crate
+  documentation: rustdoc does not check external links. Cite the paper and its definition number
+  instead. The website links to the code.
+- `//!` docs of a private `mod` that is re-exported with `pub use` never render. Put them on the
+  crate or on the item.
+- The website names public items. Before renaming or removing a crate or public item, or changing
+  behaviour a page describes, run `grep -rn <name> ../merc-website/docs`, update those pages in
+  the same piece of work, and say so in the summary.
 
 ## When instructions and code disagree
 
@@ -38,23 +63,13 @@ report, not a reason to ignore the rule.
 
 ## Skills and agents
 
-Task-specific instructions are skills in `.agents/skills/<name>/SKILL.md`, and subagent
-definitions are in `.agents/agents/<name>.md`. Do not rely on your harness having loaded them:
+Task-specific instructions are skills in `.agents/skills/<name>/SKILL.md`. Not every agent
+discovers that directory by itself. At the start of a task, list them with their descriptions,
+`grep -H "^description:" .agents/skills/*/SKILL.md`, read every skill that matches the task, and
+follow it. "The `X` skill" means `.agents/skills/X/SKILL.md`.
 
-- At the start of a task, list the skills with their descriptions, for example
-  `grep -H "^description:" .agents/skills/*/SKILL.md`. Read the `SKILL.md` of every skill whose
-  description matches the task before you start, and follow it.
-- When a task calls for one of the subagents and your harness has not registered it, give a
-  general-purpose subagent the definition file as its instructions.
-- Bridges for a specific harness, such as a `CLAUDE.md` or links in `.claude/`, are optional and
-  local. One of the skills describes them. Never commit them.
+Subagent definitions are in `.agents/agents/`. If your harness cannot register them, give a
+general-purpose subagent the file as its instructions.
 
-## Related repositories
-
-- [merc-website](https://github.com/MERCorg/merc-website), served at
-  <https://mercorg.github.io/merc-website/>: definitions, algorithms and correctness arguments.
-- [merc-verified](https://github.com/MERCorg/merc-verified): Lean statements and proofs.
-
-Changes to them are made and committed in those repositories, which have their own `AGENTS.md`.
-Local checkouts, when present, are conventionally sibling directories (`../merc-website`,
-`../merc-verified`). Without one, read the published website or the sources on GitHub.
+Bridges for a specific harness, such as a `CLAUDE.md` or links in `.claude/`, are optional and
+local. Never commit them.
