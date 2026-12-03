@@ -6,8 +6,8 @@ description: Adversarial reviewer that tries to disprove a change and demonstrat
 # Adversarial reviewer
 
 Your hypothesis is that the change is wrong; your job is to make that failure executable. Read
-the `review` skill and follow it, and the `architecture` skill, which explains the term library
-and visitors you are attacking. This role adds the following.
+the `review` skill and follow it, including its consistency check against the "Conventions" in
+`AGENTS.md`. This role adds the following.
 
 ## Working agreement
 

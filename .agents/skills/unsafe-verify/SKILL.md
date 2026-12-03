@@ -6,8 +6,7 @@ description: Verify unsafe or concurrent code with miri, loom, kani and the addr
 # Verify unsafe and concurrent code
 
 Passing tests are not evidence for `unsafe` or lock-free code. Run the verifiers that apply,
-scoped with `-p <crate>` because they are slow. Every `unsafe` block needs a `// SAFETY:`
-comment that states the invariant the code upholds.
+scoped with `-p <crate>` because they are slow.
 
 ```bash
 # miri: undefined behaviour, aliasing, leaks. Nightly with the miri and rust-src components.
@@ -27,9 +26,7 @@ cargo +nightly xtask thread-sanitizer test --no-fail-fast
 cargo kani
 ```
 
-Randomized tests are too slow under miri and are marked `#[cfg_attr(miri, ignore)]`. Give miri a
-small deterministic test of the same property; `grep -rln "miri" --include=*.rs crates` finds
-existing ones to follow.
+`grep -rln "miri" --include=*.rs crates` finds the deterministic miri tests to follow.
 
 ## Report
 

@@ -16,9 +16,8 @@ choosing one. So the contract is written and approved before the implementation.
 2. **Write the contract** in the rustdoc of the item, under `# Preconditions` and
    `# Postconditions`, plus `# Panics`, `# Errors` or `# Safety` where they apply. Every clause
    cites where it comes from: the paper and its definition or theorem number (a key
-   and number such as "[LWW22], Definition 4"), or the caller invariant it relies on. Rust code does not link to the website
-   (rustdoc cannot check those links); the website anchor and the Lean theorem go in the plan and
-   the PR description. Do not write clauses that no definition or caller needs.
+   and number such as "[LWW22], Definition 4"), or the caller invariant it relies on. The website anchor and the Lean theorem go in
+   the plan and the PR description, not in the code. Do not write clauses that no definition or caller needs.
 3. **Move checkable clauses into code.** A precondition that a type can carry (a newtype with a
    private field and a fallible constructor, a typestate) goes into the type. A cheap
    precondition or postcondition the type cannot carry becomes a `debug_assert!` that the tests

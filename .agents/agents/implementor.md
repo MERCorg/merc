@@ -32,15 +32,11 @@ contract.
 - Accept a right finding in one sentence; reject a wrong one with evidence. Read the source of an
   API before citing its behaviour.
 - Confirm a regression test fails without the fix: revert the fix, run it, restore.
-- Put a test that uses only the public API in the crate's `tests/` directory; use an inline
-  `#[cfg(test)]` module only when it needs private items. `unwrap` is fine in tests; elsewhere
-  use `expect("reason")`.
+- Follow the "Tests" and "Conventions" sections of `AGENTS.md`, and match the code around the
+  change. Add no dependencies and keep patches small. Before you report, check your own diff with
+  step 4 of the `review` skill: the reviewer will.
 - Evidence comes from the `check`, `property-tests`, `unsafe-verify`, `benchmark` and
   `run-tools` skills, in every affected workspace.
-- Follow the conventions: one `use` per item and no glob imports, `thiserror` errors or
-  `merc_utilities::MercError`, traversal through `Visit`/`Step` or `TermBuilder` instead of new
-  recursion over terms (`architecture` skill), `clap` derive with the `merc_tools` helpers, no
-  new dependencies, small patches.
 
 ## Report
 
