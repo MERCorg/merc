@@ -159,33 +159,33 @@ mod inner {
         ///
         /// # Panics
         ///
-        /// Panics when [DataExpression::try_sort] returns `None`.
+        /// Panics when [DataExpression::try_data_sort] returns `None`.
         pub fn data_sort(&self) -> SortExpression {
-            self.try_sort()
+            self.try_data_sort()
                 .unwrap_or_else(|| panic!("data_sort not defined for {self}"))
         }
 
         /// Returns the sort of a data expression, or `None` if it cannot be determined from the
         /// term alone, as for machine numbers, set or bag comprehensions, and applications whose
         /// head does not have a function sort.
-        pub fn try_sort(&self) -> Option<SortExpression> {
+        pub fn try_data_sort(&self) -> Option<SortExpression> {
             match self.kind() {
                 DataExpressionKind::FunctionSymbol(symbol) => Some(symbol.sort().protect()),
                 DataExpressionKind::Variable(variable) => Some(variable.sort().protect()),
                 DataExpressionKind::Application(application) => {
-                    let head = DataExpressionRef::from(application.copy().arg(0)).try_sort()?;
+                    let head = DataExpressionRef::from(application.copy().arg(0)).try_data_sort()?;
                     is_function_sort(&head).then(|| SortArrowRef::from(Term::copy(&head)).codomain().protect())
                 }
                 DataExpressionKind::Abstraction(binder) => match binder.binder_type() {
                     BinderType::Forall | BinderType::Exists => Some(SortExpression::bool()),
                     BinderType::Lambda => {
-                        let codomain = binder.body().try_sort()?;
+                        let codomain = binder.body().try_data_sort()?;
                         let domain = binder.variables().iter().map(|variable| variable.sort().protect());
                         Some(SortArrow::with_iter(domain, &codomain).into())
                     }
                     BinderType::SetComp | BinderType::BagComp => None,
                 },
-                DataExpressionKind::WhereClause(clause) => clause.body().try_sort(),
+                DataExpressionKind::WhereClause(clause) => clause.body().try_data_sort(),
                 DataExpressionKind::MachineNumber(_) => None,
             }
         }
@@ -956,21 +956,21 @@ mod tests {
     }
 
     #[test]
-    fn test_try_sort() {
+    fn test_try_data_sort() {
         let one = DataFunctionSymbol::with_sort("1", SortExpression::pos().copy());
         let f = DataFunctionSymbol::with_signature("f", &[SortExpression::pos()], &SortExpression::nat());
         let application: DataExpression = DataApplication::with_args(&f, &[DataExpression::from(one)]).into();
-        assert_eq!(application.try_sort(), Some(SortExpression::nat()));
+        assert_eq!(application.try_data_sort(), Some(SortExpression::nat()));
 
         let x = DataVariable::with_sort("x", SortExpression::pos().copy());
         let lambda: DataExpression = DataAbstraction::new(BinderType::Lambda, &[x], application).into();
         assert_eq!(
-            lambda.try_sort(),
+            lambda.try_data_sort(),
             Some(SortArrow::new(&[SortExpression::pos()], &SortExpression::nat()).into())
         );
 
         let number: DataExpression = MachineNumber::new(42).into();
-        assert_eq!(number.try_sort(), None);
+        assert_eq!(number.try_data_sort(), None);
     }
 
     #[test]

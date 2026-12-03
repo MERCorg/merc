@@ -52,12 +52,10 @@ pub fn explore_lps_symbolic<F: FnMut(usize, &LDDFunction) -> ControlFlow<()>>(
     on_iteration: F,
 ) -> Result<ReachabilityResult, MercError> {
     let lps = ExplicitLinearProcessSpecification::new(lps)?;
-    let mut symbolic = SymbolicLps::with_options(storage, lps, encoding)?;
-
+    let symbolic = SymbolicLps::with_options(storage, lps, encoding)?;
     debug!("{symbolic:?}");
 
-    let mut context = symbolic.create_context();
-    reachability_with_callback(storage, &mut symbolic, &mut context, options, timing, on_iteration)
+    reachability_with_callback(storage, &symbolic, options, timing, on_iteration)
 }
 
 /// Explore the linear process specification using symbolic reachability and
@@ -75,14 +73,12 @@ pub fn explore_lps_symbolic_to_sym<F: FnMut(usize, &LDDFunction) -> ControlFlow<
     options: &ReachabilityOptions,
     timing: &Timing,
     on_iteration: F,
-) -> Result<(SymbolicLts<LtsMultiAction<LtsAction>>, Option<LDDFunction>), MercError> {
+) -> Result<ExploredSymbolicLts, MercError> {
     let lps = ExplicitLinearProcessSpecification::new(lps)?;
-    let mut symbolic = SymbolicLps::with_options(storage, lps, encoding)?;
-
+    let symbolic = SymbolicLps::with_options(storage, lps, encoding)?;
     debug!("{symbolic:?}");
 
-    let mut context = symbolic.create_context();
-    let result = reachability_with_callback(storage, &mut symbolic, &mut context, options, timing, on_iteration)?;
+    let result = reachability_with_callback(storage, &symbolic, options, timing, on_iteration)?;
 
     let permuted = symbolic.lps();
     let inner = permuted.inner();
@@ -96,28 +92,28 @@ pub fn explore_lps_symbolic_to_sym<F: FnMut(usize, &LDDFunction) -> ControlFlow<
 
     // The values observed for each process parameter, in the dense order the
     // diagrams use, i.e. matching the LDD values stored at that position.
+    let interning = symbolic.interning();
     let mut parameter_values: Vec<Vec<DataExpression>> = Vec::with_capacity(process_parameters.len());
-    for column in context.columns() {
-        let mut values = Vec::with_capacity(column.len());
-        for i in 0..column.len() {
-            let index = *column.get_by_index(i).expect("dense index must be present");
-            values.push(inner.value(index));
-        }
+    for position in 0..interning.num_positions() {
+        let values = interning
+            .values(position)
+            .into_iter()
+            .map(|index| inner.value(index))
+            .collect();
         parameter_values.push(values);
     }
 
     // The action labels observed during exploration, again in dense order.
-    let labels = context.labels();
-    let mut action_labels: Vec<LtsMultiAction<LtsAction>> = Vec::with_capacity(labels.len());
-    for i in 0..labels.len() {
-        let label = labels.get_by_index(i).expect("dense index must be present");
-        action_labels.push(label.to_lts_multi_action()?);
-    }
+    let action_labels = interning
+        .labels()
+        .iter()
+        .map(|label| label.to_lts_multi_action())
+        .collect::<Result<Vec<LtsMultiAction<LtsAction>>, _>>()?;
 
     // Every transition group, translated from diagram positions to the
     // process parameters they read/write.
-    let mut summand_groups = Vec::with_capacity(symbolic.transition_groups().len());
-    for group in symbolic.transition_groups() {
+    let mut summand_groups = Vec::with_capacity(result.groups.len());
+    for group in &result.groups {
         let read_parameters: Vec<DataVariable> = group
             .read_indices()
             .iter()
@@ -148,5 +144,21 @@ pub fn explore_lps_symbolic_to_sym<F: FnMut(usize, &LDDFunction) -> ControlFlow<
         parameter_values,
     );
 
-    Ok((lts, result.deadlocks))
+    Ok(ExploredSymbolicLts {
+        lts,
+        deadlocks: result.deadlocks,
+        complete: result.complete,
+    })
+}
+
+/// The result of [`explore_lps_symbolic_to_sym`].
+pub struct ExploredSymbolicLts {
+    /// The explored symbolic LTS.
+    pub lts: SymbolicLts<LtsMultiAction<LtsAction>>,
+
+    /// The deadlock states, when they were requested.
+    pub deadlocks: Option<LDDFunction>,
+
+    /// Whether the fixpoint was reached, see [`ReachabilityResult::complete`].
+    pub complete: bool,
 }

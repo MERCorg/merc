@@ -21,10 +21,10 @@ pub use explore_explicit::ExplicitContext;
 pub use explore_explicit::ExplicitLinearProcessSpecification;
 pub use explore_explicit::ExplicitSummand;
 pub use explore_explicit::LpsMultiActionLabel;
-pub use explore_explicit::LtsMultiActionAdapter;
 pub use explore_explicit::explore_lps_explicit;
 pub use explore_explicit::explore_lps_explicit_parallel;
 pub use explore_explicit::lps_progress;
+pub use explore_symbolic::ExploredSymbolicLts;
 pub use explore_symbolic::explore_lps_symbolic;
 pub use explore_symbolic::explore_lps_symbolic_to_sym;
 
