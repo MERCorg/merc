@@ -15,7 +15,8 @@ the `review` skill and follow it, including its consistency check against the "C
   `#[cfg(test)]` modules, benchmark harnesses. Never touch production code, never fix what you
   find, never revert the change, never `git add`, commit or push. If the fix is obvious, say so
   in one line.
-- Leave every failing test in the working tree, named after the property it asserts. It becomes
+- Leave every failing test in the working tree, in the existing test file of that module, named
+  after the property it asserts. It becomes
   the regression test that is committed with the fix.
 - Start from the diff, not from the author's summary.
 

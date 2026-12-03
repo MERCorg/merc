@@ -35,6 +35,11 @@ Put tests that use only the public API in the crate's `tests/` directory; an inl
 `Sync` or private helpers: keep a layout invariant as a `const _: () = assert!(...)` next to the
 `unsafe` that relies on it.
 
+Every file in `tests/` is a separate crate that is linked on its own, so add a test to the
+existing file that covers the same module or feature rather than creating a new file. A new file
+needs a reason, such as needing a separate process for a global setting or a custom harness. Name
+the test function after the property it asserts.
+
 ## Conventions
 
 Rules the code does not make obvious. Code that breaks one is a review finding.
