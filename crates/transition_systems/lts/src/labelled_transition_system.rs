@@ -11,6 +11,7 @@ use merc_collections::bytevec;
 use merc_io::LargeFormatter;
 use merc_utilities::MercError;
 use rustc_hash::FxHashMap;
+#[cfg(not(feature = "lean"))]
 use rustc_hash::FxHashSet;
 
 use crate::LTS;
@@ -213,6 +214,51 @@ impl<Label: TransitionLabel> LabelledTransitionSystem<Label> {
 
         Self::from_raw_parts(
             permutation(lts.initial_state),
+            states,
+            transition_labels,
+            transition_to,
+            lts.labels,
+        )
+    }
+
+    /// Like [`Self::new_from_permutation`], but takes the permutation as a slice
+    /// instead of a closure: `permutation[old] = new`.
+    ///
+    /// Aeneas cannot translate the generic closure of
+    /// [`Self::new_from_permutation`], and uses plain index loops instead of the
+    /// iterator adaptors.
+    ///
+    /// # Panics
+    ///
+    /// `permutation` must be a bijection on `0..lts.num_of_states()`; otherwise the result
+    /// violates the internal LTS invariants and panics inside `assert_valid`.
+    pub fn new_from_permutation_vec(lts: Self, permutation: &[StateIndex]) -> Self {
+        // inverse[new_index] = old_index
+        let inverse = invert_permutation(permutation);
+
+        // Rebuild transition arrays in the order of the new state indices.
+        let mut states = ByteCompressedVec::new();
+        let mut transition_labels = ByteCompressedVec::new();
+        let mut transition_to = ByteCompressedVec::new();
+
+        for new_index in 0..inverse.len() {
+            states.push(transition_labels.len());
+
+            let old_index = inverse[new_index].value();
+            let start = lts.states.index(old_index);
+            let end = lts.states.index(old_index + 1);
+
+            for i in start..end {
+                transition_labels.push(lts.transition_labels.index(i));
+                transition_to.push(permutation[lts.transition_to.index(i).value()]);
+            }
+        }
+
+        // Add the sentinel state.
+        states.push(transition_labels.len());
+
+        Self::from_raw_parts(
+            permutation[lts.initial_state.value()],
             states,
             transition_labels,
             transition_to,
@@ -507,6 +553,96 @@ impl<Label: TransitionLabel, S: StateLabels> LabelledTransitionSystem<Label, S> 
     }
 
     /// Checks that the internal representation satisfies all structural invariants.
+    ///
+    /// The Aeneas-translatable variant of the (default) `assert_valid`: plain
+    /// `assert!`s without formatted messages, with every loop in its own helper
+    /// function, and a quadratic duplicate check instead of a `HashSet`.
+    #[cfg(feature = "lean")]
+    pub fn assert_valid(&self) {
+        let num_states = self.num_of_states();
+        let num_transitions = self.num_of_transitions();
+
+        assert!(
+            self.states.len() >= 1,
+            "states array must have at least one entry (the sentinel)"
+        );
+        assert!(self.initial_state.value() < num_states, "initial_state is out of bounds");
+        assert!(
+            self.states.index(num_states) == num_transitions,
+            "sentinel value must equal the number of transitions"
+        );
+        assert!(
+            self.transition_labels.len() == self.transition_to.len(),
+            "transition_labels and transition_to must have equal length"
+        );
+        assert!(
+            self.labels.len() >= 1,
+            "At least one label (the hidden label) must be provided"
+        );
+        assert!(self.labels[0].is_tau_label(), "The first label must be the hidden label.");
+        assert!(
+            self.state_labels.is_empty() || self.state_labels.len() == num_states,
+            "There must be either no state labels or one for each state."
+        );
+
+        self.assert_offsets_valid(num_states);
+        self.assert_transitions_valid(num_states, num_transitions);
+        self.assert_no_duplicate_transitions(num_states);
+    }
+
+    /// Checks that the state offsets are monotonically increasing.
+    #[cfg(feature = "lean")]
+    fn assert_offsets_valid(&self, num_states: usize) {
+        for i in 0..num_states {
+            assert!(
+                self.states.index(i) <= self.states.index(i + 1),
+                "state offset is greater than the successor offset"
+            );
+        }
+    }
+
+    /// Checks that all transition labels and targets are in bounds.
+    #[cfg(feature = "lean")]
+    fn assert_transitions_valid(&self, num_states: usize, num_transitions: usize) {
+        for i in 0..num_transitions {
+            assert!(
+                self.transition_labels.index(i).value() < self.labels.len(),
+                "transition references a label index that is out of bounds"
+            );
+            assert!(
+                self.transition_to.index(i).value() < num_states,
+                "transition references a target state that is out of bounds"
+            );
+        }
+    }
+
+    /// Checks that no state has two identical outgoing transitions.
+    #[cfg(feature = "lean")]
+    fn assert_no_duplicate_transitions(&self, num_states: usize) {
+        for state in 0..num_states {
+            let start = self.states.index(state);
+            let end = self.states.index(state + 1);
+
+            for i in start..end {
+                self.assert_transition_unique(i, end);
+            }
+        }
+    }
+
+    /// Checks that the transition `i` does not occur among the transitions `i+1..end`.
+    #[cfg(feature = "lean")]
+    fn assert_transition_unique(&self, i: usize, end: usize) {
+        for j in (i + 1)..end {
+            assert!(
+                !(self.transition_labels.index(i) == self.transition_labels.index(j)
+                    && self.transition_to.index(i) == self.transition_to.index(j)),
+                "state has a duplicate outgoing transition"
+            );
+        }
+    }
+
+    /// Checks that the internal representation satisfies all structural invariants.
+    #[cfg(not(feature = "lean"))]
     pub fn assert_valid(&self) {
         assert!(
             self.labels
@@ -617,8 +753,19 @@ impl<Label: TransitionLabel, S: StateLabels> LabelledTransitionSystem<Label, S> 
     }
 }
 
+/// Returns the inverse of the given permutation: `inverse[permutation[old]] = old`.
+fn invert_permutation(permutation: &[StateIndex]) -> Vec<StateIndex> {
+    let mut inverse = vec![StateIndex::new(0); permutation.len()];
+    for old_index in 0..permutation.len() {
+        inverse[permutation[old_index].value()] = StateIndex::new(old_index);
+    }
+
+    inverse
+}
+
 impl<L: TransitionLabel, S: StateLabels> LTS for LabelledTransitionSystem<L, S> {
     type Label = L;
+    #[cfg(not(feature = "lean"))]
     type StateLabel<'a>
         = S::Label<'a>
     where
@@ -628,6 +775,21 @@ impl<L: TransitionLabel, S: StateLabels> LTS for LabelledTransitionSystem<L, S> 
         self.initial_state
     }
 
+    #[cfg(feature = "lean")]
+    fn outgoing_transitions(&self, state_index: StateIndex) -> Vec<Transition> {
+        let start = self.states.index(*state_index);
+        let end = self.states.index(*state_index + 1);
+
+        let mut result = Vec::with_capacity(end - start);
+        for i in start..end {
+            result.push(Transition {
+                label: self.transition_labels.index(i),
+                to: self.transition_to.index(i),
+            });
+        }
+        result
+    }
+    #[cfg(not(feature = "lean"))]
     fn outgoing_transitions(&self, state_index: StateIndex) -> impl Iterator<Item = Transition> + '_ {
         let start = self.states.index(*state_index);
         let end = self.states.index(*state_index + 1);
@@ -638,6 +800,16 @@ impl<L: TransitionLabel, S: StateLabels> LTS for LabelledTransitionSystem<L, S> 
         })
     }
 
+    #[cfg(feature = "lean")]
+    fn iter_states(&self) -> Vec<StateIndex> {
+        let n = self.num_of_states();
+        let mut result = Vec::with_capacity(n);
+        for i in 0..n {
+            result.push(StateIndex::new(i));
+        }
+        result
+    }
+    #[cfg(not(feature = "lean"))]
     fn iter_states(&self) -> impl Iterator<Item = StateIndex> + '_ {
         (0..self.num_of_states()).map(StateIndex::new)
     }
@@ -663,13 +835,48 @@ impl<L: TransitionLabel, S: StateLabels> LTS for LabelledTransitionSystem<L, S> 
         label_index.value() == 0
     }
 
+    #[cfg(not(feature = "lean"))]
     fn state_label(&self, state_index: StateIndex) -> Option<S::Label<'_>> {
         self.state_labels.get(state_index)
     }
 
+    #[cfg(not(feature = "lean"))]
     fn merge_disjoint<T: LTS<Label = Self::Label>>(self, other: &T) -> (LabelledTransitionSystem<L>, StateIndex) {
         self.merge_disjoint_impl(other)
     }
+}
+
+#[cfg(feature = "lean")]
+impl<Label: TransitionLabel, S: StateLabels> LabelledTransitionSystem<Label, S> {
+    /// The inherent counterpart of `LTS::merge_disjoint`, which is not part of the trait under `lean`.
+    pub fn merge_disjoint<T: LTS<Label = Label>>(self, other: &T) -> (LabelledTransitionSystem<Label>, StateIndex) {
+        self.merge_disjoint_impl(other)
+    }
+}
+
+/// Merges any two `LTS` implementations into a single disjoint `LabelledTransitionSystem`,
+/// returning the initial state of `other` in the merged system.
+///
+/// Unlike [`LTS::merge_disjoint`], this isn't a trait method, so it stays available
+/// under `lean` (where `LTS::merge_disjoint` is excluded from the trait because Aeneas
+/// cannot translate a generic trait method that consumes `Self` and returns a different
+/// concrete type). `lts` is materialised into a fresh `LabelledTransitionSystem` first, so
+/// unlike the trait method this cannot reuse its buffers in place.
+pub fn merge_disjoint_generic<S: LTS, O: LTS<Label = S::Label>>(
+    lts: &S,
+    other: &O,
+) -> (LabelledTransitionSystem<S::Label>, StateIndex) {
+    let materialized = LabelledTransitionSystem::new(
+        lts.initial_state_index(),
+        Some(lts.num_of_states()),
+        || {
+            lts.iter_states()
+                .into_iter()
+                .flat_map(|state| lts.outgoing_transitions(state).into_iter().map(move |t| (state, t.label, t.to)))
+        },
+        lts.labels().to_vec(),
+    );
+    materialized.merge_disjoint_impl(other)
 }
 
 /// Metrics for a labelled transition system.
@@ -725,9 +932,9 @@ pub(crate) fn check_equivalent<L: LTS, R: LTS<Label = L::Label>>(lts: &L, lts_re
 
     // Check that all the outgoing transitions are the same.
     for state_index in lts.iter_states() {
-        let transitions: Vec<_> = lts.outgoing_transitions(state_index).collect();
+        let transitions: Vec<_> = lts.outgoing_transitions(state_index).into_iter().collect();
         let transitions_read: Vec<_> = if state_index.value() < lts_read.num_of_states() {
-            lts_read.outgoing_transitions(state_index).collect()
+            lts_read.outgoing_transitions(state_index).into_iter().collect()
         } else {
             // Treat as deadlock if state_index is out of bounds
             Vec::new()

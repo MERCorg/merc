@@ -8,6 +8,7 @@ use std::hash::Hash;
 use merc_collections::Graph;
 use merc_utilities::TagIndex;
 
+#[cfg(not(feature = "lean"))]
 use crate::LabelledTransitionSystem;
 
 /// A unique type for the labels.
@@ -35,6 +36,9 @@ where
     type Label: TransitionLabel;
 
     /// The associated type for state labels, borrowed from the LTS.
+    ///
+    /// Not part of the trait under `lean`: Charon cannot lift a generic associated type.
+    #[cfg(not(feature = "lean"))]
     type StateLabel<'a>
     where
         Self: 'a;
@@ -47,9 +51,17 @@ where
     /// # Panics
     ///
     /// Implementations may panic if `state_index` is not less than [`LTS::num_of_states`].
+    #[cfg(feature = "lean")]
+    fn outgoing_transitions(&self, state_index: StateIndex) -> Vec<Transition>;
+    /// Returns an iterator over the outgoing transitions for the given state.
+    #[cfg(not(feature = "lean"))]
     fn outgoing_transitions(&self, state_index: StateIndex) -> impl Iterator<Item = Transition> + '_;
 
     /// Iterate over all state_index in the labelled transition system
+    #[cfg(feature = "lean")]
+    fn iter_states(&self) -> Vec<StateIndex>;
+    /// Iterate over all state_index in the labelled transition system
+    #[cfg(not(feature = "lean"))]
     fn iter_states(&self) -> impl Iterator<Item = StateIndex> + '_;
 
     /// Returns the number of states.
@@ -68,17 +80,26 @@ where
     fn is_hidden_label(&self, label_index: LabelIndex) -> bool;
 
     /// Returns the label of the given state, or `None` if the LTS has no state labels.
+    #[cfg(not(feature = "lean"))]
     fn state_label(&self, state_index: StateIndex) -> Option<Self::StateLabel<'_>>;
 
     /// Returns the labels of all states in order, which is empty if the LTS has no state labels.
+    #[cfg(not(feature = "lean"))]
     fn state_labels(&self) -> impl Iterator<Item = Self::StateLabel<'_>> + '_ {
         self.iter_states()
+            .into_iter()
             .map_while(|state_index| self.state_label(state_index))
     }
 
     /// Consumes the current LTS and merges it with another one, returning the
     /// disjoint merged LTS and the initial state of the other LTS in the merged
     /// LTS.
+    ///
+    /// Not part of the trait under `lean`: Aeneas cannot translate a generic
+    /// trait method that consumes `Self` and returns a different concrete type.
+    ///
+    /// TODO: Can this be generalised to returning `Self`?
+    #[cfg(not(feature = "lean"))]
     fn merge_disjoint<L: LTS<Label = Self::Label>>(
         self,
         other: &L,
@@ -98,11 +119,11 @@ impl<L: LTS> Graph for AsGraph<'_, L> {
     }
 
     fn iter_vertices(&self) -> impl Iterator<Item = Self::VertexIndex> {
-        self.0.iter_states()
+        self.0.iter_states().into_iter()
     }
 
     fn outgoing_edges(&self, vertex: Self::VertexIndex) -> impl Iterator<Item = (Self::LabelIndex, Self::VertexIndex)> {
-        self.0.outgoing_transitions(vertex).map(|t| (t.label, t.to))
+        self.0.outgoing_transitions(vertex).into_iter().map(|t| (t.label, t.to))
     }
 }
 
@@ -148,11 +169,15 @@ pub trait TransitionLabel: Ord + Hash + Eq + Clone + fmt::Display + fmt::Debug {
 /// for every state or none at all. The unit type stores no state labels.
 pub trait StateLabels {
     /// The label of a single state, borrowed from the storage.
+    ///
+    /// Not part of the trait under `lean`: Aeneas cannot translate a generic associated type.
+    #[cfg(not(feature = "lean"))]
     type Label<'a>
     where
         Self: 'a;
 
     /// Returns the label of the given state, or `None` if there are no state labels.
+    #[cfg(not(feature = "lean"))]
     fn get(&self, state_index: StateIndex) -> Option<Self::Label<'_>>;
 
     /// Returns the number of stored state labels.
@@ -165,8 +190,10 @@ pub trait StateLabels {
 }
 
 impl StateLabels for () {
+    #[cfg(not(feature = "lean"))]
     type Label<'a> = ();
 
+    #[cfg(not(feature = "lean"))]
     fn get(&self, _state_index: StateIndex) -> Option<()> {
         None
     }
