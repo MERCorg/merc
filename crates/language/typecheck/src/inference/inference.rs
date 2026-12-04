@@ -46,18 +46,18 @@ pub struct ExprTag;
 pub type ExprId = TagIndex<usize, ExprTag>;
 
 /// Calls `f` on every direct sub-expression of the lowered `expr` that gets an [ExprId] of its
-/// own, in canonical order: an application's arguments before its function, a container literal's
-/// members in syntactic order (a bag member before its multiplicity), a comprehension's predicate
-/// only, a `lambda`/`forall`/`exists`'s body only (their bound variables have no id, like an
-/// equation's own `var`-block variables), and a `whr`'s assignment right-hand sides — in binding
-/// order — before its body.
+/// own, in canonical order:
 ///
-/// [ExprId]s number the nodes of one inference run in pre-order, visiting children in this
-/// order. Constraint generation, lowering, `typing_info` and the typed display all walk the tree
-/// in this same order, so a node's id is never stored, only recomputed. Being a pure function of
-/// tree *shape*, the numbering of a template's own generic equation and of a ground clone of it
-/// agree, which is how `specialize_template_typing`'s substituted `sorts`/`names` line
-/// up with a later, independent lowering of the instantiated equation.
+/// - an application's arguments, then its function;
+/// - a set or bag literal's members in syntactic order, a bag member before its multiplicity;
+/// - a comprehension's predicate, and a `lambda`/`forall`/`exists`'s body (bound variables
+///   have no id, like an equation's `var`-block variables);
+/// - a `whr`'s assignment right-hand sides in binding order, then its body.
+///
+/// [ExprId]s number the nodes of one inference run in pre-order, visiting children in this order.
+/// Every walk over a typed expression uses this order, so an id is recomputed rather than stored.
+/// The numbering depends only on the shape of the tree, so a template equation and a ground
+/// instance of it number their nodes alike.
 pub fn for_each_expr_child<'a, F: FnMut(&'a DataExpr)>(expr: &'a DataExpr, mut f: F) {
     match &expr.node {
         DataExprKind::Application { function, arguments } => {
@@ -150,9 +150,8 @@ pub enum NameTarget {
     Builtin,
 }
 
-/// The typing result of a single equation, or of one standalone
-/// expression. Every input that type checks is fully inferred; there is no
-/// partially-typed outcome.
+/// The typing of one equation or one standalone expression. It assigns a sort to every node;
+/// there is no partial typing.
 #[derive(Debug)]
 pub struct EquationTyping {
     /// The inferred sort of every expression node, indexed by [ExprId].
@@ -205,8 +204,7 @@ pub enum InferenceError {
 }
 
 impl InferenceError {
-    /// The span of the offending sub-expression. Pair with [Span::render] to
-    /// show a source snippet alongside the message.
+    /// The span of the offending sub-expression.
     pub fn span(&self) -> &Span {
         match self {
             InferenceError::UndeclaredName { span, .. }
@@ -220,47 +218,34 @@ impl InferenceError {
         }
     }
 
-    /// Renders this error's message.
+    /// The message, followed by the source snippet at [Self::span].
     pub fn render(&self, sources: &SourceMap) -> String {
         format!("{self}\n{}", self.span().render(sources))
     }
 }
 
-/// Which specification's equations are being checked. All roles share the same [ConstraintGenerator]
-/// and [Solver], resolving names against the same one pooled `ctx.signature`, with every candidate
-/// visible unfiltered; only where a binder/equation-variable sort resolves from, and which spec an
-/// `EqnSpecId` indexes into, differs.
+/// Which specification's equations are being checked. Every role resolves names against the
+/// same signature, `ctx.signature`. The roles differ only in where equation-variable sorts are
+/// resolved and which specification an [EqnSpecId] indexes.
 #[derive(Clone, Copy, PartialEq, Eq, Hash)]
 pub(crate) enum EquationRole {
     /// Checking the user specification's own equations, or a standalone expression against them.
     User,
     /// Checking a struct's own compiler-generated equations, or the plain basics equations.
     System,
-    /// Checking one Appendix-B container/function-update template's own,
-    /// un-instantiated equations.
+    /// Checking the generic, uninstantiated equations of one Appendix-B container or
+    /// function-update template.
     Template(TemplateId),
 }
 
-/// The sort an otherwise-underdetermined expression node defaults to once
-/// solving is done (see [Solver::extract]).
+/// The sort that a sort variable still free after solving defaults to (see [Solver::extract]).
 ///
-/// For user/system content this is `Bool`: a genuinely arbitrary but harmless
-/// choice, since such a node (e.g. the element sort of `#[]`) is by
-/// definition never observed again. For a container/function-update
-/// template's own single `type_var` (`EquationRole::Template`), defaulting to
-/// `Bool` the same way would be wrong: a bare literal like the `{}` in
-/// `#({}) = @c0` has no `var`-declared argument to unify its element sort
-/// against, so without this it *always* solves to `Bool`, regardless of which
-/// concrete sort the template is later instantiated for — since `Bool` is
-/// then a concrete, already-ground sort, [specialize_template_typing] (which
-/// only rewrites occurrences of the template's own type variable) leaves it
-/// untouched, so the literal stays `Bool`-sorted in every instantiation.
-/// Defaulting instead to the template's own `type_var` here keeps the literal
-/// polymorphic through checking, exactly like a `var`-declared occurrence, so
-/// substitution specializes it correctly. A template with more than one
-/// `type_var` (only function-update) has no such literal in practice and
-/// keeps the `Bool` default, since there is no principled way to pick among
-/// several type variables.
+/// This is the type variable of a template with exactly one `type_var`, and `Bool` otherwise.
+/// A free variable is never constrained by anything else in the equation (the element sort of
+/// the `{}` in `#({}) = @c0`, say), so any sort is valid. In a template it must be the type
+/// variable: [specialize_template_typing] substitutes only that variable, so a `Bool` default
+/// would stay `Bool` in every instance. The function-update template has two type variables and
+/// no such node, so it keeps the `Bool` default.
 ///
 /// [specialize_template_typing]: crate::specialize_template_typing
 fn underdetermined_default_sort(
@@ -281,9 +266,8 @@ fn underdetermined_default_sort(
     ctx.sorts.bool_sort()
 }
 
-/// Returns the typing of one user equation, keyed by the id of its enclosing
-/// equation specification block and its own id within that block (assigned by
-/// [assign_declaration_ids](crate::assign_declaration_ids)). Memoized on
+/// The typing of the user equation `key`: the id of its `eqn` block and its id within that block,
+/// as assigned by [assign_declaration_ids](crate::assign_declaration_ids). Memoized in
 /// [TypeCheckContext::equation_typing].
 pub(crate) fn infer_equation_typing(
     ctx: &mut TypeCheckContext,
@@ -293,27 +277,29 @@ pub(crate) fn infer_equation_typing(
     infer_equation_typing_cached(ctx, spec, EquationRole::User, spec, |ctx| &mut ctx.equation_typing, key)
 }
 
-/// Infers and validates the sort of every user equation, populating the
-/// `equation_typing` cache; the first equation that fails inference is returned
-/// as the error. The system-defined equations are checked the same way, by
-/// [typecheck_system_equations].
+/// Infers the typing of every user equation into [TypeCheckContext::equation_typing], from which
+/// lowering reads it. Returns the error of the first equation that does not type check.
+/// [typecheck_system_equations] does the same for the system equations.
 pub(crate) fn typecheck_equations(
     ctx: &mut TypeCheckContext,
     spec: &UntypedDataSpecification,
 ) -> Result<(), InferenceError> {
     for eqn_spec in &spec.equation_declarations {
-        let eqn_spec_id = eqn_spec.id.expect("assign_declaration_ids ran before check_equations");
+        let eqn_spec_id = eqn_spec
+            .id
+            .expect("assign_declaration_ids ran before typecheck_equations");
         for equation in &eqn_spec.equations {
-            let equation_id = equation.id.expect("assign_declaration_ids ran before check_equations");
-            // Validate the equation and populate `ctx.equation_typing`; the
-            // typing is read back from that cache during lowering.
+            let equation_id = equation
+                .id
+                .expect("assign_declaration_ids ran before typecheck_equations");
             infer_equation_typing(ctx, spec, (eqn_spec_id, equation_id))?;
         }
     }
     Ok(())
 }
 
-/// The proven, rigid typing of one Appendix-B template's own equations.
+/// The typing of the generic equations of one Appendix-B template, in which its type variables
+/// are rigid.
 #[derive(Clone)]
 pub(crate) struct TemplateCheck {
     pub(crate) type_vars: Vec<TypeVarId>,
@@ -321,8 +307,8 @@ pub(crate) struct TemplateCheck {
     pub(crate) typings: Vec<Vec<Arc<EquationTyping>>>,
 }
 
-/// Type checks every equation of one Appendix-B container/function-update
-/// template, once.
+/// Infers the typing of every equation of one Appendix-B container or function-update template.
+/// The result is not memoized.
 pub(crate) fn typecheck_template_equations(
     ctx: &mut TypeCheckContext,
     template_id: TemplateId,
@@ -361,8 +347,8 @@ pub(crate) fn typecheck_template_equations(
     Ok(TemplateCheck { type_vars, typings })
 }
 
-/// The system-equation counterpart of [`infer_equation_typing`], memoized on
-/// [TypeCheckContext::system_equation_typing].
+/// The typing of the equation `key` of `system`, as [infer_equation_typing] does for user
+/// equations. Memoized in [TypeCheckContext::system_equation_typing].
 pub(crate) fn infer_system_equation_typing(
     ctx: &mut TypeCheckContext,
     spec: &UntypedDataSpecification,
@@ -379,15 +365,14 @@ pub(crate) fn infer_system_equation_typing(
     )
 }
 
-/// Infers and validates the sort of every equation of `system` — its own
-/// basics and desugared-struct equations, never anything template-generated.
-/// The latter (Appendix-B container/function-update/comparison
-/// instantiations) is monomorphized separately by
-/// [`crate::instantiate_system_equations`], which specializes an
-/// already-proven template typing by substitution instead of inferring it
-/// again here. Populates `ctx.system_equation_typing`, the same way
-/// [`typecheck_equations`] does for user equations. Requires `resolve_system_signature` to have run, so
-/// every binder/equation-variable sort resolves infallibly.
+/// Infers the typing of every equation of `system` (the basic equations and those generated for
+/// structured sorts) into [TypeCheckContext::system_equation_typing], as [typecheck_equations]
+/// does for user equations. Template instances are not inferred here:
+/// [instantiate_system_equations](crate::instantiate_system_equations) specializes the
+/// template's typing instead.
+///
+/// Requires [resolve_system_signature](crate::resolve_system_signature) to have run, so that
+/// every variable sort resolves.
 pub(crate) fn typecheck_system_equations(
     ctx: &mut TypeCheckContext,
     spec: &UntypedDataSpecification,
@@ -407,9 +392,8 @@ pub(crate) fn typecheck_system_equations(
     Ok(())
 }
 
-/// Shared by [`infer_equation_typing`]/[infer_system_equation_typing]: both look up `key` in the
-/// per-role cache `cache` selects, computing it via [infer_equation] under `role` on a miss.
-/// `indexed` is the spec `key`'s `EqnSpecId` indexes into, checked by the `debug_assert` below.
+/// Looks up `key` in the cache that `cache` selects, and on a miss infers the equation under
+/// `role` and stores the result, an error included. `key` indexes the equations of `indexed`.
 fn infer_equation_typing_cached<F>(
     ctx: &mut TypeCheckContext,
     spec: &UntypedDataSpecification,
@@ -440,13 +424,11 @@ where
     value
 }
 
-/// Infers the sorts of a single equation: generates constraints over the
-/// condition, left-hand side and right-hand side, solves them by ranked
-/// backtracking, and extracts the sorts of the best solution.
+/// Infers the typing of the equation `equation_id` of block `eqn_spec_id` of `indexed`. Sorts
+/// are resolved against `spec`, which is `indexed` itself except under [EquationRole::System].
 ///
-/// The two sides need not have equal sorts, only a common supersort (either
-/// side may be upcast, e.g. `eqn f = 1;` with `f: Nat`), so each side gets a
-/// `Sub` constraint against a shared fresh variable.
+/// The two sides need not have the same sort, only a common supersort: in `eqn f = 1;` with
+/// `f: Nat`, the right-hand side is a `Pos` that is upcast.
 fn infer_equation(
     ctx: &mut TypeCheckContext,
     spec: &UntypedDataSpecification,
@@ -455,21 +437,16 @@ fn infer_equation(
     eqn_spec_id: EqnSpecId,
     equation_id: EquationId,
 ) -> Result<EquationTyping, InferenceError> {
-    // `indexed` is `spec` itself for `User`/`Template` (whose caller passes the template as both
-    // arguments), and `system` for `System`. Either way `resolve_sort` resolves a `Resolved`
-    // sort's `SortId` against `spec.sort_declarations`, never `indexed`'s.
     let eqn_spec = &indexed.equation_declarations[eqn_spec_id];
     let equation = &eqn_spec.equations[equation_id];
 
-    // `infer` takes a pre-resolved `(declaration, sort)` scope; resolve each equation variable's
-    // sort up front here.
     let declared_scope: Vec<(VarId, ResolvedSortId)> = eqn_spec
         .variables
         .iter()
         .map(|var| {
             let var_id = var
                 .var_id
-                .expect("resolve_data_specification_variables ran before check_equations");
+                .expect("resolve_data_specification_variables ran before inference");
             (var_id, query_sort_of_equation_var(ctx, spec, role, var_id, &var.sort))
         })
         .collect();
@@ -484,8 +461,7 @@ fn infer_equation(
     )
 }
 
-/// Infers the sorts of one standalone data expression against the *user*
-/// signature of `spec`.
+/// Infers the typing of the standalone expression `expr`, which may not contain free variables.
 pub(crate) fn infer_expression(
     ctx: &mut TypeCheckContext,
     spec: &UntypedDataSpecification,
@@ -494,9 +470,8 @@ pub(crate) fn infer_expression(
     infer_expression_in_scope(ctx, spec, expr, &[], None)
 }
 
-/// As [`infer_expression`], but against an externally-supplied `declared_scope` (rather than
-/// none) and, when `expected` is given, additionally constrained to be a subsort of it (rather
-/// than typed purely from the expression's own structure) — see [`Roots::ExpressionAgainst`].
+/// Infers the typing of `expr` in which the variables of `declared_scope` have the given sorts.
+/// When `expected` is given, the sort of `expr` must be a subsort of it.
 pub(crate) fn infer_expression_in_scope(
     ctx: &mut TypeCheckContext,
     spec: &UntypedDataSpecification,
@@ -523,8 +498,7 @@ pub(crate) enum Roots<'a> {
     },
     /// A single standalone expression, typed on its own.
     Expression(&'a DataExpr),
-    /// A single expression checked against an already-known expected sort, rather than typed
-    /// purely from its own structure.
+    /// A single expression whose sort must be a subsort of `expected`.
     ExpressionAgainst {
         expr: &'a DataExpr,
         expected: ResolvedSortId,
@@ -563,11 +537,9 @@ impl fmt::Display for Roots<'_> {
     }
 }
 
-/// Generates the constraints of `roots`, solves them by ranked backtracking,
-/// and extracts the sorts of the best solution.
-///
-/// `declared_scope` is a pre-resolved `(declaration VarId, sort)` list, resolved by the caller
-/// before this is called.
+/// Generates the constraints of `roots`, solves them by ranked backtracking and returns the
+/// typing of the least solution. The variables of `declared_scope` have the given sorts.
+/// `equation_span` is reported when no unique least solution exists.
 fn infer<'a>(
     ctx: &mut TypeCheckContext,
     spec: &'a UntypedDataSpecification,
@@ -732,19 +704,15 @@ fn infer<'a>(
     }
 }
 
-/// Merges every group of `Sub` constraints that widen into the same free
-/// variable into a single [Join] at the position of the group's last member.
+/// Replaces every group of two or more `Sub` constraints that widen into the same free variable
+/// by one [Join], at the position of the group's last member.
 ///
-/// A free variable shared by two or more `Sub` targets is an eagerly-unified
-/// parameter — a scheme operand (`==`/`!=`/`<`/…/`if`), a set/bag element, or
-/// the equation's LHS/RHS join. Solving those `Sub`s one at a time is
-/// order-sensitive: the first source binds the shared variable by equality, so
-/// a finite-container source (a set literal, `FSet`) fixes it before another
-/// source that only admits `Set` is typed, forcing a fruitless re-exploration.
-/// The join computes the least common supersort in one step instead. A
-/// disjunction overload's parameters are *distinct* fresh variables (the
-/// overload is not committed until solving), so they are never grouped and the
-/// argument-before-callee pruning of [Constraint] is preserved.
+/// Such a variable is a shared parameter: an operand of a polymorphic built-in (`==`, `<`, `if`,
+/// ...), the element of a set or bag literal, or the common sort of an equation's two sides.
+/// Solved one at a time, the first `Sub` binds the variable to its own source, which a later
+/// source may not fit into, and the search backtracks. A join computes the least common
+/// supersort in one step. The parameters of an overloaded name are distinct fresh variables, so
+/// they are never grouped.
 fn merge_shared_subs(constraints: Vec<Constraint>, unifier: &mut Unifier) -> Vec<Constraint> {
     // Group the `Sub` indices by the union-find root of their free-variable
     // target. A bound (concrete) target has no root and is never grouped.
@@ -848,12 +816,10 @@ struct Comprehension {
     element: ResolvedSortId,
 }
 
-/// A least-upper-bound constraint: the `target` sort is the lattice join of
-/// the `sources` (their least common supersort). Replaces a group of `Sub`
-/// constraints that all widen into the *same* free variable, see
-/// [merge_shared_subs] for why. Contributes one widening-distance measure
-/// component per source, exactly as the replaced `Sub`s would, so the ranking
-/// is unchanged.
+/// Requires `target` to be a common supersort of the `sources`, preferring their least common
+/// supersort. Replaces the `Sub` constraints of [merge_shared_subs]. Contributes one measure
+/// component per source, the widening distance of that source into `target`, all at the
+/// position of the join.
 struct Join {
     /// The branch sort nodes joined into `target`, in generation order.
     sources: Vec<InferSortId>,
@@ -861,11 +827,9 @@ struct Join {
     target: InferSortId,
 }
 
-/// One constraint of an equation, solved in generation order. Interleaving the
-/// kinds (rather than deciding all disjunctions first) is what keeps the
-/// search tractable: the arguments of an application are generated before its
-/// callee, so by the time a callee's overload disjunction is tried, the
-/// argument sorts are already bound and most disjuncts fail to unify at once.
+/// One constraint of an equation. Constraints are solved in generation order, which keeps the
+/// search small: the arguments of an application are generated before its function, so most
+/// overloads of the function fail to unify against the already bound argument sorts at once.
 enum Constraint {
     Sub(SubConstraint),
     Lit(LitConstraint),
@@ -876,41 +840,38 @@ enum Constraint {
 
 /// Why constraint generation stopped early.
 enum GenFailure {
-    /// A binder in the equation declares a sort that is not a valid variable
-    /// sort (a bare product; see [is_supported_binder_sort]). The equation is
-    /// rejected rather than left untyped. Carries the offending sort's text
-    /// and the span of the binder that declares it.
+    /// A binder declares a sort that is not a valid variable sort (see
+    /// [is_supported_binder_sort]): the text of that sort and the span of the binder.
     InvalidBinderSort(String, Span),
     Error(InferenceError),
 }
 
-/// Walks the lowered expressions of one equation and emits the constraints.
-/// Structural facts that must hold in every solution (a callee has a function
-/// sort, the condition is boolean) are unified eagerly, so their failure is a
-/// direct error rather than a solver miss.
+/// Walks the lowered expressions of one inference run and emits their constraints. A fact that
+/// holds in every solution (an applied expression has a function sort, a condition is `Bool`) is
+/// unified at once, so its failure is reported as a specific error.
 struct ConstraintGenerator<'a> {
-    /// Mutable so a binder sort can be resolved (interned) mid-walk; the
-    /// signature below is an `Arc` clone out of this same context.
+    /// Mutable because binder sorts are resolved, and hence interned, during the walk.
     ctx: &'a mut TypeCheckContext,
-    /// The spec every sort resolves against: the user specification, except under
-    /// [EquationRole::Template], where it is the template itself.
+    /// The specification sorts are resolved against.
     spec: &'a UntypedDataSpecification,
+    /// The signature of `ctx`, cloned out so that `ctx` can be borrowed mutably.
     signature: Arc<Signature>,
-    /// The sort node of every variable in scope, keyed by its declaration [VarId]: the
-    /// caller-supplied scope of [`infer`], plus the binders currently being visited.
+    /// The sort node of every variable in scope, keyed by its declaration [VarId].
     declared_sorts: HashMap<VarId, InferSortId>,
     unifier: &'a mut Unifier,
-    /// The sort node of every expression visited so far, indexed by [ExprId]. `visit` assigns the
-    /// next id on entry and every arm recurses in [for_each_expr_child]'s order, so the ids agree
-    /// with [for_each_expr_node].
+    /// The sort node of every expression visited so far, indexed by [ExprId]. [Self::visit]
+    /// visits the children in [for_each_expr_child]'s order, so the ids agree with
+    /// [for_each_expr_node].
     expr_sorts: Vec<InferSortId>,
-    /// The targets of names resolved during generation (variables and
-    /// single-candidate names); disjunction choices are added by the solver.
+    /// The targets of the names with a single candidate; the solver adds the choices of the
+    /// disjunctions.
     names: HashMap<ExprId, NameTarget>,
     constraints: Vec<Constraint>,
 }
 
 impl<'a> ConstraintGenerator<'a> {
+    /// Emits the constraints of an equation: the condition must be `Bool`, and both sides must
+    /// widen into a shared fresh variable.
     fn generate(
         &mut self,
         condition: Option<&'a DataExpr>,
@@ -950,10 +911,7 @@ impl<'a> ConstraintGenerator<'a> {
         Ok(())
     }
 
-    /// Emits the constraints of a single standalone expression (see
-    /// [infer_expression]). Unlike [Self::generate] there is no second side to
-    /// widen against, so no `Sub` into a shared variable is added and the
-    /// expression's sort is whatever its own structure admits.
+    /// Emits the constraints of a standalone expression, without any constraint on its own sort.
     fn generate_expression(&mut self, expr: &'a DataExpr) -> Result<(), GenFailure> {
         debug_assert!(is_lowered(expr), "inference requires lowered expressions");
 
@@ -961,8 +919,8 @@ impl<'a> ConstraintGenerator<'a> {
         Ok(())
     }
 
-    /// As [`Self::generate_expression`], but additionally constrains `expr`'s sort to be a
-    /// subsort of the caller-supplied `expected`.
+    /// Emits the constraints of a standalone expression whose sort must be a subsort of
+    /// `expected`.
     fn generate_against(&mut self, expr: &'a DataExpr, expected: ResolvedSortId) -> Result<(), GenFailure> {
         debug_assert!(is_lowered(expr), "inference requires lowered expressions");
 
@@ -973,8 +931,8 @@ impl<'a> ConstraintGenerator<'a> {
         Ok(())
     }
 
-    /// Emits the constraints for `expr` and returns its sort node: a fresh
-    /// variable constrained by the expression form.
+    /// Assigns `expr` the next [ExprId], emits the constraints of its subtree and returns its
+    /// sort node.
     fn visit(&mut self, expr: &'a DataExpr) -> Result<InferSortId, GenFailure> {
         let id = ExprId::new(self.expr_sorts.len());
         let node = self.unifier.fresh_var();
@@ -1119,11 +1077,9 @@ impl<'a> ConstraintGenerator<'a> {
                 self.bind_fresh(node, bool_node);
             }
             DataExprKind::Whr { expr, assignments } => {
-                // Bindings do not see each other, only the body does, so every right-hand side is
-                // visited in the outer scope first and the names are shadowed as a batch only
-                // afterwards. Unlike a lambda/quantifier/comprehension binder a `whr` variable
-                // declares no sort of its own — it binds directly to its right-hand side's
-                // inferred sort node, which is why [Self::with_binder_scope] does not apply here.
+                // Only the body sees the bindings, so every right-hand side is visited in the
+                // outer scope first. A `whr` variable declares no sort: it takes the sort node of
+                // its right-hand side.
                 let mut bindings = Vec::with_capacity(assignments.len());
                 for assignment in assignments {
                     let value_node = self.visit(&assignment.expr)?;
@@ -1159,12 +1115,9 @@ impl<'a> ConstraintGenerator<'a> {
         debug_assert!(unified, "a fresh variable unifies with any sort");
     }
 
-    /// Registers each of `variables`' declared sort (rejecting an invalid binder sort, see
-    /// [Self::binder_sort]) in `self.declared_sorts`, keyed by its own [VarId], for the duration
-    /// of `f`. Every binder has its own `VarId`, so nested binders sharing a name never collide
-    /// and no save/restore is needed. Used by binders that declare their own variable sort
-    /// (`lambda`, `forall`/`exists`, comprehension); a `whr` binding's sort follows from its
-    /// right-hand side instead.
+    /// Calls `f` with the declared sorts of `variables` in scope, and passes it those sorts.
+    /// Fails when a sort is not a valid variable sort (see [Self::binder_sort]). Every binder has
+    /// its own [VarId], so a nested binder with the same name does not overwrite an outer one.
     fn with_binder_scope<T, F>(&mut self, variables: &'a [IdDecl], f: F) -> Result<T, GenFailure>
     where
         F: FnOnce(&mut Self, &[ResolvedSortId]) -> Result<T, GenFailure>,
@@ -1191,10 +1144,8 @@ impl<'a> ConstraintGenerator<'a> {
         result
     }
 
-    /// Resolves a binder's declared sort onto the interned lattice, rejecting a
-    /// sort that is not a valid variable sort (a bare product; see
-    /// [is_supported_binder_sort]). `span` is the binder's declaration span,
-    /// reported on rejection.
+    /// Resolves the declared `sort` of a binder, or fails with `span` when it is not a valid
+    /// variable sort (see [is_supported_binder_sort]).
     fn binder_sort(&mut self, sort: &SortExpression, span: &Span) -> Result<ResolvedSortId, GenFailure> {
         if !is_supported_binder_sort(sort) {
             return Err(GenFailure::InvalidBinderSort(sort.to_string(), span.clone()));
@@ -1202,15 +1153,11 @@ impl<'a> ConstraintGenerator<'a> {
         Ok(resolve_sort(self.ctx, self.spec, sort))
     }
 
-    /// Resolves the candidates of a name occurrence and binds it, or emits a [Disjunction].
+    /// Binds the sort node `node` of the name `name` with id `id`, or emits a [Disjunction].
     ///
-    /// A variable (`declaration` is `Some`, carrying its binder's [VarId]) has exactly one
-    /// candidate, its sort in `self.declared_sorts`: every binder in scope — in this expression
-    /// (`lambda`/`forall`/`exists`/comprehension/`whr`) or outside it (an equation's `var`-block
-    /// variable, a process/PBES/PRES parameter, a global) — is registered there before this runs.
-    /// Any other name collects every overload from the signature, see
-    /// [Self::push_signature_disjuncts]: none is an error, one is bound directly, several become
-    /// a disjunction for the solver.
+    /// A variable (`declaration` is its binder's [VarId]) has the sort in `self.declared_sorts`.
+    /// Any other name has the overloads that [Self::push_signature_disjuncts] finds: none is an
+    /// error, one is bound at once, and several become a disjunction for the solver.
     fn gen_name(
         &mut self,
         id: ExprId,
@@ -1222,9 +1169,7 @@ impl<'a> ConstraintGenerator<'a> {
         if let Some(declaration) = declaration {
             debug_assert!(
                 self.declared_sorts.contains_key(&declaration),
-                "{declaration:?} (occurrence {name:?}) was resolved to a `DataExprKind::Resolved` \
-                 by the variable-resolution pre-pass but has no entry in `declared_sorts` — \
-                 `checking::Scope`/`with_binder_scope` and the pre-pass have gone out of sync"
+                "variable resolution bound {name:?} to {declaration:?}, which is not in scope"
             );
         }
 
@@ -1260,11 +1205,8 @@ impl<'a> ConstraintGenerator<'a> {
         }
     }
 
-    /// Pushes every overload of `name` found in `signature` — ground
-    /// (`constructors`/`mappings`) and polymorphic (`schemes`) alike — onto
-    /// `disjuncts`. `signature` is borrowed from a local `Arc` clone (cheap) so
-    /// this can call [Self::instantiate_scheme] (which needs `&mut self`)
-    /// without borrowing `self.signature` for the duration.
+    /// Pushes every overload of `name` in `signature` onto `disjuncts`: the constructors and
+    /// mappings once each, and a fresh instance of every polymorphic scheme.
     fn push_signature_disjuncts(
         &mut self,
         signature: &Arc<Signature>,
@@ -1292,13 +1234,9 @@ impl<'a> ConstraintGenerator<'a> {
         }
     }
 
-    /// A fresh instance of a scheme's already-*interned* sort: every bound
-    /// [`ResolvedSort::TypeVar`] it mentions becomes one fresh unification
-    /// variable, shared between its occurrences within this one
-    /// instantiation — this is what lets `S` mean "the same `S`" on both
-    /// sides of a use like `in: S # List(S) -> Bool`. Every polymorphic
-    /// template declares its variable(s) with a `type_var` block, so `sort`
-    /// can only ever contain `Var`, never a name to match by string.
+    /// A fresh instance of the scheme sort `sort`: every [ResolvedSort::TypeVar] in it becomes a
+    /// fresh unification variable, recorded in `type_vars` so that all its occurrences share it.
+    /// In `in: S # List(S) -> Bool`, both occurrences of `S` become the same variable.
     fn instantiate_scheme(
         &mut self,
         sort: ResolvedSortId,
@@ -1324,32 +1262,26 @@ impl<'a> ConstraintGenerator<'a> {
     }
 }
 
-/// A candidate solution: the measure ranks it against other leaves, and the
-/// typing is extracted eagerly because backtracking destroys the variable
-/// bindings it is read from.
+/// The best solution found so far. Its typing is extracted at once, because backtracking undoes
+/// the bindings it is read from.
 struct Candidate {
     measure: Vec<u8>,
     /// Whether another leaf reached the same measure; an unbeaten duplicate
     /// means the equation is ambiguous.
     duplicate: bool,
-    /// `None` when a free variable remained at this leaf, i.e. the sorts were
-    /// underdetermined. [`Solver::extract`] defaults such a variable (see
-    /// [`Solver::default_sort`]), so in practice a leaf always yields a typing.
+    /// Always `Some`: [Solver::extract] gives every free variable [Solver::default_sort].
     typing: Option<(Vec<ResolvedSortId>, HashMap<ExprId, NameTarget>)>,
 }
 
-/// Solves the constraints by ranked backtracking, in generation order rather
-/// than kind-grouped: a disjunction or comprehension tries every alternative
-/// (exhaustive), while a sub-constraint, literal or join tries its resolutions
-/// cheapest first and stops at the first that succeeds (first success).
+/// Solves the constraints by ranked backtracking, in order. A disjunction or comprehension tries
+/// every alternative; a sub, literal or join constraint tries its resolutions cheapest first and
+/// stops at the first that reaches a leaf.
 ///
-/// Each sub and literal constraint contributes one component to the measure,
-/// and a join one per source (in generation order, earlier constraints most
-/// significant — the arguments of an application precede the equation-level
-/// join — and `0` best), so solutions compare lexicographically and the minimum
-/// is the most specific typing. Disjunctions and comprehensions contribute no
-/// component and are enumerated exhaustively, so tied leaves through different
-/// overloads are still detected as ambiguity.
+/// Every sub and literal constraint contributes one component to the measure of a solution, and
+/// a join one per source, with `0` best. Solutions compare lexicographically, earlier
+/// constraints first, and the least one is the most specific typing. Disjunctions and
+/// comprehensions contribute no component, so two leaves through different overloads can tie:
+/// a tie for the least measure is an ambiguity.
 struct Solver<'a> {
     sorts: &'a mut SortInterner,
     unifier: &'a mut Unifier,
@@ -1386,11 +1318,9 @@ impl Solver<'_> {
         }
     }
 
-    /// Binds the join `target` to the lattice least-upper-bound of the
-    /// `sources` and continues solving (see [Join]). This fast path needs every
-    /// source ground, pairwise joinable and materializable into the join; when
-    /// it does not apply, or the rest of the search fails under it, the
-    /// per-source widening of [Self::solve_join_seq] decides instead.
+    /// Binds `target` to the least common supersort of the `sources` and solves the rest. When a
+    /// source is not ground, the sources have no least common supersort that lowering can
+    /// materialize, or the rest has no solution under it, [Self::solve_join_seq] decides instead.
     fn solve_join(&mut self, join: &Join, index: usize) -> bool {
         let resolved: Option<Vec<ResolvedSortId>> = join
             .sources
@@ -1419,19 +1349,13 @@ impl Solver<'_> {
             return self.solve_join_seq(&join.sources, join.target, 0, index);
         }
 
-        // Try the sources' own least-upper-bound first. This is not always
-        // enough: a constraint on `target` later in the list (e.g. an
-        // enclosing `Bag`/`Set` literal) may need `target` widened past the
-        // join. In that case fall through to the per-source widening search,
-        // which can also try a supersort of the LUB.
+        // A later constraint on `target`, such as an enclosing set or bag literal, may need a
+        // strict supersort of `lub`; the per-source widening below can find one.
         let snapshot = self.unifier.snapshot();
         let lub_node = self.unifier.resolved_node(lub);
         if self.unifier.unify(self.sorts, join.target, lub_node) {
-            // One widening-distance measure component per source, matching
-            // `solve_sub` so the ranking equals that of the replaced `Sub`s.
-            // Every source here is materializable into `lub`
-            // (just checked), so its interior distance is always 0 and only the
-            // head component ever contributes.
+            // The component of each source is its distance to `lub`, as in `solve_widening`.
+            // Every source is materializable into `lub`, so its interior distance is 0.
             for &source in &resolved {
                 let (head, _interior) = self
                     .sorts
@@ -1454,9 +1378,8 @@ impl Solver<'_> {
         self.solve_join_seq(&join.sources, join.target, 0, index)
     }
 
-    /// The fallback of [Self::solve_join]: widens each source to the shared
-    /// `target` in turn with [Self::solve_widening], exactly as separate `Sub`
-    /// constraints would (equality first, then widenings in ascending distance).
+    /// Widens the sources from index `i` onward into `target` one at a time with
+    /// [Self::solve_widening], then solves the constraints after `index`.
     fn solve_join_seq(&mut self, sources: &[InferSortId], target: InferSortId, i: usize, index: usize) -> bool {
         let Some(&source) = sources.get(i) else {
             return self.solve(index + 1);
@@ -1466,18 +1389,10 @@ impl Solver<'_> {
         })
     }
 
-    /// Branch-and-bound pruning: whether the measure accumulated so far is
-    /// already strictly worse, component for component, than the incumbent's
-    /// corresponding prefix. A `Disjunction`/`Comprehension` contributes no
-    /// measure component of its own (every disjunct is tried, so a tie is
-    /// still detected as ambiguity), so without this check every disjunct is
-    /// explored to its leaf even once a strictly better solution is already
-    /// known — on an equation with many independent overloaded operators
-    /// (repeated arithmetic sub-expressions, say) that is exponential in the
-    /// number of disjunctions. Pruning is exact: a prefix that is already
-    /// strictly greater can never become equal or smaller, since earlier
-    /// measure components dominate the lexicographic order, so this changes
-    /// nothing about which typing wins or which equations are ambiguous.
+    /// Whether the measure so far is strictly greater than the same-length prefix of the best
+    /// solution's measure. Every leaf below then has a greater measure too, so pruning it changes
+    /// neither the best solution nor whether it is ambiguous. Without this, every disjunct is
+    /// explored to its leaves, which is exponential in the number of overloaded names.
     fn dominated(&self) -> bool {
         match &self.best {
             Some(best) => self.measure.as_slice() > &best.measure[..self.measure.len()],
@@ -1505,11 +1420,9 @@ impl Solver<'_> {
         found
     }
 
-    /// Commits to one reading of a set/bag comprehension and solves the rest:
-    /// a `Bool` body makes a `Set`, a `Nat` or `Pos` body makes a `Bag`. Like a
-    /// disjunction it contributes no measure component and explores every
-    /// reading, so an equation where two readings both type (an overloaded body
-    /// that can be either boolean or numeric) surfaces as ambiguity.
+    /// Tries every reading of a comprehension: a `Bool` body makes a `Set`, a `Nat` or `Pos` body
+    /// a `Bag`. Like a disjunction it contributes no measure component, so two readings that both
+    /// type are an ambiguity.
     fn solve_comprehension(&mut self, comprehension: &Comprehension, index: usize) -> bool {
         let readings = [
             (self.sorts.bool_sort(), ComplexSort::Set),
@@ -1537,16 +1450,14 @@ impl Solver<'_> {
         self.solve_widening(sub.lhs, sub.rhs, |this| this.solve(index + 1))
     }
 
-    /// Tries to make `lhs` a subsort of `rhs`: equality first, then strict widenings ordered
-    /// nearest-first so the minimal upcast wins (treating them as equally good would misreport
-    /// e.g. a `Pos` argument to `mod` as ambiguous between its `Nat` and `Int` overloads). A
-    /// concrete `lhs` may be upcast, or a concrete `rhs` met from below; two unbound variables
-    /// admit no enumeration and fail. Calls `continue_with` after each tentative unification,
-    /// pushing/popping the resulting measure component around it and rolling the unifier back
-    /// before the next attempt; the first success is the best this pair can contribute, so later
-    /// pairs are skipped. Shared by [Self::solve_sub] (a single `Sub` constraint) and
-    /// [Self::solve_join_seq] (the fallback enumeration when a lattice join has no fast-path
-    /// solution).
+    /// Makes `lhs` a subsort of `rhs` and calls `continue_with`. Tries equality first (component
+    /// `0`), then the strict supersorts of a bound `lhs`, or else the strict subsorts of a bound
+    /// `rhs`, nearest first (component `1 + distance`). Stops at the first attempt for which
+    /// `continue_with` reaches a leaf, since every later attempt has a greater component. Fails
+    /// when both are unbound variables.
+    ///
+    /// Ranking by distance matters: a `Pos` argument of `mod` would otherwise be ambiguous
+    /// between its `Nat` and `Int` overloads.
     fn solve_widening<F>(&mut self, lhs: InferSortId, rhs: InferSortId, mut continue_with: F) -> bool
     where
         F: FnMut(&mut Self) -> bool,
@@ -1611,12 +1522,8 @@ impl Solver<'_> {
                     LitKind::Positive => &[Sort::Pos, Sort::Nat, Sort::Int, Sort::Real],
                     LitKind::Natural => &[Sort::Nat, Sort::Int, Sort::Real],
                 };
-                // The candidates are ordered most specific first, so the first
-                // success is the best this constraint can contribute and the
-                // rest need not be explored. The component is the sort's
-                // generality, matching the bound branch above, so a literal
-                // bound in one branch and free in another still compares
-                // consistently.
+                // Most specific first, so the first success is the best. The component is the
+                // generality of the sort, as in the bound case above.
                 for &sort in candidates {
                     let snapshot = self.unifier.snapshot();
                     let resolved = self.sorts.primitive(sort);
@@ -1638,8 +1545,8 @@ impl Solver<'_> {
         }
     }
 
-    /// A full assignment: keep it when it beats the incumbent, flag a
-    /// duplicate when it ties (ambiguity unless later beaten).
+    /// Records a complete solution: it becomes the best when its measure is less, and marks the
+    /// best as a duplicate when it is equal.
     fn leaf(&mut self) {
         debug_assert_eq!(
             self.measure.len(),
@@ -1673,13 +1580,8 @@ impl Solver<'_> {
         }
     }
 
-    /// Reads the solution out of the current variable bindings, before
-    /// backtracking destroys them.
-    ///
-    /// Any sort variable that is still free after solving (e.g. the element
-    /// sort of `#[]` where only the container length is observed, never the
-    /// element) defaults to [Solver::default_sort]. This accepts such
-    /// equations rather than raising a spurious `UnderdeterminedSort` error.
+    /// Reads the solution out of the current bindings. A sort variable that is still free, such
+    /// as the element sort of `[]` in `#[]`, becomes [Solver::default_sort].
     fn extract(&mut self) -> Candidate {
         let sorts: Vec<ResolvedSortId> = self
             .expr_sorts
@@ -1842,7 +1744,7 @@ mod tests {
         // never constrained by context) defaults to Bool rather than causing
         // UnderdeterminedSort.
         let spec = typed("map b: Bool; eqn b = [] == [];");
-        // ExprIds: 0 = `b`, 1 = `==([], [])`, 2 = first `[]`, 3 = second
+        // Ids: 0 = `b`, 1 = `==([], [])`, 2 = first `[]`, 3 = second
         // `[]`, 4 = `==`. Both empty lists take List(Bool).
         let (sorts, _) = typing(&spec);
         let interner = &spec.context().sorts;
@@ -1856,7 +1758,7 @@ mod tests {
     }
 
     #[test]
-    #[cfg_attr(miri, ignore)] // Test is too slow
+    #[cfg_attr(miri, ignore)] // Test is too slow under miri
     fn test_undeclared_name() {
         let text = "map b: Bool; eqn b = undeclared;";
         let error = inference_error(text);
@@ -1880,8 +1782,7 @@ mod tests {
                 // offending unit; nothing narrower pins down a sort to blame.
                 assert_eq!(&text[span.start..span.end], "f = 1;");
                 assert_eq!(expression, "f = 1");
-                // No externally-supplied expected sort: this is a whole-equation check
-                // (`Roots::Equation`), not a `check_expression_against` call.
+                // An equation is not checked against an expected sort.
                 assert_eq!(sort, &None);
             }
             other => panic!("expected NoTyping, got {other}"),
@@ -1906,7 +1807,7 @@ mod tests {
     }
 
     #[test]
-    #[cfg_attr(miri, ignore)] // Test is too slow
+    #[cfg_attr(miri, ignore)] // Test is too slow under miri
     fn test_sides_join_through_upcast() {
         let spec = typed("map f: Nat; eqn f = 1;");
 
@@ -2003,7 +1904,7 @@ mod tests {
     }
 
     #[test]
-    #[cfg_attr(miri, ignore)] // Test is too slow
+    #[cfg_attr(miri, ignore)] // Test is too slow under miri
     fn test_set_literal_takes_finite_set_sort() {
         let spec = typed("map s: FSet(Pos); eqn s = {1, 2};");
 
@@ -2015,7 +1916,7 @@ mod tests {
     }
 
     #[test]
-    #[cfg_attr(miri, ignore)] // Test is too slow
+    #[cfg_attr(miri, ignore)] // Test is too slow under miri
     fn test_set_literal_widens_to_set_at_use() {
         let spec = typed("map s: Set(Nat); eqn s = {1, 2};");
 
@@ -2033,13 +1934,12 @@ mod tests {
     }
 
     #[test]
-    #[cfg_attr(miri, ignore)] // Test is too slow
+    #[cfg_attr(miri, ignore)] // Test is too slow under miri
     fn test_set_elements_join_to_common_supersort() {
         let spec = typed("map s: Int -> FSet(Int); var n: Int; eqn s(n) = {1, n};");
 
-        // Ids: 0 = `s` (the applied function symbol), 1 = `n` (the lhs argument), 2 = `s(n)` (the
-        // whole application, the declared map sort), 3 = the rhs set, 4 = `1`, 5 = `n` (the rhs
-        // occurrence). The element sort is the join `Int`; the literal itself stays `Pos`.
+        // Ids: 0 = `s(n)`, 1 = `n`, 2 = `s`, 3 = `{1, n}`, 4 = `1`, 5 = `n`. The element sort is
+        // the join `Int`; the literal itself stays `Pos`.
         let (sorts, _) = typing(&spec);
         assert_eq!(sorts[2], spec.sort_of_map(merc_syntax::MapId::new(0)));
         assert_eq!(sorts[4], spec.context().sorts.pos_sort());
@@ -2047,7 +1947,7 @@ mod tests {
     }
 
     #[test]
-    #[cfg_attr(miri, ignore)] // Test is too slow
+    #[cfg_attr(miri, ignore)] // Test is too slow under miri
     fn test_incompatible_set_elements_have_no_typing() {
         let error = inference_error("map s: FSet(Nat); eqn s = {1, true};");
         assert!(matches!(error, InferenceError::NoTyping { .. }), "{error}");
@@ -2074,7 +1974,7 @@ mod tests {
         // Same as test_free_element_sort_defaults_to_bool: a free element sort
         // of an empty finite set defaults to Bool.
         let spec = typed("map b: Bool; eqn b = {} == {};");
-        // ExprIds: 0 = `b`, 1 = `==([], [])`, 2 = first `{}`, 3 = second
+        // Ids: 0 = `b`, 1 = `==({}, {})`, 2 = first `{}`, 3 = second
         // `{}`, 4 = `==`. Both empty sets take FSet(Bool).
         let (sorts, _) = typing(&spec);
         let interner = &spec.context().sorts;
@@ -2141,12 +2041,8 @@ mod tests {
     fn test_bag_comprehension_from_numeric_body() {
         let spec = typed("map b: Pos -> Bag(Nat); var m: Pos; eqn b(m) = { n: Nat | m };");
 
-        // Ids: 0 = `b(m)` (the application), 1 = `m` (the lhs argument), 2 = `b`
-        // (the applied function symbol, the declared map sort), 3 = the rhs
-        // comprehension, 4 = `m` (the rhs occurrence, the `Nat` body reads as the
-        // multiplicity function of the `Bag(Nat)`). As in the set-literal case,
-        // the leaf occurrence itself stays `Pos`; only the aggregate sorts are
-        // joined to `Bag(Nat)`.
+        // Ids: 0 = `b(m)`, 1 = `m`, 2 = `b`, 3 = the comprehension, 4 = `m` (its body). The
+        // body keeps its sort `Pos` and is read as the multiplicity of a `Bag(Nat)`.
         let (sorts, _) = typing(&spec);
         assert_eq!(sorts[2], spec.sort_of_map(merc_syntax::MapId::new(0)));
         assert_eq!(sorts[1], spec.context().sorts.pos_sort());
@@ -2207,9 +2103,7 @@ mod tests {
     #[test]
     #[cfg_attr(miri, ignore)] // Test is too slow under miri
     fn test_product_binder_sort_is_rejected() {
-        // A bare product is not a valid variable sort; a binder over one is
-        // now rejected rather than left untyped (which previously let an
-        // ill-typed body slip through unchecked).
+        // A bare product is not a valid variable sort, so a binder over one is rejected.
         let text = "map s: Set(Nat); eqn s = { x: Nat # Nat | true };";
         let err = inference_error(text);
         match &err {
