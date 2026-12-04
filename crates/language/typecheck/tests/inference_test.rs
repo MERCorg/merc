@@ -379,6 +379,17 @@ fn test_number_literal_operator_sorts() {
     check_ok("map p: Pos; eqn p = 1 * 2 + 3;");
 }
 
+#[test]
+#[cfg_attr(miri, ignore)] // Test is too slow under miri
+fn test_number_literal_with_leading_zeros_has_the_sort_of_its_value() {
+    check_ok("map n: Nat; eqn n = 00;");
+    check_ok("map p: Pos; eqn p = 007;");
+    assert_eq!(
+        std::mem::discriminant(&check_err("map f: Pos -> Bool; eqn f(00) = true;")),
+        std::mem::discriminant(&check_err("map f: Pos -> Bool; eqn f(0) = true;"))
+    );
+}
+
 // List literals and empty-list typing
 
 #[test]

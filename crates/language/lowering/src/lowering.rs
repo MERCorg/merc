@@ -44,15 +44,19 @@ use merc_typecheck::internal::expression_typing;
 use merc_typecheck::internal::instantiate_used_templates;
 use merc_typecheck::internal::is_system_generated_name;
 
-/// Converts an inferred, interned sort into the [`merc_data::DataSortExpression`] the
-/// binary format uses.
+/// Converts the resolved sort `id` into the aterm sort it denotes. A declared sort becomes the
+/// basic sort with its name.
+///
+/// # Panics
+///
+/// When `id` is `Unit` or a type variable, which no data expression has as its own sort.
 pub(crate) fn lower_sort(
     ctx: &TypeCheckContext,
     spec: &UntypedDataSpecification,
     id: ResolvedSortId,
 ) -> DataSortExpression {
     match ctx.sorts.get(id) {
-        ResolvedSort::Unit => unreachable!("Unit never denotes a data-expression's own resolved sort"),
+        ResolvedSort::Unit => unreachable!("no data expression has the Unit sort"),
         ResolvedSort::Primitive(sort) => BasicSort::new(sort.name()).into(),
         ResolvedSort::Container { op, subsort } => {
             SortCons::new(container_kind(*op), lower_sort(ctx, spec, *subsort)).into()
@@ -62,11 +66,11 @@ pub(crate) fn lower_sort(
             SortArrow::new(&domain, &lower_sort(ctx, spec, *range)).into()
         }
         ResolvedSort::Def(def) => BasicSort::new(ctx.sort_display_name(spec, *def).as_ref()).into(),
-        ResolvedSort::TypeVar(_) => unreachable!("Var never denotes a data-expression's own resolved sort"),
+        ResolvedSort::TypeVar(_) => unreachable!("type variables are instantiated before lowering"),
     }
 }
 
-/// The merc_data container kind for a [ComplexSort].
+/// The aterm container kind of `operator`.
 fn container_kind(operator: ComplexSort) -> ContainerSortKind {
     match operator {
         ComplexSort::List => ContainerSortKind::List,
@@ -77,8 +81,10 @@ fn container_kind(operator: ComplexSort) -> ContainerSortKind {
     }
 }
 
-/// Widens `term` from `from` to `to` in the number lattice, composing
-/// [widen_one_step] as many times as needed.
+/// Widens `term` of sort `from` to the sort `to` in the number lattice
+/// `Pos <= Nat <= Int <= Real`, one [widen_one_step] at a time.
+///
+/// Requires `from <= to`; otherwise it does not terminate or panics on `Real`.
 fn numeric_coerce(mut term: DataExpression, from: Sort, to: Sort, encoding: NumberEncoding) -> DataExpression {
     let mut current = from;
 
@@ -89,20 +95,16 @@ fn numeric_coerce(mut term: DataExpression, from: Sort, to: Sort, encoding: Numb
     term
 }
 
-/// Widens one step up the number lattice (`Pos <= Nat <= Int <= Real`),
-/// returning the wrapped term and its new sort.
+/// Widens `term` of sort `from` one step up the number lattice, returning the
+/// wrapped term and its new sort.
 ///
-/// # Details
-///
-/// The coercion is the explicit constructor chain, not a named `Pos2Nat` etc
-/// conversion function, so we get @cReal(@cInt(@cNat(x)), @c1) for a `Pos ->
-/// Real` coercion, for example.
+/// Each step applies a constructor rather than a conversion mapping, so `Pos`
+/// to `Real` becomes `@cReal(@cInt(@cNat(x)), @c1)`. The exception is `Pos` to
+/// `Nat` in the machine-word encoding, which has no such constructor and uses
+/// the `Pos2Nat` mapping.
 fn widen_one_step(term: DataExpression, from: Sort, encoding: NumberEncoding) -> (DataExpression, Sort) {
     match from {
         Sort::Pos => {
-            // The binary encoding embeds a `Pos` into `Nat` with the `@cNat`
-            // constructor. The machine-word encoding has no such constructor,
-            // it uses the `Pos2Nat` mapping instead.
             let convert = match encoding {
                 NumberEncoding::Binary => system_symbols::c_nat(),
                 NumberEncoding::MachineWord => system_symbols::pos2nat(),
@@ -121,12 +123,9 @@ fn widen_one_step(term: DataExpression, from: Sort, encoding: NumberEncoding) ->
     }
 }
 
-/// Widens an the FSet/FBag to Set and Bag respectively.
-///
-/// # Details
-///
-/// The widening is done by applying the appropriate constructor (`@set` for
-/// `FSet` and `@bag` for `FBag`) with the default empty element.
+/// Widens `term` of sort `FSet(element)` to `Set(element)`, or of sort
+/// `FBag(element)` to `Bag(element)`: `@set(@false_, term)` and
+/// `@bag(@zero_, term)` respectively.
 fn container_coerce(term: DataExpression, op: ComplexSort, element: DataSortExpression) -> DataExpression {
     match op {
         ComplexSort::FSet => DataApplication::with_args(
@@ -146,17 +145,19 @@ fn container_coerce(term: DataExpression, op: ComplexSort, element: DataSortExpr
 }
 
 /// The binary digits of a non-negative decimal literal, least-significant
-/// first. The last element is `true`, and `"0"` has no bits.
+/// first. Leading zeros are ignored, so the last bit is `true`, and zero has no
+/// bits.
 fn decimal_bits_lsb_first(decimal: &str) -> Vec<bool> {
     debug_assert!(!decimal.is_empty(), "decimal literal must not be empty");
 
     let mut digits: Vec<u8> = decimal
+        .trim_start_matches('0')
         .chars()
         .map(|c| c.to_digit(10).expect("a decimal literal only contains digits") as u8)
         .collect();
     let mut bits = Vec::new();
 
-    while !(digits.len() == 1 && digits[0] == 0) {
+    while !digits.is_empty() {
         let mut remainder = 0u8;
 
         for digit in &mut digits {
@@ -166,18 +167,16 @@ fn decimal_bits_lsb_first(decimal: &str) -> Vec<bool> {
         }
 
         bits.push(remainder == 1);
-        while digits.len() > 1 && digits[0] == 0 {
-            digits.remove(0);
-        }
+        let leading_zeros = digits.iter().take_while(|&&digit| digit == 0).count();
+        digits.drain(..leading_zeros);
     }
 
     bits
 }
 
-/// Builds the `Pos` term for a positive decimal literal as the binary
+/// Builds the `Pos` term with the binary digits `bits` (see [decimal_bits_lsb_first]) as the
 /// `@c1`/`@cDub` chain.
-fn pos_literal_binary(decimal: &str) -> DataExpression {
-    let bits = decimal_bits_lsb_first(decimal);
+fn pos_literal_binary(bits: &[bool]) -> DataExpression {
     debug_assert!(
         *bits.last().expect("a Pos literal has at least one bit"),
         "the leading bit of a Pos literal is always set"
@@ -193,7 +192,7 @@ fn pos_literal_binary(decimal: &str) -> DataExpression {
 
 /// The base-`2^64` digits of a non-negative decimal literal, least-significant
 /// digit first, packed from its binary expansion. Always yields at least one
-/// digit, so `"0"` becomes `[0]`.
+/// digit, so zero becomes `[0]`.
 fn decimal_words_lsb_first(decimal: &str) -> Vec<u64> {
     let bits = decimal_bits_lsb_first(decimal);
 
@@ -235,7 +234,7 @@ fn digit_chain_literal(decimal: &str, leading: DataFunctionSymbol, concat: DataF
 /// Builds the `Pos` term for a positive decimal literal.
 fn pos_literal(decimal: &str, encoding: NumberEncoding) -> DataExpression {
     match encoding {
-        NumberEncoding::Binary => pos_literal_binary(decimal),
+        NumberEncoding::Binary => pos_literal_binary(&decimal_bits_lsb_first(decimal)),
         NumberEncoding::MachineWord => digit_chain_literal(
             decimal,
             system_symbols::most_significant_digit(),
@@ -245,16 +244,17 @@ fn pos_literal(decimal: &str, encoding: NumberEncoding) -> DataExpression {
 }
 
 /// Builds the `Nat` term for a decimal literal. In the binary encoding this is
-/// `@c0` for `"0"` and otherwise `@cNat` wrapping the `Pos` term; in the
+/// `@c0` for zero and otherwise `@cNat` wrapping the `Pos` term; in the
 /// machine-word encoding it is a digit chain, with zero represented as the
 /// single digit `@most_significant_digitNat(0)` rather than `@c0`.
 fn nat_literal(decimal: &str, encoding: NumberEncoding) -> DataExpression {
     match encoding {
         NumberEncoding::Binary => {
-            if decimal == "0" {
+            let bits = decimal_bits_lsb_first(decimal);
+            if bits.is_empty() {
                 system_symbols::c0().into()
             } else {
-                DataApplication::with_args(&system_symbols::c_nat(), &[pos_literal_binary(decimal)]).into()
+                DataApplication::with_args(&system_symbols::c_nat(), &[pos_literal_binary(&bits)]).into()
             }
         }
         NumberEncoding::MachineWord => digit_chain_literal(
@@ -265,10 +265,9 @@ fn nat_literal(decimal: &str, encoding: NumberEncoding) -> DataExpression {
     }
 }
 
-/// Builds the `Int` term for a decimal literal. A `Number` node is always a
-/// non-negative decimal string. In the grammar `-` is applied as a unary
-/// operator afterwards, so this is always. So this is always `@cInt`, never
-/// `@cNeg`.
+/// Builds the `Int` term for a decimal literal: `@cInt` of the `Nat` term. A
+/// literal is never negative, because `-` is a separate unary operator, so
+/// this never builds `@cNeg`.
 fn int_literal(decimal: &str, encoding: NumberEncoding) -> DataExpression {
     DataApplication::with_args(&system_symbols::c_int(), &[nat_literal(decimal, encoding)]).into()
 }
@@ -282,11 +281,10 @@ fn real_literal(decimal: &str, encoding: NumberEncoding) -> DataExpression {
     .into()
 }
 
-/// Builds the aterm literal for a `DataExpr::Number` node whose *own*
-/// inferred sort is `sort` (`Pos`/`Nat`/`Int`/`Real`) — no coercion is
-/// inserted here, so the caller must have already established that this is
-/// the literal's minimal inferred sort, not a wider one it is later upcast to.
-#[allow(dead_code)]
+/// Builds the term of sort `sort` that denotes the decimal literal `decimal`.
+///
+/// Requires that `decimal` denotes a value of `sort`, so it is not `0` when
+/// `sort` is `Pos`.
 pub(crate) fn lower_number_literal(decimal: &str, sort: Sort, encoding: NumberEncoding) -> DataExpression {
     match sort {
         Sort::Pos => pos_literal(decimal, encoding),
@@ -297,33 +295,22 @@ pub(crate) fn lower_number_literal(decimal: &str, sort: Sort, encoding: NumberEn
     }
 }
 
-/// Builds the aterm literal for a `DataExpr::Bool` node.
-#[allow(dead_code)]
-pub(crate) fn lower_bool_literal(value: bool) -> DataExpression {
-    DataExpression::bool_literal(value)
-}
-
-/// The result of lowering one equation.
-#[allow(dead_code)]
+/// The sides of one lowered equation.
 pub(crate) struct LoweredEquation {
     pub(crate) condition: Option<DataExpression>,
     pub(crate) lhs: DataExpression,
     pub(crate) rhs: DataExpression,
 }
 
-/// Re-walks one equation's condition/left/right-hand sides alongside its
-/// [`EquationTyping`] — in the same canonical order inference numbered the nodes in (see
-/// [`merc_typecheck::internal::for_each_expr_child`]), so each node's sort/name is found by its [`ExprId`] —
-/// building `merc_data::DataExpression`s bottom-up.
+/// Lowers the condition, left- and right-hand side of one equation, using the sorts and name
+/// targets in `typing`.
 ///
-/// Lowers variables, declared-op and builtin-op applications (including the
-/// polymorphic comparison/`if` operators), numeric/boolean literals, container
-/// literals, all binders (`lambda`, `forall`/`exists`, set/bag comprehensions,
-/// `where`), and the numeric/container coercions widening an application
-/// argument or the equation's own LHS/RHS to a shared sort. Returns `None` —
-/// not an error — when a construct it does not yet cover is reached.
-#[allow(dead_code)]
-#[allow(clippy::too_many_arguments)]
+/// Requires that `typing` was inferred for exactly these expressions: the nodes are visited in
+/// the order of [`merc_typecheck::internal::for_each_expr_child`], which is how inference numbered
+/// them. The narrower side of the equation is widened to the sort of the other side.
+///
+/// Returns `None` when an expression contains a construct that lowering does not support, or
+/// when the two sides have incomparable sorts.
 pub(crate) fn lower_equation(
     ctx: &TypeCheckContext,
     spec: &UntypedDataSpecification,
@@ -349,11 +336,7 @@ pub(crate) fn lower_equation(
         None => None,
     };
 
-    // The equation itself joins `lhs` and `rhs` through a shared (possibly
-    // wider) sort, exactly like an application's argument against its
-    // parameter (see `Lowering::lower_application`): capture each side's own
-    // id before coercing it, so the narrower side is coerced up to the wider
-    // one rather than silently producing an ill-sorted equation.
+    // The ids of both sides are needed to coerce a bare number literal (see `Lowering::coerce`).
     let lhs_id = walker.peek_id();
     let lhs = walker.lower(lhs)?;
     let rhs_id = walker.peek_id();
@@ -370,13 +353,12 @@ pub(crate) fn lower_equation(
     Some(LoweredEquation { condition, lhs, rhs })
 }
 
-/// Lowers the type checked standalone expression `expr` of `data` to the aterm form, so it can
-/// be handed straight to a rewriter built from [`lower_data_specification`] of `data`.
+/// Lowers the expression `expr`, type checked against `data`, to a term that a rewriter built
+/// from [`lower_data_specification`] of `data` accepts.
 ///
 /// # Panics
 ///
-/// When lowering does not support a construct that type checking accepted, which is an internal
-/// error.
+/// When lowering does not support a construct that type checking accepted, which is a bug.
 pub fn lower_expression(data: &DataSpecification, expr: &TypedExpression) -> DataExpression {
     lower_typed_expression(
         context(data),
@@ -393,9 +375,8 @@ pub fn lower_expression(data: &DataSpecification, expr: &TypedExpression) -> Dat
     })
 }
 
-/// Re-walks one standalone expression alongside its [`EquationTyping`], the
-/// counterpart of [lower_equation] for an expression typed on its own by
-/// `infer_expression` (see [`DataSpecification::typecheck_expression`]).
+/// Lowers a single expression with its `typing`, as [lower_equation] does for the sides of an
+/// equation. Returns `None` when the expression contains an unsupported construct.
 pub(crate) fn lower_typed_expression(
     ctx: &TypeCheckContext,
     spec: &UntypedDataSpecification,
@@ -419,19 +400,21 @@ pub(crate) fn lower_typed_expression(
     Some(lowered)
 }
 
+/// Lowers expressions node by node, reading each node's sort and name target from the typing
+/// that inference computed for it.
 struct Lowering<'a> {
     ctx: &'a TypeCheckContext,
     spec: &'a UntypedDataSpecification,
     sorts: &'a [ResolvedSortId],
     names: &'a HashMap<ExprId, NameTarget>,
-    /// The [ExprId] of the next node [Self::lower] visits; every `lower` call recurses in
-    /// [`merc_typecheck::internal::for_each_expr_child`]'s order, so this counter reproduces inference's numbering.
+    /// The [ExprId] of the next node [Self::lower] visits. [Self::lower] visits the children of a
+    /// node in the order of [`merc_typecheck::internal::for_each_expr_child`], so this counter
+    /// reproduces the numbering of inference.
     next_id: usize,
     /// How numeric literals and numeric coercions are represented.
     encoding: NumberEncoding,
-    /// The decimal text of every bare `Number` node walked so far, keyed by its
-    /// [ExprId], so [Self::coerce] can rebuild a widened literal at its target
-    /// sort instead of wrapping it (see there).
+    /// The decimal text of every number literal visited so far, so that [Self::coerce] can
+    /// rebuild a literal at its target sort.
     literals: HashMap<ExprId, String>,
 }
 
@@ -441,9 +424,8 @@ impl Lowering<'_> {
         ExprId::new(self.next_id)
     }
 
-    /// Checks, once every root is lowered, that the walk assigned exactly the ids inference
-    /// numbered: a walk that skipped or revisited a node would otherwise read another node's sort
-    /// without failing.
+    /// Checks, after every root is lowered, that the walk visited exactly the nodes inference
+    /// numbered. A walk that skipped or revisited a node would read another node's sort.
     fn debug_assert_walked_all(&self) {
         debug_assert_eq!(
             self.next_id,
@@ -453,23 +435,20 @@ impl Lowering<'_> {
         );
     }
 
-    /// Lowers `expr`, or `None` the moment an unsupported construct is reached (see
-    /// [lower_equation]).
+    /// Lowers `expr`, or returns `None` when it contains an unsupported construct.
     fn lower(&mut self, expr: &DataExpr) -> Option<DataExpression> {
         let id = self.peek_id();
         self.next_id += 1;
         let sort = self.sorts[*id];
 
         match &expr.node {
-            // `Resolved` occurs only in a process/PBES-body expression, never in a data
-            // specification's own equations (this lowering's only input), but is grouped with
-            // `Id` for exhaustiveness.
+            // The target of both is recorded in `names`.
             DataExprKind::Id(name) | DataExprKind::Resolved(name, _) => self.lower_id(id, name, sort),
             DataExprKind::Number(value) => {
                 self.literals.insert(id, value.clone());
                 self.lower_number(sort, value)
             }
-            DataExprKind::Bool(value) => Some(lower_bool_literal(*value)),
+            DataExprKind::Bool(value) => Some(DataExpression::bool_literal(*value)),
             DataExprKind::Application { function, arguments } => self.lower_application(sort, function, arguments),
             DataExprKind::EmptyList => Some(self.lower_empty_container(sort, ComplexSort::List)),
             DataExprKind::EmptySet => Some(self.lower_empty_container(sort, ComplexSort::FSet)),
@@ -484,33 +463,19 @@ impl Lowering<'_> {
             | DataExprKind::Unary { .. }
             | DataExprKind::Binary { .. }
             | DataExprKind::FunctionUpdate { .. } => {
-                unreachable!("lower.rs already rewrote this expression form before inference ran")
+                unreachable!("desugaring removes this expression form before inference")
             }
         }
     }
 
-    /// Widens the term lowered from node `id` from `from` to `to` along the
-    /// sub-sort lattice, inserting the constructor chain (`@cNat`/`@cInt`/
-    /// `@cReal` composed for the number lattice, `@set(@false_, _)`/
-    /// `@bag(@zero_, _)` for the container lattice — see
-    /// [numeric_coerce]/[container_coerce]) — or returning `term` unchanged
-    /// when the two sorts already coincide. Returns `None` unless `from` is
-    /// `to` or a strict subsort of it that lowering can actually build a
-    /// coercion for (checked via [merc_typecheck::internal::SortInterner::is_materializable],
-    /// not [merc_typecheck::internal::SortInterner::partial_cmp] alone — the relation now also
-    /// relates pairs, such as container-element covariance, that have no
-    /// coercion below to build); a `Def` sort has no coercion either way.
+    /// Widens `term`, lowered from node `id`, from sort `from` to sort `to`: with [numeric_coerce]
+    /// for numbers, [container_coerce] for finite sets and bags, and by eta-expansion for a
+    /// function whose range widens. Returns `term` unchanged when `from` is `to`, and `None` when
+    /// [merc_typecheck::internal::SortInterner::is_materializable] rejects the pair.
     ///
-    /// A bare number literal is the exception: rather than widening the term it
-    /// already produced, the literal is *rebuilt* at `to` (see
-    /// [lower_number_literal]), because that is the term the mCRL2 toolset's own
-    /// type checker produces — it types a numeral directly at the sort its
-    /// context expects instead of upcasting the minimal one. The two agree
-    /// under [`NumberEncoding::Binary`], where the widening chain is literally
-    /// how a wider literal is built (`@cNat(@c1)` either way), but not under
-    /// [`NumberEncoding::MachineWord`], where a digit chain has no `@cNat`
-    /// constructor and the coercion would emit a `Pos2Nat` *mapping* call
-    /// around a `Pos` chain instead of the `Nat` chain the literal denotes.
+    /// A number literal is rebuilt at `to` instead of wrapped, as the mCRL2 type checker does. In
+    /// the binary encoding both give the same term; in the machine-word encoding wrapping would
+    /// give `Pos2Nat` around a `Pos` digit chain instead of a `Nat` digit chain.
     fn coerce(
         &self,
         id: ExprId,
@@ -627,14 +592,13 @@ impl Lowering<'_> {
         Some(DataApplication::with_args(&function_term, &coerced_terms).into())
     }
 
-    /// Builds the empty-container constant for `EmptyList` / `EmptySet` / `EmptyBag`.
-    /// The sort for the constant is extracted from the node's own inferred sort.
+    /// Builds the empty list, finite set or finite bag of the container sort `sort`.
     fn lower_empty_container(&self, sort: ResolvedSortId, op: ComplexSort) -> DataExpression {
         let ResolvedSort::Container {
             subsort: element_id, ..
         } = self.ctx.sorts.get(sort)
         else {
-            unreachable!("empty container always infers to a Generic sort")
+            unreachable!("an empty container always infers to a container sort")
         };
         let element = lower_sort(self.ctx, self.spec, *element_id);
         match op {
@@ -646,7 +610,8 @@ impl Lowering<'_> {
         .into()
     }
 
-    /// Lowers `{m1, m2, …}` (parsed as `FSet(S)`) to `@fset_insert(m1, @fset_insert(m2, {}))`.
+    /// Lowers the set literal `{m1, m2}` of sort `FSet(S)` to `@fset_insert(m1, @fset_insert(m2, {}))`,
+    /// widening each member to `S`.
     fn lower_set(&mut self, sort: ResolvedSortId, members: &[DataExpr]) -> Option<DataExpression> {
         let ResolvedSort::Container {
             subsort: element_id, ..
@@ -674,8 +639,9 @@ impl Lowering<'_> {
         Some(result)
     }
 
-    /// Lowers `{e1:m1, e2:m2, …}` (parsed as `FBag(S)`) to
-    /// `@fbag_cinsert(e1, m1, @fbag_cinsert(e2, m2, {:}))`.
+    /// Lowers the bag literal `{e1: m1, e2: m2}` of sort `FBag(S)` to
+    /// `@fbag_cinsert(e1, m1, @fbag_cinsert(e2, m2, {:}))`, widening each element to `S` and each
+    /// multiplicity to `Nat`.
     fn lower_bag(&mut self, sort: ResolvedSortId, members: &[BagElement]) -> Option<DataExpression> {
         let ResolvedSort::Container {
             subsort: element_id, ..
@@ -721,10 +687,7 @@ impl Lowering<'_> {
         let body_id = self.peek_id();
         let body_sort = self.sorts[*body_id];
         let body_term = self.lower(body)?;
-        // The lambda's own range may be wider than the body's inferred sort
-        // (see the `Lambda` case in `ConstraintGenerator::visit`): the body
-        // is coerced up to it here, the one place a function value's range
-        // can still be widened at the term level.
+        // The range of the lambda can be wider than the sort of its body.
         let ResolvedSort::Function { range, .. } = self.ctx.sorts.get(sort) else {
             unreachable!("a lambda always infers to a function sort")
         };
@@ -753,20 +716,10 @@ impl Lowering<'_> {
         Some(DataAbstraction::new(binder, &vars, body).into())
     }
 
-    /// Lowers `{ x: S | e }` to the `Set`/`Bag` constructor applied to the
-    /// characteristic function `lambda x: S. e` and the empty finite
-    /// set/bag — `@set(lambda x: S. e, {})` / `@bag(lambda x: S. e, {:})`.
-    ///
-    /// This is the form the mCRL2 toolset's type checker produces: a `Set(S)`
-    /// *is* a `(S -> Bool) # FSet(S)` pair (`set.mcrl2`), so a comprehension has
-    /// no representation of its own in the lowered term — the dedicated
-    /// `SetComp`/`BagComp` binder kinds exist in the aterm schema but are not
-    /// what a checked specification holds.
-    ///
-    /// A bag comprehension's body counts multiplicities, so a `Pos` body is
-    /// widened to the `Nat` the `@bag` multiplicity function requires (the two
-    /// readings of a comprehension are what `Comprehension` in `inference.rs`
-    /// resolves).
+    /// Lowers the comprehension `{ x: S | e }` to `@set(lambda x: S. e, {})` when `sort` is
+    /// `Set(S)`, and to `@bag(lambda x: S. e, {:})` when it is `Bag(S)`, as the mCRL2 type checker
+    /// does; the `SetComp` and `BagComp` binders are not used. The body of a bag comprehension is
+    /// a multiplicity, so it is widened to `Nat`.
     fn lower_setbagcomp(
         &mut self,
         sort: ResolvedSortId,
@@ -821,14 +774,13 @@ impl Lowering<'_> {
     }
 }
 
-/// Converts a (normalized, desugared) `merc_syntax` sort expression into the
-/// `merc_data` sort term the mCRL2 binary schema uses.
+/// Converts a normalized and desugared syntax sort into the aterm sort it denotes. A named sort
+/// becomes the basic sort with that name, and the product domain of a `Function` is flattened.
 ///
-/// Handles every form left after the `from_untyped` pipeline:
-/// `Simple` → `BasicSort`, `Complex` → `SortCons`, `FlattenedFunction` and
-/// `Function` (the system spec is not flattened) → `SortArrow`, `Resolved` and
-/// `Reference` → `BasicSort` by name. `Struct` and a bare `Product` are
-/// unreachable at this point.
+/// # Panics
+///
+/// On a sort variable, a structured sort or a product outside a function domain, which do not
+/// occur after type checking.
 pub(crate) fn lower_syntax_sort(sort: &SortExpression) -> DataSortExpression {
     match &sort.node {
         SortExpressionKind::Simple(s) => BasicSort::new(s.name()).into(),
@@ -838,26 +790,19 @@ pub(crate) fn lower_syntax_sort(sort: &SortExpression) -> DataSortExpression {
             SortArrow::new(&domain, &lower_syntax_sort(range)).into()
         }
         SortExpressionKind::Function { domain, range } => {
-            // The system spec is not flattened; flatten the Product spine here.
+            // The system specification is not flattened.
             let mut flat = Vec::new();
             flatten_product_domain(domain, &mut flat);
             SortArrow::new(&flat, &lower_syntax_sort(range)).into()
         }
-        // A user-declared or struct-representative sort after name resolution,
-        // or an unresolved template reference in the system spec (e.g. "S", "T").
-        // Both use the string name — the identity of a nominal sort IS its name
-        // in the binary schema.
+        // A declared sort, or a sort parameter of the system specification. In the aterm format
+        // a nominal sort is identified by its name.
         SortExpressionKind::Resolved(name, _) | SortExpressionKind::Reference(name) => {
             BasicSort::new(name.as_str()).into()
         }
-        SortExpressionKind::TypeVar(_) | SortExpressionKind::ResolvedTypeVar(_) => unreachable!(
-            "no TypeVar/ResolvedTypeVar node reaches lowering: the container/function-update \
-             templates do declare their own sort variable(s) with a `type_var` block now (see the \
-             unifying-polymorphism design), but `replace_sort` always substitutes every \
-             ResolvedTypeVar node for a concrete sort before the result is merged into `system`, and \
-             a scheme reached through inference is instantiated (see template_instance) before its \
-             result is ever lowered"
-        ),
+        SortExpressionKind::TypeVar(_) | SortExpressionKind::ResolvedTypeVar(_) => {
+            unreachable!("sort variables are instantiated before lowering")
+        }
         SortExpressionKind::Struct { .. } | SortExpressionKind::Product { .. } => {
             unreachable!("struct/product sorts are desugared/flattened before lowering")
         }
@@ -874,33 +819,25 @@ fn flatten_product_domain(sort: &SortExpression, domain: &mut Vec<DataSortExpres
     }
 }
 
-// ──────────────────────── lower_data_specification ───────────────────────────
-
-/// Assembles a [`Mcrl2DataSpecification`] from the already-type-checked user
-/// and system specifications of `data`:
+/// Lowers the type checked specification `data` to a [`Mcrl2DataSpecification`] that contains:
 ///
-/// - **sorts** — user abstract sorts (those whose declaration has no right-hand
-///   side after desugaring and normalization).
-/// - **aliases** — user sort aliases (those that do have a right-hand side).
-/// - **constructors / mappings** — user declarations lowered via the interned
-///   sort lattice, followed by system declarations lowered directly from their
-///   syntax sorts (the system spec is deliberately left unresolved).
-/// - **equations** — user equations, lowered via their
-///   [`EquationTyping`] and `lower_equation`, followed by system-defined
-///   equations lowered the same way from `ctx.system_equation_typing`.
+/// - **sorts**: the sorts the user declared without a right-hand side.
+/// - **aliases**: the sorts declared with a right-hand side.
+/// - **constructors, mappings and equations**: those of the user, then those of the system
+///   defined sorts, then the instantiations of the container, function update and comparison
+///   templates that `data` uses.
+///
+/// # Panics
+///
+/// When an equation that type checking accepted cannot be lowered, which is a bug.
 pub fn lower_data_specification(data: &DataSpecification) -> Mcrl2DataSpecification {
     let ctx = context(data);
     let spec = data.data_specification();
     let system = data.system_defined_specification();
     let encoding = data.number_encoding();
 
-    // `@NatPair`/`@word` share `spec.sort_declarations` with the user's own sorts (folded in by
-    // `DataSpecification::from_untyped_with` so they get a real `SortId` from the same pass), but
-    // the lowered aterm's own `sorts()` must stay exactly what the user declared: the mCRL2 toolset
-    // never declares them as a `sort` in its own output either, treating them as an implementation
-    // detail baked into `Nat`/`@word`'s own constructor and mapping signatures instead. Told apart
-    // by the reserved `@`-name convention system-generated declarations use, the same one
-    // `typing_info::sort_declaration_by_id` relies on.
+    // System sorts such as `@NatPair` are declared next to the user's sorts, but the mCRL2 toolset
+    // does not list them as sorts either.
     let sorts: Vec<BasicSort> = spec
         .sort_declarations
         .iter()
@@ -925,9 +862,6 @@ pub fn lower_data_specification(data: &DataSpecification) -> Mcrl2DataSpecificat
         .iter()
         .map(|decl| {
             let id = decl.id.expect("assign_declaration_ids ran before lowering");
-            // `build_signature` resolved and interned every declaration sort
-            // during `from_untyped`, so the sort is already in the context;
-            // reading it keeps lowering an immutable pass over the context.
             let sort_id = ctx
                 .sort_of_constructor
                 .get(&id)
@@ -973,18 +907,12 @@ pub fn lower_data_specification(data: &DataSpecification) -> Mcrl2DataSpecificat
             .collect();
         for eqn in &eqn_spec.equations {
             let equation_id = eqn.id.expect("assign_declaration_ids ran before lowering");
-            // `check_equations` inferred and cached every user equation during
-            // `from_untyped`, so the typing is read straight from the context —
-            // the same immutable-read pattern as the constructor/map sorts above.
             let typing = ctx
                 .equation_typing
                 .get(&(eqn_spec_id, equation_id))
                 .expect("equation typings are all resolved during from_untyped")
                 .as_ref()
                 .expect("a well-typed specification has no equation inference errors");
-            // Sort inference already accepted this equation, so `None` means `Lowering`
-            // is missing a construct it supports: an internal bug, and a hard
-            // failure rather than a silently dropped rewrite rule.
             let lowered = lower_equation(ctx, spec, typing, eqn.condition.as_ref(), &eqn.lhs, &eqn.rhs, encoding)
                 .unwrap_or_else(|| panic!("user equation '{eqn}' passed sort inference but failed lowering"));
             equations.push(DataEquation::new(&vars, lowered.condition, lowered.lhs, lowered.rhs));
@@ -1014,9 +942,7 @@ pub fn lower_data_specification(data: &DataSpecification) -> Mcrl2DataSpecificat
         }
     }
 
-    // Every container/function-update/comparison instantiation the specification actually uses,
-    // monomorphized for this call only. The system specification above was already lowered, so
-    // this adds only the instantiations.
+    // The instantiations are computed for this call only and are not stored in `data`.
     let (scratch_ctx, generated) = instantiate_used_templates(data);
 
     for decl in &generated.constructor_declarations {
@@ -1048,7 +974,7 @@ pub fn lower_data_specification(data: &DataSpecification) -> Mcrl2DataSpecificat
             let typing = scratch_ctx
                 .system_equation_typing
                 .get(&(eqn_spec_id, equation_id))
-                .expect("instantiate_system_equations resolved every generated equation's typing above")
+                .expect("generated equation typings are all resolved by instantiate_used_templates")
                 .as_ref()
                 .expect("a well-typed template specializes to a well-typed instantiation");
             let lowered = lower_equation(
@@ -1083,8 +1009,8 @@ mod tests {
     use super::DataExpression;
     use super::LoweredEquation;
     use super::NumberEncoding;
+    use super::decimal_bits_lsb_first;
     use super::decimal_words_lsb_first;
-    use super::lower_bool_literal;
     use super::lower_equation;
     use super::lower_number_literal;
     use super::lower_sort;
@@ -1182,9 +1108,7 @@ mod tests {
             lower_number_literal("5", Sort::Pos, NumberEncoding::Binary).to_string(),
             "@cDub(true, @cDub(false, @c1))"
         );
-        // 255 = 0b11111111 (all-ones): a `Pos` literal built from a decimal
-        // string too large for a machine word exercises the
-        // arbitrary-precision long-division encoding, not just a lookup.
+        // 255 = 0b11111111: eight bits, so seven `@cDub(true, _)` around `@c1`.
         let text = lower_number_literal("255", Sort::Pos, NumberEncoding::Binary).to_string();
         assert_eq!(text.matches("@cDub(true, ").count(), 7, "{text}");
         assert!(text.contains("@c1)"), "{text}");
@@ -1229,6 +1153,29 @@ mod tests {
     /// `2^64` and `2^128` as decimal strings, the first values needing 2 and 3 digits.
     const TWO_POW_64: &str = "18446744073709551616";
     const TWO_POW_128: &str = "340282366920938463463374607431768211456";
+
+    #[test]
+    #[cfg_attr(miri, ignore)] // Test is too slow under miri
+    fn test_leading_zeros_do_not_change_the_value() {
+        assert_eq!(decimal_bits_lsb_first("00"), decimal_bits_lsb_first("0"));
+        assert_eq!(decimal_bits_lsb_first("007"), decimal_bits_lsb_first("7"));
+        for encoding in [NumberEncoding::Binary, NumberEncoding::MachineWord] {
+            for sort in [Sort::Nat, Sort::Int, Sort::Real] {
+                assert_eq!(
+                    lower_number_literal("000", sort, encoding),
+                    lower_number_literal("0", sort, encoding)
+                );
+            }
+            for sort in [Sort::Pos, Sort::Nat, Sort::Int, Sort::Real] {
+                assert_eq!(
+                    lower_number_literal("0042", sort, encoding),
+                    lower_number_literal("42", sort, encoding)
+                );
+            }
+        }
+        let equation = lower("map n: Nat; eqn n = 00;").expect("00 is a Nat literal");
+        assert_eq!(equation.rhs.to_string(), "@c0");
+    }
 
     #[test]
     #[cfg_attr(miri, ignore)] // Test is too slow under miri
@@ -1319,13 +1266,6 @@ mod tests {
         let pos = lower_number_literal("1", Sort::Pos, NumberEncoding::MachineWord);
         let widened = numeric_coerce(pos, Sort::Pos, Sort::Nat, NumberEncoding::MachineWord);
         assert_eq!(widened.to_string(), "Pos2Nat(@most_significant_digit(1))");
-    }
-
-    #[cfg_attr(miri, ignore)] // Test is too slow under miri
-    #[test]
-    fn test_bool_literals() {
-        assert_eq!(lower_bool_literal(true).to_string(), "true");
-        assert_eq!(lower_bool_literal(false).to_string(), "false");
     }
 
     #[test]
@@ -1613,8 +1553,7 @@ mod tests {
     #[test]
     #[cfg_attr(miri, ignore)] // Test is too slow under miri
     fn test_builtin_arithmetic_op() {
-        // `+` is a system-declared op (`NameTarget::Op` after overload resolution against
-        // the basic-sort system signature), but verifies that arithmetic resolves.
+        // `+` resolves to the `Nat` overload of the system signature.
         let equation =
             lower("map n: Nat # Nat -> Nat; var a: Nat; b: Nat; eqn n(a, b) = a + b;").expect("arithmetic lowers");
         assert_eq!(equation.rhs.to_string(), "+(a, b)");
@@ -1623,21 +1562,18 @@ mod tests {
     #[test]
     #[cfg_attr(miri, ignore)] // Test is too slow under miri
     fn test_builtin_polymorphic_container_op() {
-        // `in` is a POLYMORPHIC_SIGNATURE op (`NameTarget::Builtin`) whose
-        // inferred sort is the concrete instantiation; the lowered term embeds
-        // that sort directly.
+        // `in` is a polymorphic builtin; the lowered term carries its instantiated sort.
         let equation = lower("map b: Nat # Set(Nat) -> Bool; var n: Nat; s: Set(Nat); eqn b(n, s) = n in s;")
-            .expect("container op lowers with step 3 fix");
+            .expect("container op lowers");
         assert_eq!(equation.rhs.to_string(), "in(n, s)");
     }
 
     #[test]
     #[cfg_attr(miri, ignore)] // Test is too slow under miri
     fn test_builtin_func_update() {
-        // `@func_update` is lowered by lower.rs to an Application; with the
-        // step-3 fix its Builtin target uses the inferred sort directly.
+        // Desugaring turns `f[n -> true]` into an application of `@func_update`.
         let equation = lower("map f: Nat -> Bool; map g: Nat -> Nat -> Bool; var n: Nat; eqn g(n) = f[n -> true];")
-            .expect("@func_update lowers with step 3 fix");
+            .expect("@func_update lowers");
         assert_eq!(equation.rhs.to_string(), "@func_update(f, n, true)");
     }
 }
