@@ -986,7 +986,8 @@ impl<'a> ConstraintGenerator<'a> {
                 self.gen_name(id, node, name, Some(declaration.node), &expr.span)?
             }
             DataExprKind::Number(value) => {
-                let kind = if value == "0" {
+                // The grammar allows leading zeros, so `00` is zero as well.
+                let kind = if value.bytes().all(|digit| digit == b'0') {
                     LitKind::Natural
                 } else {
                     LitKind::Positive
