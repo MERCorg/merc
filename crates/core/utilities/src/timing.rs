@@ -1,17 +1,18 @@
-use std::cell::RefCell;
 use std::collections::HashMap;
 use std::io;
 use std::io::Write;
+use std::sync::Mutex;
 use std::time::Instant;
 
 use log::debug;
 
 /// A timing object to measure the time of different parts of the program. This
-/// is useful for debugging and profiling.
+/// is useful for debugging and profiling. It can be shared between threads, so
+/// that work running on a worker pool can be measured too.
 #[derive(Default)]
 pub struct Timing {
     /// Stores the results of finished timers.
-    results: RefCell<Vec<(String, f32)>>,
+    results: Mutex<Vec<(String, f32)>>,
 }
 
 /// Aggregated timing summary for a named timer.
@@ -29,7 +30,7 @@ impl Timing {
     #[must_use]
     pub fn new() -> Self {
         Self {
-            results: RefCell::new(Vec::new()),
+            results: Mutex::new(Vec::new()),
         }
     }
 
@@ -45,14 +46,17 @@ impl Timing {
         debug!("Time {}: {:.3}s", name, time);
 
         // Register the result.
-        self.results.borrow_mut().push((name.to_string(), time));
+        self.results
+            .lock()
+            .expect("timing results lock is never poisoned")
+            .push((name.to_string(), time));
         result
     }
 
     /// Aggregate results by name and compute (min, max, avg, count, total) for each.
     fn aggregate_results(&self) -> Vec<Aggregate> {
         let mut map: HashMap<String, Aggregate> = HashMap::new();
-        for (name, time) in self.results.borrow().iter() {
+        for (name, time) in self.results.lock().expect("timing results lock is never poisoned").iter() {
             map.entry(name.clone())
                 .and_modify(|ag| {
                     ag.count += 1;
