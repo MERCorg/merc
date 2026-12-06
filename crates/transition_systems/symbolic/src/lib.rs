@@ -13,6 +13,7 @@ mod symbolic_lps;
 mod symbolic_lps_explore;
 mod util;
 mod variable_order;
+mod wes_variable_order;
 
 #[cfg(test)]
 mod random_symbolic_lts;
@@ -105,3 +106,4 @@ pub use variable_order::Order;
 pub use variable_order::VariableOrder;
 #[cfg(feature = "clap")]
 pub use variable_order::parse_order;
+pub use wes_variable_order::wes_order;
