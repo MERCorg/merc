@@ -1,0 +1,241 @@
+use sylvan_sys as ffi;
+
+use crate::lace::run;
+use crate::lace::run_value;
+
+/// The value type of a single position of an LDD vector.
+pub type Value = u32;
+
+/// The empty set and the set containing only the empty vector, `lddmc_false` and `lddmc_true` in C.
+pub(crate) const LDD_FALSE: ffi::MDD = 0;
+pub(crate) const LDD_TRUE: ffi::MDD = 1;
+
+/// A set of vectors of equal length, or a meta description, as a protected node in the Sylvan table.
+///
+/// Equal sets are equal nodes, so [`PartialEq`] and [`Hash`] are constant time.
+#[derive(Debug, Hash, PartialEq, Eq)]
+pub struct Ldd {
+    id: ffi::MDD,
+}
+
+impl Ldd {
+    /// Protects `id`.
+    ///
+    /// Must be called on a Lace worker if `id` was just computed, see the safety section of the crate documentation.
+    pub(crate) fn new(id: ffi::MDD) -> Ldd {
+        // SAFETY: `id` is a valid node, `lddmc_ref` only touches the reference table.
+        Ldd {
+            id: unsafe { ffi::lddmc_ref(id) },
+        }
+    }
+
+    /// Returns the union `self ∪ other`.
+    pub fn union(&self, other: &Ldd) -> Ldd {
+        // SAFETY: Both operands are protected by `self` and `other`.
+        run(|| unsafe { ffi::lddmc_union(self.id, other.id) })
+    }
+
+    /// Returns the intersection `self ∩ other`.
+    pub fn intersection(&self, other: &Ldd) -> Ldd {
+        // SAFETY: See `union`.
+        run(|| unsafe { ffi::lddmc_intersect(self.id, other.id) })
+    }
+
+    /// Returns the difference `self ∖ other`.
+    pub fn difference(&self, other: &Ldd) -> Ldd {
+        // SAFETY: See `union`.
+        run(|| unsafe { ffi::lddmc_minus(self.id, other.id) })
+    }
+
+    /// Projects the vectors onto the positions kept by `meta`, see [`Sylvan::projection_meta`](crate::Sylvan::projection_meta).
+    pub fn project(&self, meta: &Ldd) -> Ldd {
+        // SAFETY: See `union`.
+        run(|| unsafe { ffi::lddmc_project(self.id, meta.id) })
+    }
+
+    /// Returns the vectors reachable in one step from `self` through the relation `rel`, see
+    /// [`Sylvan::relation_meta`](crate::Sylvan::relation_meta).
+    pub fn relational_successors(&self, rel: &Ldd, meta: &Ldd) -> Ldd {
+        // SAFETY: See `union`.
+        run(|| unsafe { ffi::lddmc_relprod(self.id, rel.id, meta.id) })
+    }
+
+    /// Returns the vectors in `universe` from which `self` is reachable in one step through `rel`.
+    pub fn relational_predecessors(&self, rel: &Ldd, meta: &Ldd, universe: &Ldd) -> Ldd {
+        // SAFETY: See `union`.
+        run(|| unsafe { ffi::lddmc_relprev(self.id, rel.id, meta.id, universe.id) })
+    }
+
+    /// Returns true iff this is the empty set.
+    pub fn is_empty(&self) -> bool {
+        self.id == LDD_FALSE
+    }
+
+    /// Returns the number of vectors as a floating point number, which is approximate for large sets.
+    pub fn len(&self) -> f64 {
+        // SAFETY: Protected by `self`.
+        run_value(|| unsafe { ffi::sylvan_sys_lddmc_satcount(self.id) })
+    }
+
+    /// Returns the number of nodes of the diagram.
+    pub fn node_count(&self) -> usize {
+        // SAFETY: Protected by `self`.
+        unsafe { ffi::lddmc_nodecount(self.id) }
+    }
+
+    /// Returns the value of the root node, and the sets of its `down` and `right` children, or
+    /// `None` for the empty set and the empty vector.
+    ///
+    /// The `down` set holds the suffixes of the vectors that start with the value, and `right` the
+    /// vectors that start with another (larger) value.
+    pub fn node(&self) -> Option<(Value, Ldd, Ldd)> {
+        if self.id <= LDD_TRUE {
+            return None;
+        }
+
+        // SAFETY: The children of a protected node are alive; we reference them before returning.
+        unsafe {
+            Some((
+                ffi::lddmc_getvalue(self.id),
+                Ldd::new(ffi::lddmc_getdown(self.id)),
+                Ldd::new(ffi::lddmc_getright(self.id)),
+            ))
+        }
+    }
+
+    /// Calls `callback` for every vector in the set, in lexicographic order.
+    ///
+    /// Runs on the calling thread and not on a Lace worker, so the callback may panic or block.
+    pub fn for_each_vector<F: FnMut(&[Value])>(&self, mut callback: F) {
+        visit(self.id, &mut Vec::new(), &mut callback);
+    }
+}
+
+/// Enumerates the vectors of the node `root`, which must be kept alive by the caller.
+fn visit<F: FnMut(&[Value])>(root: ffi::MDD, prefix: &mut Vec<Value>, callback: &mut F) {
+    let mut current = root;
+    // SAFETY: All nodes that are reachable from a protected node are alive, and reading them does
+    // not allocate, so no garbage collection can start.
+    unsafe {
+        while current > LDD_TRUE {
+            prefix.push(ffi::lddmc_getvalue(current));
+            visit(ffi::lddmc_getdown(current), prefix, callback);
+            prefix.pop();
+            current = ffi::lddmc_getright(current);
+        }
+    }
+    if current == LDD_TRUE {
+        callback(prefix);
+    }
+}
+
+impl Clone for Ldd {
+    fn clone(&self) -> Ldd {
+        Ldd::new(self.id)
+    }
+}
+
+impl Drop for Ldd {
+    fn drop(&mut self) {
+        // SAFETY: Every `Ldd` owns exactly one reference.
+        unsafe { ffi::lddmc_deref(self.id) }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::panic::AssertUnwindSafe;
+
+    use crate::Ldd;
+    use crate::Sylvan;
+    use crate::SylvanConfig;
+    use crate::Value;
+
+    /// A small table, such that the tests below trigger garbage collection.
+    fn sylvan() -> Sylvan {
+        Sylvan::initialise(&SylvanConfig {
+            workers: 2,
+            memory_cap: 64 << 20,
+            ..Default::default()
+        })
+    }
+
+    fn vectors(set: &Ldd) -> Vec<Vec<Value>> {
+        let mut result = Vec::new();
+        set.for_each_vector(|vector| result.push(vector.to_vec()));
+        result
+    }
+
+    #[test]
+    #[cfg_attr(miri, ignore)]
+    fn test_basic_operations() {
+        let sylvan = sylvan();
+        let a = sylvan.singleton(&[1, 2]);
+        let b = sylvan.singleton(&[1, 3]);
+
+        let union = a.union(&b);
+        assert_eq!(vectors(&union), vec![vec![1, 2], vec![1, 3]]);
+        assert_eq!(union.len(), 2.0);
+        assert!(union.difference(&union).is_empty());
+        assert!(union.intersection(&a) == a);
+        assert!(sylvan.empty_set().is_empty());
+        assert_eq!(vectors(&sylvan.empty_vector()), vec![Vec::<Value>::new()]);
+
+        let (value, down, right) = union.node().unwrap();
+        assert_eq!(value, 1);
+        assert_eq!(vectors(&down), vec![vec![2], vec![3]]);
+        assert!(right.is_empty());
+    }
+
+    #[test]
+    #[cfg_attr(miri, ignore)]
+    fn test_panic_in_callback_is_propagated() {
+        let sylvan = sylvan();
+        let set = sylvan.singleton(&[1]);
+        let result = std::panic::catch_unwind(AssertUnwindSafe(|| set.for_each_vector(|_| panic!("callback"))));
+        assert!(result.is_err());
+    }
+
+    /// Builds many sets that are not kept alive, to force the table to collect garbage, and checks
+    /// that the sets that are kept survive.
+    #[test]
+    #[cfg_attr(miri, ignore)]
+    fn test_garbage_collection_keeps_referenced_sets() {
+        let sylvan = sylvan();
+        let kept = (0..200u32).fold(sylvan.empty_set(), |set, i| {
+            set.union(&sylvan.singleton(&[i % 7, i % 11, i % 13, i]))
+        });
+        let expected = vectors(&kept);
+
+        for round in 0..300u32 {
+            let mut garbage = sylvan.empty_set();
+            for i in 0..300u32 {
+                garbage = garbage.union(&sylvan.singleton(&[round, i, i * round, i ^ round]));
+            }
+            assert!(!garbage.is_empty());
+        }
+
+        assert_eq!(vectors(&kept), expected);
+    }
+
+    #[test]
+    #[cfg_attr(miri, ignore)]
+    fn test_concurrent_use() {
+        let sylvan = sylvan();
+        let results: Vec<_> = std::thread::scope(|scope| {
+            let handles: Vec<_> = (0..4u32)
+                .map(|thread| {
+                    scope.spawn(move || {
+                        let mut set = sylvan.empty_set();
+                        for i in 0..2000u32 {
+                            set = set.union(&sylvan.singleton(&[thread, i % 50, i]));
+                        }
+                        set.len()
+                    })
+                })
+                .collect();
+            handles.into_iter().map(|handle| handle.join().unwrap()).collect()
+        });
+        assert_eq!(results, vec![2000.0; 4]);
+    }
+}
