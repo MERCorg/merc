@@ -1,0 +1,138 @@
+use std::sync::OnceLock;
+
+use sylvan_sys as ffi;
+
+use crate::Ldd;
+use crate::Value;
+use crate::lace::run;
+use crate::ldd::LDD_FALSE;
+use crate::ldd::LDD_TRUE;
+
+/// The meta value that ends a projection and quantifies the remaining positions.
+const PROJECT_END: Value = u32::MAX - 1;
+
+/// Settings for [`Sylvan::initialise`].
+#[derive(Clone, Debug)]
+pub struct SylvanConfig {
+    /// The number of Lace workers, or zero to use one per available core.
+    pub workers: u32,
+    /// The maximum amount of memory in bytes that the node table and operation cache may use.
+    pub memory_cap: usize,
+    /// The ratio between the sizes of the node table and the operation cache, see `sylvan_set_limits`.
+    pub table_ratio: i32,
+    /// The initial size of the tables relative to the maximum, as a power of two, see `sylvan_set_limits`.
+    pub initial_ratio: i32,
+}
+
+impl Default for SylvanConfig {
+    fn default() -> Self {
+        Self {
+            workers: 0,
+            memory_cap: 1 << 30,
+            table_ratio: 1,
+            initial_ratio: 5,
+        }
+    }
+}
+
+static INITIALISED: OnceLock<SylvanConfig> = OnceLock::new();
+
+/// A token that proves that Sylvan has been started, which is required to create an [`Ldd`].
+#[derive(Clone, Copy, Debug)]
+pub struct Sylvan {
+    _private: (),
+}
+
+impl Sylvan {
+    /// Starts Lace and Sylvan, if that has not happened yet in this process.
+    ///
+    /// Sylvan cannot be restarted, so when it is already running `config` is ignored. Use
+    /// [`Sylvan::config`] to inspect the configuration that is in effect.
+    pub fn initialise(config: &SylvanConfig) -> Sylvan {
+        INITIALISED.get_or_init(|| {
+            // SAFETY: Called once, guarded by the `OnceLock`, and in the order that Sylvan requires.
+            unsafe {
+                ffi::lace_start(config.workers, 0);
+                ffi::sylvan_set_limits(config.memory_cap, config.table_ratio, config.initial_ratio);
+                ffi::sylvan_init_package();
+                ffi::sylvan_init_ldd();
+            }
+            config.clone()
+        });
+
+        Sylvan { _private: () }
+    }
+
+    /// Returns the configuration that was used to start Sylvan.
+    pub fn config(&self) -> &'static SylvanConfig {
+        INITIALISED.get().expect("a Sylvan token implies initialisation")
+    }
+
+    /// The empty set `∅`, which contains no vectors.
+    pub fn empty_set(&self) -> Ldd {
+        Ldd::new(LDD_FALSE)
+    }
+
+    /// The set `{ ⟨⟩ }` that contains only the empty vector.
+    pub fn empty_vector(&self) -> Ldd {
+        Ldd::new(LDD_TRUE)
+    }
+
+    /// Returns the set `{ vector }`.
+    pub fn singleton(&self, vector: &[Value]) -> Ldd {
+        let mut values = vector.to_vec();
+        // SAFETY: `values` is a valid buffer of `values.len()` elements for the duration of the call.
+        run(|| unsafe { ffi::lddmc_cube(values.as_mut_ptr(), values.len()) })
+    }
+
+    /// Returns the meta LDD for [`Ldd::project`] that keeps exactly the positions in `keep`.
+    pub fn projection_meta(&self, keep: &[usize]) -> Ldd {
+        let length = keep.iter().max().map_or(0, |max| max + 1);
+        let mut meta: Vec<Value> = (0..length).map(|i| Value::from(keep.contains(&i))).collect();
+        meta.push(PROJECT_END);
+        self.singleton(&meta)
+    }
+
+    /// Returns the meta LDD for [`Ldd::relational_successors`] and [`Ldd::relational_predecessors`].
+    ///
+    /// Positions in both `read` and `write` occupy two levels of the relation, `[read, write]`,
+    /// positions in only one of them a single level, and other positions none.
+    ///
+    /// Returns the meta and the levels in the relation of the read and written positions.
+    pub fn relation_meta(&self, read: &[usize], write: &[usize]) -> (Ldd, Vec<usize>, Vec<usize>) {
+        let length = read.iter().chain(write).max().map_or(0, |max| max + 1);
+
+        let mut meta = Vec::new();
+        let mut read_levels = Vec::new();
+        let mut write_levels = Vec::new();
+        for i in 0..length {
+            match (read.contains(&i), write.contains(&i)) {
+                (true, true) => {
+                    read_levels.push(meta.len());
+                    write_levels.push(meta.len() + 1);
+                    meta.extend([META_READ, META_WRITE]);
+                }
+                (true, false) => {
+                    read_levels.push(meta.len());
+                    meta.push(META_ONLY_READ);
+                }
+                (false, true) => {
+                    write_levels.push(meta.len());
+                    meta.push(META_ONLY_WRITE);
+                }
+                (false, false) => meta.push(META_SKIP),
+            }
+        }
+
+        meta.push(META_END);
+        (self.singleton(&meta), read_levels, write_levels)
+    }
+}
+
+const META_SKIP: Value = 0;
+const META_READ: Value = 1;
+const META_WRITE: Value = 2;
+const META_ONLY_READ: Value = 3;
+const META_ONLY_WRITE: Value = 4;
+/// Ends a relation meta: the remaining positions are not in the relation. `lddmc_relprev` requires it.
+const META_END: Value = u32::MAX;
