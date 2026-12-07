@@ -38,6 +38,7 @@ use crate::check_no_system_function_redeclaration;
 use crate::check_products_within_domains;
 use crate::check_system_specification;
 use crate::desugar_structured_sorts;
+use crate::find_anonymous_struct;
 use crate::function_update_arities;
 use crate::hoist_anonymous_structs;
 use crate::infer_expression;
@@ -72,6 +73,10 @@ pub struct DataSpecification {
     system: UntypedDataSpecification,
     context: TypeCheckContext,
 
+    /// Sorts for which the system-defined part is generated although no declaration of `spec`
+    /// needs to mention them, resolved against `sorts`.
+    context_sorts: Vec<SortExpression>,
+
     encoding: NumberEncoding,
     /// Every sort-name reference in `spec`'s own declarations.
     sort_references: Vec<typing_info::SortReference>,
@@ -95,7 +100,36 @@ impl DataSpecification {
     /// `sources` accumulates the system-defined (Appendix-B) content this generates as virtual
     /// documents, and resolve %import directives correctly.
     pub fn from_untyped_with(
+        spec: UntypedDataSpecification,
+        encoding: NumberEncoding,
+        sources: &mut SourceMap,
+    ) -> Result<Self, WellTypedError> {
+        Self::with_context_sorts(spec, Vec::new(), encoding, sources)
+    }
+
+    /// As [`Self::from_untyped_with`], but the system-defined part also covers `context_sorts`, as
+    /// if each of them occurred in a declaration of `spec`. These are the sorts of the terms that
+    /// are used together with the specification, such as the process parameters of a linear
+    /// process whose data specification was read from a file, which mCRL2 calls the context sorts.
+    ///
+    /// # Postconditions
+    ///
+    /// - The result is that of [`Self::from_untyped_with`] for `spec`, except that the
+    ///   system-defined part, and the instances that lowering generates, additionally include the
+    ///   container, function-update and comparison instances of the normal form of every sort of
+    ///   `context_sorts` and of the sorts these need (a `Set(S)` needs `FSet(S)`), exactly as for
+    ///   a sort that occurs in a declaration of `spec` (mCRL2 book, Appendix B). The context sorts
+    ///   are normalised against the aliases of `spec` like its declarations, so an alias name in
+    ///   a context sort gives the same instances as the sort it stands for.
+    ///
+    /// # Errors
+    ///
+    /// As [`Self::from_untyped_with`], and also when a sort of `context_sorts` names a sort that is
+    /// neither declared in `spec` nor a system sort, or contains an inline structured sort, which
+    /// has no name to be referred to by.
+    pub fn with_context_sorts(
         mut spec: UntypedDataSpecification,
+        context_sorts: Vec<SortExpression>,
         encoding: NumberEncoding,
         sources: &mut SourceMap,
     ) -> Result<Self, WellTypedError> {
@@ -144,6 +178,18 @@ impl DataSpecification {
         let sorts = resolve_sort_ids(&mut spec)?;
         debug!("resolved {} sort name(s)", sorts.len());
 
+        let mut context_sorts = context_sorts
+            .iter()
+            .map(|sort| {
+                if find_anonymous_struct(sort).is_some() {
+                    return Err(WellTypedError::Custom(
+                        format!("The context sort {sort} contains an unnamed structured sort").into(),
+                    ));
+                }
+                resolve_sort_id(&flatten_function_sorts(sort), &sorts)
+            })
+            .collect::<Result<Vec<_>, _>>()?;
+
         // Resolve the same sort names in `system` as were resolved in `spec`.
         apply_sorts_in_spec(&mut system, |sort| resolve_sort_id(sort, &sorts))?;
 
@@ -187,7 +233,7 @@ impl DataSpecification {
 
         // Expand aliases to a canonical form now that they are known to be
         // acyclic.
-        normalize_sorts(&mut spec);
+        normalize_sorts(&mut spec, &mut context_sorts);
         debug!("normalized alias indirection");
 
         // Additional well-typedness checks over the normalized spec.
@@ -245,7 +291,7 @@ impl DataSpecification {
 
         // Every distinct function-update arity `spec` declares gets its own
         // generic template.
-        let mut function_update_arities_needed = function_update_arities(&spec);
+        let mut function_update_arities_needed = function_update_arities(&spec, &context_sorts);
         function_update_arities_needed.insert(1);
         for arity in function_update_arities_needed {
             typecheck_function_update_template(&mut context, sources, arity)?;
@@ -285,6 +331,7 @@ impl DataSpecification {
             sorts,
             system,
             context,
+            context_sorts,
             encoding,
             sort_references,
             declaration_index,
@@ -294,6 +341,12 @@ impl DataSpecification {
     /// The number encoding this specification was built with.
     pub fn number_encoding(&self) -> NumberEncoding {
         self.encoding
+    }
+
+    /// The sorts for which the system-defined part is generated in addition to those that occur
+    /// in [`Self::data_specification`], resolved; see [`Self::with_context_sorts`].
+    pub(crate) fn context_sorts(&self) -> &[SortExpression] {
+        &self.context_sorts
     }
 
     /// The resolved data specification.

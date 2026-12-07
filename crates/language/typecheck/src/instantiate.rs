@@ -312,6 +312,7 @@ pub(crate) fn comparison_operator_equations(
 pub(crate) fn build_system_defined_specification(
     sources: &mut SourceMap,
     spec: &UntypedDataSpecification,
+    context_sorts: &[SortExpression],
     basics: UntypedDataSpecification,
     encoding: NumberEncoding,
 ) -> (UntypedDataSpecification, Vec<TemplateInstantiation>) {
@@ -319,8 +320,9 @@ pub(crate) fn build_system_defined_specification(
 
     let mut container_worklist = Vec::new();
     // Seed from the user specification, including its function sorts.
-    collect_system_sorts_in_spec(
+    collect_used_sorts(
         spec,
+        context_sorts,
         &mut container_worklist,
         SortCollectionMode::ContainersAndFunctions,
     );
@@ -335,7 +337,7 @@ pub(crate) fn build_system_defined_specification(
     );
 
     let mut comparison_worklist = Vec::new();
-    collect_system_sorts_in_spec(spec, &mut comparison_worklist, SortCollectionMode::Every);
+    collect_used_sorts(spec, context_sorts, &mut comparison_worklist, SortCollectionMode::Every);
     instantiations.extend(merge_generated(
         sources,
         &mut result,
@@ -508,6 +510,7 @@ pub(crate) fn extend_system_with_inferred_sorts(
     sources: &mut SourceMap,
     ctx: &TypeCheckContext,
     spec: &UntypedDataSpecification,
+    context_sorts: &[SortExpression],
     system: &UntypedDataSpecification,
     encoding: NumberEncoding,
 ) -> (UntypedDataSpecification, Vec<TemplateInstantiation>) {
@@ -516,7 +519,12 @@ pub(crate) fn extend_system_with_inferred_sorts(
     // Reconstruct the set of container sorts `system` already covers.
     let mut container_seen: HashSet<SortExpression> = HashSet::new();
     let mut container_covered = Vec::new();
-    collect_system_sorts_in_spec(spec, &mut container_covered, SortCollectionMode::ContainersAndFunctions);
+    collect_used_sorts(
+        spec,
+        context_sorts,
+        &mut container_covered,
+        SortCollectionMode::ContainersAndFunctions,
+    );
     expand_sorts(
         sources,
         container_covered,
@@ -560,7 +568,7 @@ pub(crate) fn extend_system_with_inferred_sorts(
     // containers/functions)...
     let mut comparison_seen: HashSet<SortExpression> = HashSet::new();
     let mut comparison_covered = Vec::new();
-    collect_system_sorts_in_spec(spec, &mut comparison_covered, SortCollectionMode::Every);
+    collect_used_sorts(spec, context_sorts, &mut comparison_covered, SortCollectionMode::Every);
     expand_sorts(
         sources,
         comparison_covered,
@@ -647,6 +655,21 @@ fn resolved_sort_to_syntax(
             let name = ctx.sort_name(spec, *def)?;
             Some(SortExpressionKind::Resolved(name.to_string(), *def).into())
         }
+    }
+}
+
+/// As [collect_system_sorts_in_spec], and also collects the system-defined sorts in
+/// `context_sorts`, the sorts that are used together with `spec` without occurring in it (see
+/// [`DataSpecification::with_context_sorts`]).
+pub(crate) fn collect_used_sorts(
+    spec: &UntypedDataSpecification,
+    context_sorts: &[SortExpression],
+    out: &mut Vec<SortExpression>,
+    mode: SortCollectionMode,
+) {
+    collect_system_sorts_in_spec(spec, out, mode);
+    for sort in context_sorts {
+        collect_system_sorts(sort, out, mode);
     }
 }
 
@@ -799,6 +822,7 @@ fn collect_system_sorts(sort: &SortExpression, out: &mut Vec<SortExpression>, mo
 #[cfg_attr(not(feature = "internal"), allow(dead_code))]
 pub fn instantiate_used_templates(data: &DataSpecification) -> (TypeCheckContext, UntypedDataSpecification) {
     let spec = data.data_specification();
+    let context_sorts = data.context_sorts();
     let encoding = data.number_encoding();
     let mut scratch_ctx = data.context().clone();
     let mut scratch_sources = SourceMap::new();
@@ -814,11 +838,18 @@ pub fn instantiate_used_templates(data: &DataSpecification) -> (TypeCheckContext
     let (generated, mut instantiations) = build_system_defined_specification(
         &mut scratch_sources,
         spec,
+        context_sorts,
         UntypedDataSpecification::default(),
         encoding,
     );
-    let (mut generated, more_instantiations) =
-        extend_system_with_inferred_sorts(&mut scratch_sources, &scratch_ctx, spec, &generated, encoding);
+    let (mut generated, more_instantiations) = extend_system_with_inferred_sorts(
+        &mut scratch_sources,
+        &scratch_ctx,
+        spec,
+        context_sorts,
+        &generated,
+        encoding,
+    );
     instantiations.extend(more_instantiations);
 
     resolve_data_specification_variables(&mut generated);
@@ -1033,6 +1064,7 @@ mod tests {
         build_system_defined_specification(
             &mut sources,
             &UntypedDataSpecification::parse(text).unwrap(),
+            &[],
             basics,
             NumberEncoding::Binary,
         )

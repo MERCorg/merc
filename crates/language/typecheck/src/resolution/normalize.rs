@@ -23,7 +23,10 @@ use crate::apply_sorts_in_spec;
 ///
 /// Terminates on every specification that
 /// [`check_aliases`](super::alias::check_aliases) accepts.
-pub(crate) fn normalize_sorts(spec: &mut UntypedDataSpecification) {
+///
+/// Also normalizes `extra` against the aliases of `spec`; its sorts must be resolved against the
+/// same sort names as `spec`.
+pub(crate) fn normalize_sorts(spec: &mut UntypedDataSpecification, extra: &mut [SortExpression]) {
     // Clone the alias right-hand sides so the rewrite can borrow `spec` mutably
     // while still consulting the alias map.
     let alias_map: HashMap<SortId, SortExpression> = spec
@@ -32,16 +35,21 @@ pub(crate) fn normalize_sorts(spec: &mut UntypedDataSpecification) {
         .filter_map(|decl| Some((decl.id.expect("Name must have been resolved"), decl.expr.clone()?)))
         .collect();
 
-    apply_sorts_in_spec(spec, |sort| -> Result<_, Infallible> {
+    let normalize = |sort: &SortExpression| {
         let result = normalize_sort(sort, &alias_map, &mut Vec::new());
 
         if result != *sort {
             debug!("normalize: sort '{sort}' expanded to '{result}'");
         }
 
-        Ok(result)
-    })
-    .expect("normalization never fails");
+        result
+    };
+
+    apply_sorts_in_spec(spec, |sort| -> Result<_, Infallible> { Ok(normalize(sort)) })
+        .expect("normalization never fails");
+    for sort in extra {
+        *sort = normalize(sort);
+    }
 }
 
 /// Recursively normalizes a single sort against the alias map. `visited` holds

@@ -258,8 +258,13 @@ mod tests {
         .unwrap();
         let mut sources = SourceMap::new();
         let basics = basic_sort_data_specification(&mut sources, NumberEncoding::Binary);
-        let (mut system, _) =
-            build_system_defined_specification(&mut sources, spec.data_specification(), basics, NumberEncoding::Binary);
+        let (mut system, _) = build_system_defined_specification(
+            &mut sources,
+            spec.data_specification(),
+            &[],
+            basics,
+            NumberEncoding::Binary,
+        );
         // Unlike the real lowering-time call (which seeds the worklist empty, since `basics`'s
         // own content is resolved separately — see `ir::mcrl2_lowering`), this seeds it with the
         // real `basics` to also exercise `|>`'s own container-template output, so `system` here

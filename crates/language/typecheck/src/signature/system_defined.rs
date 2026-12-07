@@ -1,12 +1,13 @@
 use std::collections::BTreeSet;
 use std::collections::HashSet;
 
+use merc_syntax::SortExpression;
 use merc_syntax::SortExpressionKind;
 use merc_syntax::UntypedDataSpecification;
 
 use crate::SortCollectionMode;
 use crate::WellTypedError;
-use crate::collect_system_sorts_in_spec;
+use crate::collect_used_sorts;
 use crate::is_system_generated_name;
 use crate::polymorphic_operator_names;
 
@@ -55,11 +56,19 @@ pub(crate) fn check_no_system_function_redeclaration(
     Ok(())
 }
 
-/// Every distinct function-update arity `spec` needs.
-pub(crate) fn function_update_arities(spec: &UntypedDataSpecification) -> BTreeSet<usize> {
+/// Every distinct function-update arity `spec` and `context_sorts` need.
+pub(crate) fn function_update_arities(
+    spec: &UntypedDataSpecification,
+    context_sorts: &[SortExpression],
+) -> BTreeSet<usize> {
     let mut worklist = Vec::new();
 
-    collect_system_sorts_in_spec(spec, &mut worklist, SortCollectionMode::ContainersAndFunctions);
+    collect_used_sorts(
+        spec,
+        context_sorts,
+        &mut worklist,
+        SortCollectionMode::ContainersAndFunctions,
+    );
     worklist
         .into_iter()
         .filter_map(|sort| match &sort.node {
