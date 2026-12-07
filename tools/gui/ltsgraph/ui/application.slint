@@ -54,6 +54,15 @@ export component Application inherits Window {
     /// Used to quit the application.
     pure callback quit();
 
+    /// The names of the render backends, in the order of their indices.
+    in property <[string]> backend_names;
+
+    /// The index of the active render backend, set by the Rust side once a switch has completed.
+    in property <int> active_backend: 0;
+
+    /// Requests the render backend with the given index.
+    callback select_backend(index: int);
+
     MenuBar {
         Menu {
             title: @tr("File");
@@ -66,6 +75,20 @@ export component Application inherits Window {
             MenuItem {
                 title: @tr("Exit");
                 activated => { quit(); }
+            }
+        }
+
+        Menu {
+            title: @tr("View");
+
+            Menu {
+                title: @tr("Renderer");
+
+                for name[index] in backend_names: MenuItem {
+                    title: name;
+                    checked: index == active_backend;
+                    activated => { select_backend(index); }
+                }
             }
         }
 

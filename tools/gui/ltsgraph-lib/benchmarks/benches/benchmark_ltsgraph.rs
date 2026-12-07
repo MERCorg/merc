@@ -5,47 +5,43 @@ use criterion::Criterion;
 use criterion::criterion_group;
 use criterion::criterion_main;
 use merc_lts::read_aut;
+use merc_ltsgraph_lib::BackendKind;
 use merc_ltsgraph_lib::GraphLayout;
-use merc_ltsgraph_lib::SkiaRenderer;
-use merc_ltsgraph_lib::VelloCpuRenderer;
+use merc_ltsgraph_lib::RenderSettings;
+use merc_ltsgraph_lib::Scene;
 use merc_ltsgraph_lib::Viewer;
-use tiny_skia::Pixmap;
-use tiny_skia::PixmapMut;
 
-/// Render the alternating bit protocol with some settings, using the tiny-skia and vello CPU renderers.
+/// Render the alternating bit protocol with some settings, using the scene construction and the CPU backends.
 pub fn criterion_benchmark_viewer(c: &mut Criterion) {
     let file = include_str!("../../../../../examples/lts/abp.aut");
     let lts = Arc::new(read_aut(file.as_bytes()).unwrap());
 
     let viewer = Viewer::new(lts.clone());
-    let mut skia_renderer = SkiaRenderer::new(lts.clone());
-    let mut vello_cpu_renderer = VelloCpuRenderer::new(lts);
+    let mut scene = Scene::new(lts);
 
-    let mut pixel_buffer = Pixmap::new(800, 600).unwrap();
+    for (name, draw_action_labels) in [("", true), (" (no text)", false)] {
+        let mut settings = RenderSettings {
+            state_radius: 5.0,
+            label_text_size: 14.0,
+            draw_action_labels,
+            ..Default::default()
+        };
+        settings.camera.width = 800;
+        settings.camera.height = 600;
 
-    for (name, draw_actions) in [("", true), (" (no text)", false)] {
-        c.bench_function(&format!("ltsgraph viewer tiny-skia{name}"), |bencher| {
-            bencher.iter(|| {
-                skia_renderer.render(
-                    &mut PixmapMut::from_bytes(pixel_buffer.data_mut(), 800, 600).unwrap(),
-                    &viewer,
-                    draw_actions,
-                    5.0,
-                    0.0,
-                    0.0,
-                    800,
-                    600,
-                    1.0,
-                    14.0,
-                );
-            });
+        c.bench_function(&format!("ltsgraph scene{name}"), |bencher| {
+            bencher.iter(|| black_box(scene.geometry(&viewer, &settings)));
         });
 
-        c.bench_function(&format!("ltsgraph viewer vello cpu{name}"), |bencher| {
-            bencher.iter(|| {
-                black_box(vello_cpu_renderer.render(&viewer, draw_actions, 5.0, 0.0, 0.0, 800, 600, 1.0, 14.0));
+        let frame = scene.geometry(&viewer, &settings);
+        for kind in BackendKind::ALL.into_iter().filter(|kind| !kind.requires_gpu()) {
+            let mut backend = kind.create(None).unwrap();
+            c.bench_function(&format!("ltsgraph viewer {kind}{name}"), |bencher| {
+                bencher.iter(|| {
+                    black_box(backend.render(&frame, &settings.camera).unwrap());
+                });
             });
-        });
+        }
     }
 }
 

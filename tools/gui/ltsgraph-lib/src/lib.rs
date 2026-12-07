@@ -1,20 +1,23 @@
 //!
-//! This library contains various GUI related functionality.
-//!
+//! This library contains the graph layout, scene construction and render backends of ltsgraph.
 //!
 
+mod backends;
+mod camera;
 mod graph_layout;
-mod renderer_femtovg;
-mod renderer_skia;
-mod renderer_vello;
-mod renderer_vello_cpu;
+mod scene;
 mod text_cache;
-mod vello_scene;
 mod viewer;
 
+pub use backends::BackendKind;
+pub use backends::GpuContext;
+pub use backends::RenderBackend;
+pub use camera::Camera;
 pub use graph_layout::GraphLayout;
-pub use renderer_femtovg::FemtovgRenderer;
-pub use renderer_skia::SkiaRenderer;
-pub use renderer_vello::VelloRenderer;
-pub use renderer_vello_cpu::VelloCpuRenderer;
+pub use scene::FrameGeometry;
+pub use scene::Painter;
+pub use scene::RenderSettings;
+pub use scene::Rgba8;
+pub use scene::Scene;
+pub use scene::StateStyle;
 pub use viewer::Viewer;
