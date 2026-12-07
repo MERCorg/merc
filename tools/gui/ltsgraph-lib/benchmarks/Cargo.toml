@@ -12,7 +12,6 @@ merc_lts.workspace = true
 merc_ltsgraph_lib.workspace = true
 
 criterion.workspace = true
-tiny-skia.workspace = true
 rand.workspace = true
 
 [[bench]]

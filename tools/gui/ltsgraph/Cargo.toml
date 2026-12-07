@@ -9,19 +9,16 @@ rust-version.workspace = true
 [dependencies]
 merc_io.workspace = true
 merc_lts = { workspace = true, features = ["clap"]}
-merc_ltsgraph_lib.workspace = true
+merc_ltsgraph_lib = { workspace = true, features = ["clap"] }
 merc_tools.workspace = true
 merc_utilities.workspace = true
 
 clap.workspace = true
 env_logger.workspace = true
+glam.workspace = true
 log.workspace = true
-femtovg.workspace = true
 rfd.workspace = true
 slint.workspace = true
-tiny-skia.workspace = true
-tokio.workspace = true
-wgpu.workspace = true
 
 [build-dependencies]
 slint-build.workspace = true

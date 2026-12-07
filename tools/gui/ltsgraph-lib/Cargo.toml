@@ -6,16 +6,28 @@ edition.workspace = true
 license.workspace = true
 rust-version.workspace = true
 
+[features]
+default = ["gpu"]
+# Derives clap::ValueEnum for BackendKind, so it can be used as a command line argument.
+clap = ["dep:clap"]
+# Enables the GPU render backends (femtovg and vello), which render using wgpu.
+gpu = ["dep:femtovg", "dep:pollster", "dep:vello", "dep:wgpu"]
+
 [dependencies]
 merc_lts.workspace = true
 merc_unsafety.workspace = true
+merc_utilities.workspace = true
 
+clap = { workspace = true, optional = true }
 cosmic-text.workspace = true
-femtovg.workspace = true
 glam.workspace = true
 kurbo.workspace = true
 log.workspace = true
 rand.workspace = true
 tiny-skia.workspace = true
-vello.workspace = true
 vello_cpu.workspace = true
+
+femtovg = { workspace = true, optional = true }
+pollster = { workspace = true, optional = true }
+vello = { workspace = true, optional = true }
+wgpu = { workspace = true, optional = true }

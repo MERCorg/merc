@@ -14,12 +14,16 @@ use std::sync::atomic::Ordering;
 use std::time::Instant;
 
 use clap::Parser;
+use glam::Vec2;
 use log::debug;
 use log::info;
 use log::warn;
 use slint::Image;
+use slint::ModelRc;
 use slint::Rgba8Pixel;
 use slint::SharedPixelBuffer;
+use slint::SharedString;
+use slint::VecModel;
 use slint::invoke_from_event_loop;
 use slint::quit_event_loop;
 
@@ -30,7 +34,10 @@ use merc_lts::LtsFormat;
 use merc_lts::apply_lts;
 use merc_lts::guess_lts_format_from_extension;
 use merc_lts::read_explicit_lts;
+use merc_ltsgraph_lib::BackendKind;
+use merc_ltsgraph_lib::Camera;
 use merc_ltsgraph_lib::GraphLayout;
+use merc_ltsgraph_lib::RenderSettings;
 use merc_ltsgraph_lib::Viewer;
 use merc_tools::VerbosityFlag;
 use merc_tools::Version;
@@ -40,10 +47,7 @@ use merc_utilities::MercError;
 use merc_utilities::Timing;
 
 use merc_ltsgraph::PauseableThread;
-use merc_ltsgraph::RenderSettings;
 use merc_ltsgraph::Renderer;
-use merc_ltsgraph::ViewerType;
-use merc_ltsgraph::init_wgpu;
 use merc_ltsgraph::show_error_dialog;
 
 /// A GUI tool to view labelled transition systems.
@@ -69,9 +73,9 @@ pub struct Cli {
     #[arg(long)]
     lts_format: Option<LtsFormat>,
 
-    /// Change the viewer to CPU or GPU rendering, with either the default or the vello backends.
-    #[arg(long, default_value_t = ViewerType::Cpu, value_enum)]
-    viewer: ViewerType,
+    /// The initial render backend, which can be changed in the View menu.
+    #[arg(long, default_value_t = BackendKind::TinySkia, value_enum)]
+    viewer: BackendKind,
 
     /// Print timing information after loading an LTS.
     #[arg(long)]
@@ -93,6 +97,8 @@ struct State {
     canvas: Arc<Mutex<SharedPixelBuffer<Rgba8Pixel>>>,
     /// Whether the layout simulation is enabled, so layout-parameter changes only restart it while running.
     simulation_enabled: AtomicBool,
+    /// The render backend that the render thread should switch to.
+    requested_backend: Mutex<Option<BackendKind>>,
 }
 
 #[derive(Clone, Default)]
@@ -128,25 +134,24 @@ impl GuiSettings {
     /// rendering the graph.
     pub fn to_render_settings(&self) -> RenderSettings {
         RenderSettings {
-            width: self.width,
-            height: self.height,
+            camera: Camera {
+                translation: Vec2::new(self.view_x, self.view_y),
+                zoom: self.zoom_level,
+                width: self.width,
+                height: self.height,
+            },
             state_radius: self.state_radius,
             label_text_size: self.label_text_size,
             draw_action_labels: self.draw_action_labels,
-            zoom_level: self.zoom_level,
-            view_x: self.view_x,
-            view_y: self.view_y,
         }
     }
 }
 
-// Initialize a tokio runtime for async calls
-#[tokio::main(flavor = "current_thread")]
-async fn main() -> ExitCode {
-    report_error(run().await)
+fn main() -> ExitCode {
+    report_error(run())
 }
 
-async fn run() -> Result<(), MercError> {
+fn run() -> Result<(), MercError> {
     // Attach the standard output to the command line.
     let _console = init_console()?;
 
@@ -162,13 +167,6 @@ async fn run() -> Result<(), MercError> {
         return Ok(());
     }
 
-    let wgpu = if cli.viewer.requires_wgpu() {
-        // Initialize wgpu for GPU rendering
-        Some(init_wgpu().await?)
-    } else {
-        None
-    };
-
     // Stores the shared state of the GUI components.
     let settings = Arc::new(Mutex::new(GuiSettings::new()));
     let state = Arc::new(State {
@@ -180,6 +178,9 @@ async fn run() -> Result<(), MercError> {
         }),
         canvas: Arc::new(Mutex::new(SharedPixelBuffer::new(1, 1))),
         simulation_enabled: AtomicBool::new(true),
+        // The render thread starts with the CPU backend and switches to the requested one, which
+        // reports failures in the same way as switching from the menu.
+        requested_backend: Mutex::new(Some(cli.viewer)),
     });
 
     // Initialize the GUI, but show it later.
@@ -214,51 +215,73 @@ async fn run() -> Result<(), MercError> {
         let state = state.clone();
         let app_weak: slint::Weak<Application> = app.as_weak();
         let settings = settings.clone();
-        let settings_init = settings.clone();
-        let viewer_type = cli.viewer.clone();
 
         Arc::new(PauseableThread::new(
             "ltsgraph canvas worker",
-            move || {
-                let initial = settings_init.lock().expect("Lock poisoned!").clone();
-                Ok(Renderer::new(
-                    viewer_type.clone(),
-                    wgpu.clone(),
-                    initial.width,
-                    initial.height,
-                ))
-            },
+            || Ok(Renderer::default()),
             move |renderer| {
+                let requested_backend = state.requested_backend.lock().expect("Lock poisoned!").take();
+                if let Some(kind) = requested_backend {
+                    if let Err(e) = renderer.switch(kind) {
+                        let message = format!("Cannot use the {kind} renderer, keeping {}: {e}", renderer.kind());
+                        let _ = invoke_from_event_loop(move || {
+                            let _ = show_error_dialog("Renderer error", &message);
+                        });
+                    }
+
+                    // Always report the active backend, so the menu reflects a failed switch.
+                    let active = BackendKind::ALL
+                        .iter()
+                        .position(|kind| *kind == renderer.kind())
+                        .expect("Every backend is listed") as i32;
+                    let app_weak = app_weak.clone();
+                    let _ = invoke_from_event_loop(move || {
+                        if let Some(app) = app_weak.upgrade() {
+                            app.set_active_backend(active);
+                        }
+                    });
+                }
+
                 let render_settings = settings.lock().expect("Lock poisoned!").to_render_settings();
+                let camera = render_settings.camera;
 
-                // Held for the rest of this iteration so the renderer rebuild (from `lts`) and the
-                // subsequent render (using `viewer`) always see a pair from the same load.
-                let mut reload_state = state.reload.lock().expect("Lock poisoned!");
-
-                if reload_state.reload_lts {
-                    info!("Creating the renderer");
-                    if let Some(lts) = reload_state.lts.as_ref() {
-                        renderer.reload(lts.clone(), &render_settings)?;
+                // Only hold the lock while computing the geometry, so the renderer rebuild (from `lts`) and
+                // the geometry (from `viewer`) see a pair from the same load, and the layout thread can
+                // continue while the frame is being drawn.
+                let frame = {
+                    let mut reload_state = state.reload.lock().expect("Lock poisoned!");
+                    if reload_state.reload_lts {
+                        if let Some(lts) = reload_state.lts.clone() {
+                            renderer.reload(lts);
+                        }
+                        reload_state.reload_lts = false;
                     }
-                    reload_state.reload_lts = false;
-                }
 
-                if let Some(viewer) = reload_state.viewer.as_mut() {
-                    let start = Instant::now();
-                    renderer.render(viewer, &render_settings, &state.canvas)?;
-                    debug!(
-                        "Rendering step ({} by {}) took {} ms",
-                        render_settings.width,
-                        render_settings.height,
-                        (Instant::now() - start).as_millis()
-                    );
-                } else {
-                    // If we are not rendering the graph, we still need to ensure the canvas is initialized.
-                    let mut canvas = state.canvas.lock().expect("Lock poisoned!");
-                    if canvas.width() != render_settings.width || canvas.height() != render_settings.height {
-                        *canvas = SharedPixelBuffer::<Rgba8Pixel>::new(render_settings.width, render_settings.height);
-                    }
-                }
+                    // Nothing is drawn on an empty canvas, for example when the window is minimized.
+                    let empty = camera.width == 0 || camera.height == 0;
+                    reload_state
+                        .viewer
+                        .as_ref()
+                        .filter(|_| !empty)
+                        .and_then(|viewer| renderer.geometry(viewer, &render_settings))
+                };
+
+                let start = Instant::now();
+                let canvas = match &frame {
+                    Some(frame) => SharedPixelBuffer::clone_from_slice(
+                        renderer.render(frame, &camera)?,
+                        camera.width,
+                        camera.height,
+                    ),
+                    None => SharedPixelBuffer::<Rgba8Pixel>::new(camera.width, camera.height),
+                };
+                *state.canvas.lock().expect("Lock poisoned!") = canvas;
+                debug!(
+                    "Rendering step ({} by {}) took {} ms",
+                    camera.width,
+                    camera.height,
+                    start.elapsed().as_millis()
+                );
 
                 // Request the canvas to be updated. This fails when the event loop has already
                 // terminated during shutdown, in which case there is nothing left to update.
@@ -495,16 +518,38 @@ async fn run() -> Result<(), MercError> {
             {
                 debug!("Centering view on graph.");
 
+                // Translate the view such that the center of the graph is in the middle of the screen.
                 let center = viewer.center();
 
-                // Change the view to show the LTS in full.
-                app.global::<Settings>().set_view_x(center.x);
-                app.global::<Settings>().set_view_y(center.y);
+                app.global::<Settings>().set_view_x(-center.x);
+                app.global::<Settings>().set_view_y(-center.y);
 
                 let mut settings = settings.lock().expect("Lock poisoned!");
-                settings.view_x = center.x;
-                settings.view_y = center.y;
+                settings.view_x = -center.x;
+                settings.view_y = -center.y;
 
+                render_handle.resume();
+            }
+        });
+    }
+
+    // Switch the render backend from the View menu.
+    {
+        app.set_backend_names(ModelRc::new(VecModel::from(
+            BackendKind::ALL
+                .iter()
+                .map(|kind| SharedString::from(kind.to_string()))
+                .collect::<Vec<_>>(),
+        )));
+
+        let state = state.clone();
+        let render_handle = render_handle.clone();
+        app.on_select_backend(move |index| {
+            if let Some(kind) = usize::try_from(index)
+                .ok()
+                .and_then(|index| BackendKind::ALL.get(index))
+            {
+                *state.requested_backend.lock().expect("Lock poisoned!") = Some(*kind);
                 render_handle.resume();
             }
         });

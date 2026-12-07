@@ -4,10 +4,6 @@ use cosmic_text::FontSystem;
 use cosmic_text::Metrics;
 use cosmic_text::Shaping;
 use cosmic_text::SwashCache;
-use tiny_skia::PathBuilder;
-use tiny_skia::PixmapMut;
-use tiny_skia::PixmapPaint;
-use tiny_skia::Transform;
 
 pub(crate) struct TextCache {
     /// A FontSystem provides access to detected system fonts, create one per application
@@ -98,91 +94,12 @@ impl TextCache {
 
         path
     }
-
-    /// Draw the given cached text at the given location.
-    pub(crate) fn draw(&mut self, buffer: &Buffer, pixmap: &mut PixmapMut, transform: Transform) {
-        let paint = tiny_skia::Paint::default();
-
-        // Draw the buffer
-        for run in buffer.layout_runs() {
-            for glyph in run.glyphs.iter() {
-                let physical_glyph = glyph.physical((0., 0.), 1.0);
-
-                // Try to get the font outline, which we can draw directly with tiny-skia.
-                if let Some(outline) = self
-                    .swash_cache
-                    .get_outline_commands(&mut self.font_system, physical_glyph.cache_key)
-                {
-                    let mut path_builder = PathBuilder::new();
-
-                    for command in outline {
-                        match *command {
-                            cosmic_text::Command::MoveTo(p0) => {
-                                path_builder.move_to(p0.x, p0.y);
-                            }
-                            cosmic_text::Command::LineTo(p0) => {
-                                path_builder.line_to(p0.x, p0.y);
-                            }
-                            cosmic_text::Command::CurveTo(p0, p1, p2) => {
-                                path_builder.cubic_to(p0.x, p0.y, p1.x, p1.y, p2.x, p2.y);
-                            }
-                            cosmic_text::Command::Close => {
-                                path_builder.close();
-                            }
-                            cosmic_text::Command::QuadTo(p0, p1) => {
-                                path_builder.quad_to(p0.x, p0.y, p1.x, p1.y);
-                            }
-                        }
-                    }
-
-                    if let Some(path) = path_builder.finish() {
-                        pixmap.fill_path(
-                            &path,
-                            &paint,
-                            tiny_skia::FillRule::Winding,
-                            Transform::from_translate(physical_glyph.x as f32, physical_glyph.y as f32)
-                                .pre_scale(1.0, -1.0)
-                                .post_concat(transform),
-                            None,
-                        );
-                    }
-                } else {
-                    // Otherwise render the rasterized image (bitmap/emoji glyphs) using skia.
-                    if let Some(image) = self
-                        .swash_cache
-                        .get_image(&mut self.font_system, physical_glyph.cache_key)
-                    {
-                        // tiny-skia pixmaps are always premultiplied RGBA8, but swash hands back
-                        // different layouts depending on the glyph. Normalize to RGBA8 so that
-                        // mask (single-channel coverage) glyphs do not get misinterpreted as RGBA
-                        // (which previously panicked the `from_bytes` unwrap on a length mismatch).
-                        let mut rgba: Vec<u8> = match image.content {
-                            cosmic_text::SwashContent::Mask => {
-                                image.data.iter().flat_map(|&coverage| [0, 0, 0, coverage]).collect()
-                            }
-                            cosmic_text::SwashContent::SubpixelMask | cosmic_text::SwashContent::Color => {
-                                image.data.clone()
-                            }
-                        };
-
-                        if let Some(pixmap_image) =
-                            PixmapMut::from_bytes(&mut rgba, image.placement.width, image.placement.height)
-                        {
-                            pixmap.draw_pixmap(0, 0, pixmap_image.as_ref(), &PixmapPaint::default(), transform, None);
-                        }
-                    };
-                }
-            }
-        }
-    }
 }
 
 #[cfg(test)]
 mod tests {
     use cosmic_text::Metrics;
-    use tiny_skia::Pixmap;
-    use tiny_skia::PixmapMut;
-    use tiny_skia::Transform;
+    use kurbo::Shape;
 
     use crate::text_cache::TextCache;
 
@@ -195,11 +112,10 @@ mod tests {
         let mut buffer = cache.create_buffer("A test label", Metrics::new(14.0, 14.0));
         cache.resize(&mut buffer, Metrics::new(50.0, 50.0));
 
-        let mut pixel_buffer = Pixmap::new(800, 600).unwrap();
-        cache.draw(
-            &buffer,
-            &mut PixmapMut::from_bytes(pixel_buffer.data_mut(), 800, 600).unwrap(),
-            Transform::default(),
-        );
+        // The outline of a non-empty label is only empty when no font is available.
+        let outline = cache.outline(&buffer);
+        if !outline.elements().is_empty() {
+            assert!(outline.bounding_box().height() > 14.0, "The outline should be resized");
+        }
     }
 }
