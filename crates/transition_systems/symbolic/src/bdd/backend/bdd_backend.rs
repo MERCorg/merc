@@ -20,8 +20,9 @@ pub type BddOf<B> = <B as BddOps>::Bdd;
 /// Implemented by the backend itself, where every operation acquires what it needs, and by the context
 /// that [`BddBackend::with_bdd_ops`] provides, where that was done once.
 pub trait BddOps: Sync {
-    /// A Boolean function: an owned, reference counted handle.
-    type Bdd: Clone + Eq + Hash + Send + Sync;
+    /// A Boolean function: an owned, reference counted handle. Its order is that of the nodes, which only serves
+    /// to sort, for example in the labels of a transition system.
+    type Bdd: Clone + Eq + Ord + Hash + Send + Sync;
 
     /// Returns the constant `true`.
     fn t(&self) -> Self::Bdd;

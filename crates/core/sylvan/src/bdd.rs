@@ -13,8 +13,8 @@ pub type Var = u32;
 /// A Boolean function, as a protected node in the Sylvan table.
 ///
 /// Sylvan uses complemented edges, so negation is constant time. Equal functions are equal nodes, so
-/// [`PartialEq`] and [`Hash`] are constant time.
-#[derive(Debug, Hash, PartialEq, Eq)]
+/// [`PartialEq`] and [`Hash`] are constant time, as is [`Ord`], which orders by node and has no further meaning.
+#[derive(Debug, Hash, PartialEq, Eq, PartialOrd, Ord)]
 pub struct Bdd {
     id: ffi::BDD,
 }

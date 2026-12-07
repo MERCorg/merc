@@ -3,6 +3,9 @@ use std::panic::AssertUnwindSafe;
 use std::panic::catch_unwind;
 use std::panic::resume_unwind;
 use std::sync::Mutex;
+use std::sync::MutexGuard;
+use std::sync::atomic::AtomicBool;
+use std::sync::atomic::Ordering;
 
 use sylvan_sys as ffi;
 
@@ -15,6 +18,15 @@ use crate::Ldd;
 /// [`with_references`].
 static SUBMIT: Mutex<()> = Mutex::new(());
 
+/// Whether Lace and Sylvan are running. Only changes while [`SUBMIT`] is held, and [`run_value`] checks it before it
+/// submits a task.
+pub(crate) static RUNNING: AtomicBool = AtomicBool::new(false);
+
+/// Takes [`SUBMIT`]: a panic in another thread cannot leave the (empty) guarded state inconsistent.
+pub(crate) fn lock_submit() -> MutexGuard<'static, ()> {
+    SUBMIT.lock().unwrap_or_else(|poisoned| poisoned.into_inner())
+}
+
 /// Runs `f`, which changes Sylvan's reference table, such that no garbage collection runs at the same time.
 ///
 /// Garbage collection marks the nodes in the reference table without synchronising with threads that change it:
@@ -26,7 +38,7 @@ pub(crate) fn with_references<R, F: FnOnce() -> R>(f: F) -> R {
     if unsafe { ffi::lace_is_worker() } != 0 {
         return f();
     }
-    let _submit = SUBMIT.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+    let _submit = lock_submit();
     f()
 }
 
@@ -64,8 +76,12 @@ pub(crate) fn run_value<R: Send, F: FnOnce() -> R + Send>(f: F) -> R {
         f: Some(f),
         result: None,
     };
-    // A panic in another thread cannot leave the (empty) guarded state inconsistent.
-    let _submit = SUBMIT.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+    let _submit = lock_submit();
+    // Without a handle an operation is still possible on the constant sets, which own no reference.
+    assert!(
+        RUNNING.load(Ordering::Acquire),
+        "Sylvan has been stopped, because no Sylvan handle exists"
+    );
     // SAFETY: `lace_run_callback` blocks until the callback has finished, so `task` outlives it.
     unsafe {
         ffi::lace_run_callback(Some(trampoline::<F, R>), &mut task as *mut Task<F, R> as *mut c_void);
