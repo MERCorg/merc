@@ -11,6 +11,7 @@ use crate::DependencyGraph;
 use crate::ReadWritePattern;
 use crate::Relation;
 use crate::reorder;
+use crate::wes_order;
 
 /// The order in which the positions of a state vector are stored in a decision diagram.
 ///
@@ -37,6 +38,9 @@ pub enum VariableOrder {
         /// Path to the `kahypar.ini` configuration file it is invoked with.
         kahypar_ini_path: PathBuf,
     },
+
+    /// The WES(1) algorithm for reordering parameters.
+    WES,
 
     /// An explicit permutation, e.g. `1 3 2 0 4`.
     Explicit(Vec<usize>),
@@ -70,6 +74,19 @@ impl VariableOrder {
                 info!("Variable order computed by MINCE: '{}'", Order::Explicit(order.clone()));
                 order
             }
+            VariableOrder::WES => {
+                let mut order = wes_order(patterns, num_positions);
+
+                // WES only orders the positions that occur in the dependency graph, so the unused
+                // trailing positions have to be put back.
+                let missing: Vec<usize> = (0..num_positions)
+                    .filter(|position| !order.contains(position))
+                    .collect();
+                order.extend(missing);
+
+                info!("Variable order computed by WES: '{}'", Order::WES);
+                order
+            }
             VariableOrder::Explicit(order) => order.clone(),
         };
 
@@ -90,6 +107,9 @@ pub enum Order {
 
     /// The MINCE algorithm for reordering parameters, requires the 'kahypar' tool.
     Mince,
+
+    /// The WES(1) algorithm for reordering parameters.
+    WES,
 
     /// An explicit order given as a whitespace separated string of numbers.
     Explicit(Vec<usize>),
@@ -112,6 +132,7 @@ impl Order {
                     kahypar_ini_path,
                 })
             }
+            Order::WES => Ok(VariableOrder::WES),
             Order::Explicit(order) => Ok(VariableOrder::Explicit(order.clone())),
         }
     }
@@ -121,7 +142,8 @@ impl fmt::Display for Order {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Self::None => write!(f, "none"),
-            Self::Mince => write!(f, "mince"),
+            Self::Mince => write!(f, "MINCE"),
+            Self::WES => write!(f, "WES(1)"),
             Self::Explicit(order) => {
                 for (i, index) in order.iter().enumerate() {
                     if i > 0 {
