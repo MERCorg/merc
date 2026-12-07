@@ -1,17 +1,15 @@
 //! Authors: Maurice Laveaux and Sjef van Loo
 
+use std::cmp::Ordering;
 use std::collections::HashMap;
 use std::fmt;
+use std::hash::Hash;
+use std::hash::Hasher;
 use std::io::BufRead;
 use std::io::BufReader;
 use std::io::Read;
 
 use log::debug;
-use oxidd::BooleanFunction;
-use oxidd::Manager;
-use oxidd::ManagerRef;
-use oxidd::bdd::BDDFunction;
-use oxidd::bdd::BDDManagerRef;
 
 use merc_lts::LTS;
 use merc_lts::LabelIndex;
@@ -20,7 +18,9 @@ use merc_lts::StateIndex;
 use merc_lts::Transition;
 use merc_lts::TransitionLabel;
 use merc_lts::read_aut;
+use merc_symbolic::BddBackend;
 use merc_symbolic::FormatConfigSet;
+use merc_symbolic::OxiddBddBackend;
 use merc_syntax::DataExpr;
 use merc_syntax::DataExprKind;
 use merc_syntax::MultiAction;
@@ -38,11 +38,11 @@ use merc_utilities::MercError;
 ///
 /// The `features` map contains the mapping from variable names to their
 /// corresponding BDD variable, which *must* be defined in the BDD manager.
-pub fn read_fts<R: Read>(
-    manager_ref: &BDDManagerRef,
+pub fn read_fts<B: BddBackend, R: Read>(
+    backend: &B,
     reader: R,
-    features: HashMap<String, BDDFunction>,
-) -> Result<FeatureTransitionSystem<String>, MercError> {
+    features: HashMap<String, B::Bdd>,
+) -> Result<FeatureTransitionSystem<String, B>, MercError> {
     // Read the underlying LTS, where the labels are in plain text
     let aut = read_aut(reader)?;
 
@@ -65,15 +65,15 @@ pub fn read_fts<R: Read>(
 
         if let Some(action) = action.actions.first() {
             if let Some(arg) = action.args.first() {
-                let expr = data_expr_to_bdd(manager_ref, &features, arg)?;
-                debug!("Feature label {}", FormatConfigSet::from_function(&expr));
+                let expr = data_expr_to_bdd(backend, &features, arg)?;
+                debug!("Feature label {}", FormatConfigSet::new(backend, &expr));
                 feature_labels.push(expr);
             } else {
-                feature_labels.push(manager_ref.with_manager_shared(|manager| BDDFunction::t(manager)));
+                feature_labels.push(backend.t());
             }
         } else {
             // This is the tau action, is always enabled.
-            feature_labels.push(manager_ref.with_manager_shared(|manager| BDDFunction::t(manager)));
+            feature_labels.push(backend.t());
         }
     }
 
@@ -88,7 +88,7 @@ pub fn read_fts<R: Read>(
         .clone();
 
         // This is fine for the tau label.
-        Ok(FeaturedLabel::new(label, associated_feature))
+        Ok(FeaturedLabel::new(backend, label, associated_feature))
     })?;
 
     Ok(FeatureTransitionSystem::new(aut, features))
@@ -97,11 +97,11 @@ pub fn read_fts<R: Read>(
 /// Converts the given data expression into a BDD function.
 ///
 /// The input should be a data expression of the shape: expr = node(var, expr, expr) | tt | ff.
-fn data_expr_to_bdd(
-    manager_ref: &BDDManagerRef,
-    variables: &HashMap<String, BDDFunction>,
+fn data_expr_to_bdd<B: BddBackend>(
+    backend: &B,
+    variables: &HashMap<String, B::Bdd>,
     expr: &DataExpr,
-) -> Result<BDDFunction, MercError> {
+) -> Result<B::Bdd, MercError> {
     match &expr.node {
         DataExprKind::Application { function, arguments } => {
             match &function.node {
@@ -109,12 +109,12 @@ fn data_expr_to_bdd(
                 DataExprKind::Id(name) => {
                     if name == "node" {
                         let variable = format!("{}", arguments[0]);
-                        let then_branch = data_expr_to_bdd(manager_ref, variables, &arguments[1])?;
-                        let else_branch = data_expr_to_bdd(manager_ref, variables, &arguments[2])?;
-                        Ok(variables
+                        let then_branch = data_expr_to_bdd(backend, variables, &arguments[1])?;
+                        let else_branch = data_expr_to_bdd(backend, variables, &arguments[2])?;
+                        let variable = variables
                             .get(&variable)
-                            .ok_or(format!("Variable \"{}\" not found in feature diagram", variable))?
-                            .ite(&then_branch, &else_branch)?)
+                            .ok_or(format!("Variable \"{}\" not found in feature diagram", variable))?;
+                        backend.ite(variable, &then_branch, &else_branch)
                     } else {
                         unimplemented!("Conversion of data expression to BDD not implemented for this function");
                     }
@@ -125,8 +125,8 @@ fn data_expr_to_bdd(
         DataExprKind::Id(name) => {
             // Deal with the base cases.
             match name.as_str() {
-                "tt" => Ok(manager_ref.with_manager_shared(|manager| BDDFunction::t(manager))),
-                "ff" => Ok(manager_ref.with_manager_shared(|manager| BDDFunction::f(manager))),
+                "tt" => Ok(backend.t()),
+                "ff" => Ok(backend.f()),
                 _ => unimplemented!("Cannot convert data expression \"{expr}\" to BDD"),
             }
         }
@@ -135,18 +135,22 @@ fn data_expr_to_bdd(
 }
 
 /// A feature diagram represented as a BDD.
-pub struct FeatureDiagram {
+pub struct FeatureDiagram<B: BddBackend = OxiddBddBackend> {
     /// The mapping from feature names to their BDD variable.
-    features: HashMap<String, BDDFunction>,
+    features: HashMap<String, B::Bdd>,
 
     /// The feature names in the order they are defined in the input.
     feature_names: Vec<String>,
 
+    /// The BDD variables of the features in the order of `feature_names`, which is also the order of their variable
+    /// numbers.
+    variables: Vec<B::Bdd>,
+
     /// Stores the set of products as a BDD function.
-    configuration: BDDFunction,
+    configuration: B::Bdd,
 }
 
-impl FeatureDiagram {
+impl<B: BddBackend> FeatureDiagram<B> {
     /// Reads feature diagram from the input.
     ///
     /// # Details
@@ -156,48 +160,50 @@ impl FeatureDiagram {
     /// expression. This function will initialize the BDD manager with the
     /// variables read from the first line, and assumes that the manager has no
     /// variables yet defined.
-    pub fn from_reader<R: Read>(manager_ref: &BDDManagerRef, input: R) -> Result<Self, MercError> {
-        manager_ref.with_manager_exclusive(|manager| {
-            debug_assert_eq!(
-                manager.num_vars(),
-                0,
-                "A BDD manager can only hold the variables for a single feature diagram"
-            )
-        });
+    pub fn from_reader<R: Read>(backend: &B, input: R) -> Result<Self, MercError> {
+        debug_assert_eq!(
+            backend.num_vars(),
+            0,
+            "A BDD manager can only hold the variables for a single feature diagram"
+        );
 
         let input = BufReader::new(input);
         let mut line_iter = input.lines();
         let first_line = line_iter.next().ok_or("Expected variable names line")??;
 
         let variable_names: Vec<String> = first_line.split(',').map(|s| s.trim().to_string()).collect();
-        let variables = manager_ref.with_manager_exclusive(|manager| -> Result<Vec<BDDFunction>, MercError> {
-            Ok(manager
-                .add_named_vars(variable_names.iter())
-                .map_err(|e| format!("Failed to create variables: {e}"))?
-                .map(|i| BDDFunction::var(manager, i))
-                .collect::<Result<Vec<_>, _>>()?)
-        })?;
+        let variables = backend
+            .add_vars(variable_names.clone())?
+            .map(|var| backend.var(var))
+            .collect::<Result<Vec<_>, _>>()?;
 
-        let variables = HashMap::from_iter(variable_names.iter().cloned().zip(variables));
+        let features = HashMap::from_iter(variable_names.iter().cloned().zip(variables.iter().cloned()));
 
         let second_line = line_iter.next().ok_or("Expected initial configuration line")??;
-        let initial_configuration = data_expr_to_bdd(manager_ref, &variables, &DataExpr::parse(&second_line)?)?;
+        let initial_configuration = data_expr_to_bdd(backend, &features, &DataExpr::parse(&second_line)?)?;
 
         Ok(Self {
-            features: variables,
+            features,
             feature_names: variable_names,
+            variables,
             configuration: initial_configuration,
         })
     }
 
     /// Returns the configuration of the feature diagram.
-    pub fn configuration(&self) -> &BDDFunction {
+    pub fn configuration(&self) -> &B::Bdd {
         &self.configuration
     }
 
     /// Returns the feature variables used in the feature diagram.
-    pub fn features(&self) -> &HashMap<String, BDDFunction> {
+    pub fn features(&self) -> &HashMap<String, B::Bdd> {
         &self.features
+    }
+
+    /// Returns the BDD variables of the features, in the order of [`Self::feature_names`], which is the order of
+    /// their variable numbers: the order of the bits of a cube.
+    pub fn variables(&self) -> &[B::Bdd] {
+        &self.variables
     }
 
     /// Returns the feature names used in the feature diagram, in the order they are defined in the input.
@@ -206,7 +212,7 @@ impl FeatureDiagram {
     }
 }
 
-impl fmt::Debug for FeatureDiagram {
+impl<B: BddBackend> fmt::Debug for FeatureDiagram<B> {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         write!(f, "features = {}", self.feature_names().join(", "))
     }
@@ -214,37 +220,45 @@ impl fmt::Debug for FeatureDiagram {
 
 /// A feature transition system, i.e., a labelled transition system
 /// where each label is associated with a feature expression.
-pub struct FeatureTransitionSystem<L: TransitionLabel> {
+pub struct FeatureTransitionSystem<L: TransitionLabel, B: BddBackend = OxiddBddBackend> {
     /// The underlying labelled transition system.
-    lts: LabelledTransitionSystem<FeaturedLabel<L>>,
+    lts: LabelledTransitionSystem<FeaturedLabel<L, B>>,
 
     /// The features associated with this feature transition system.
-    features: HashMap<String, BDDFunction>,
+    features: HashMap<String, B::Bdd>,
 }
 
-impl<L: TransitionLabel> FeatureTransitionSystem<L> {
+impl<L: TransitionLabel, B: BddBackend> FeatureTransitionSystem<L, B> {
     /// Creates a new feature transition system.
-    pub fn new(lts: LabelledTransitionSystem<FeaturedLabel<L>>, features: HashMap<String, BDDFunction>) -> Self {
+    pub fn new(lts: LabelledTransitionSystem<FeaturedLabel<L, B>>, features: HashMap<String, B::Bdd>) -> Self {
         Self { lts, features }
     }
 
     /// Returns the features used in the feature diagram.
-    pub fn features(&self) -> &HashMap<String, BDDFunction> {
+    pub fn features(&self) -> &HashMap<String, B::Bdd> {
         &self.features
     }
 }
 
 /// A transition label associated with a feature expression.
-#[derive(Clone, PartialEq, Eq, Hash, PartialOrd, Ord)]
-pub struct FeaturedLabel<L: TransitionLabel> {
+///
+/// It keeps a handle to the backend of the feature expression to print it. Labels are compared by their label
+/// and feature expression.
+#[derive(Clone)]
+pub struct FeaturedLabel<L: TransitionLabel, B: BddBackend = OxiddBddBackend> {
     label: L,
-    feature_expr: BDDFunction,
+    feature_expr: B::Bdd,
+    backend: B,
 }
 
-impl<L: TransitionLabel> FeaturedLabel<L> {
+impl<L: TransitionLabel, B: BddBackend> FeaturedLabel<L, B> {
     /// Creates a new featured label with the given label and feature expression.
-    pub fn new(label: L, feature_expr: BDDFunction) -> Self {
-        Self { label, feature_expr }
+    pub fn new(backend: &B, label: L, feature_expr: B::Bdd) -> Self {
+        Self {
+            label,
+            feature_expr,
+            backend: backend.clone(),
+        }
     }
 
     /// Returns the label of this featured label.
@@ -253,12 +267,38 @@ impl<L: TransitionLabel> FeaturedLabel<L> {
     }
 
     /// Returns the feature expression of this featured label.
-    pub fn feature_expr(&self) -> &BDDFunction {
+    pub fn feature_expr(&self) -> &B::Bdd {
         &self.feature_expr
     }
 }
 
-impl<L: TransitionLabel> TransitionLabel for FeaturedLabel<L> {
+impl<L: TransitionLabel, B: BddBackend> PartialEq for FeaturedLabel<L, B> {
+    fn eq(&self, other: &Self) -> bool {
+        (&self.label, &self.feature_expr) == (&other.label, &other.feature_expr)
+    }
+}
+
+impl<L: TransitionLabel, B: BddBackend> Eq for FeaturedLabel<L, B> {}
+
+impl<L: TransitionLabel, B: BddBackend> Hash for FeaturedLabel<L, B> {
+    fn hash<H: Hasher>(&self, state: &mut H) {
+        (&self.label, &self.feature_expr).hash(state)
+    }
+}
+
+impl<L: TransitionLabel, B: BddBackend> PartialOrd for FeaturedLabel<L, B> {
+    fn partial_cmp(&self, other: &Self) -> Option<Ordering> {
+        Some(self.cmp(other))
+    }
+}
+
+impl<L: TransitionLabel, B: BddBackend> Ord for FeaturedLabel<L, B> {
+    fn cmp(&self, other: &Self) -> Ordering {
+        (&self.label, &self.feature_expr).cmp(&(&other.label, &other.feature_expr))
+    }
+}
+
+impl<L: TransitionLabel, B: BddBackend> TransitionLabel for FeaturedLabel<L, B> {
     delegate::delegate! {
         to self.label {
             fn matches_label(&self, label: &str) -> bool;
@@ -267,7 +307,7 @@ impl<L: TransitionLabel> TransitionLabel for FeaturedLabel<L> {
     }
 
     fn hide(&self, hidden: &[String]) -> Self {
-        FeaturedLabel::new(self.label.hide(hidden), self.feature_expr.clone())
+        FeaturedLabel::new(&self.backend, self.label.hide(hidden), self.feature_expr.clone())
     }
 
     fn from_index(_i: usize) -> Self {
@@ -282,32 +322,32 @@ impl<L: TransitionLabel> TransitionLabel for FeaturedLabel<L> {
     }
 }
 
-impl<L: TransitionLabel> fmt::Debug for FeaturedLabel<L> {
+impl<L: TransitionLabel, B: BddBackend> fmt::Debug for FeaturedLabel<L, B> {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         write!(
             f,
             "{:?} [{}]",
             self.label,
-            FormatConfigSet::from_function(&self.feature_expr)
+            FormatConfigSet::new(&self.backend, &self.feature_expr)
         )
     }
 }
 
-impl<L: TransitionLabel> fmt::Display for FeaturedLabel<L> {
+impl<L: TransitionLabel, B: BddBackend> fmt::Display for FeaturedLabel<L, B> {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         // This is also used for the output in .aut format, so should be valid labels.
         write!(f, "{}", self.label)
     }
 }
 
-impl<L: TransitionLabel> LTS for FeatureTransitionSystem<L> {
-    type Label = FeaturedLabel<L>;
+impl<L: TransitionLabel, B: BddBackend> LTS for FeatureTransitionSystem<L, B> {
+    type Label = FeaturedLabel<L, B>;
     type StateLabel<'a>
         = ()
     where
         Self: 'a;
 
-    fn merge_disjoint<Lts>(self, _other: &Lts) -> (LabelledTransitionSystem<FeaturedLabel<L>>, StateIndex) {
+    fn merge_disjoint<Lts>(self, _other: &Lts) -> (LabelledTransitionSystem<FeaturedLabel<L, B>>, StateIndex) {
         unimplemented!("Merging feature transition systems is not yet implemented")
     }
 
@@ -317,7 +357,7 @@ impl<L: TransitionLabel> LTS for FeatureTransitionSystem<L> {
             fn num_of_states(&self) -> usize;
             fn num_of_labels(&self) -> usize;
             fn num_of_transitions(&self) -> usize;
-            fn labels(&self) -> &[FeaturedLabel<L>];
+            fn labels(&self) -> &[FeaturedLabel<L, B>];
             fn outgoing_transitions(&self, state_index: StateIndex) -> impl Iterator<Item = Transition>;
             fn iter_states(&self) -> impl Iterator<Item = StateIndex> + '_;
             fn is_hidden_label(&self, label_index: LabelIndex) -> bool;
@@ -328,26 +368,25 @@ impl<L: TransitionLabel> LTS for FeatureTransitionSystem<L> {
 
 #[cfg(test)]
 mod tests {
-    use merc_macros::merc_test;
-    use merc_symbolic::BDD_CACHE_CAPACITY;
-    use merc_symbolic::BDD_NODE_CAPACITY;
+    use merc_symbolic::BddBackend;
 
     use crate::FeatureDiagram;
     use crate::read_fts;
+    use crate::test_backends::bdd_backend_tests;
 
-    #[merc_test]
-    #[cfg_attr(miri, ignore)] // Oxidd does not support miri (specifically the crossbeam-epoch dependency)
-    fn test_read_minepump_fts() {
-        let manager_ref = oxidd::bdd::new_manager(BDD_NODE_CAPACITY, BDD_CACHE_CAPACITY, 1);
+    bdd_backend_tests!(test_read_minepump_fts => check_read_minepump_fts);
+
+    fn check_read_minepump_fts<B: BddBackend>(new_backend: fn() -> B) {
+        let backend = &new_backend();
 
         let feature_diagram = FeatureDiagram::from_reader(
-            &manager_ref,
+            backend,
             include_bytes!("../../../../examples/vpg/minepump_fts.fd") as &[u8],
         )
         .unwrap();
 
         let _result = read_fts(
-            &manager_ref,
+            backend,
             include_bytes!("../../../../examples/vpg/minepump_fts.aut") as &[u8],
             feature_diagram.features,
         )

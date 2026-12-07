@@ -313,9 +313,9 @@ fn handle_solve(cli: &Cli, args: &SolveArgs, timing: &mut Timing) -> Result<(), 
             read_vpg(&manager_ref, &mut file)
         })?;
 
-        let game = if !game.is_vpg_total(&manager_ref)? {
+        let game = if !game.is_vpg_total()? {
             info!("Making the VPG total...");
-            make_vpg_total(&manager_ref, &game)?
+            make_vpg_total(&game)?
         } else {
             game
         };
@@ -347,7 +347,7 @@ fn handle_solve(cli: &Cli, args: &SolveArgs, timing: &mut Timing) -> Result<(), 
                     }
                 }
             } else {
-                let solutions = solve_variability_zielonka(&manager_ref, &game, args.vpg_solver, false)?;
+                let solutions = solve_variability_zielonka(&game, args.vpg_solver, false)?;
                 for (index, w) in solutions.iter().enumerate() {
                     for entry in CubeIterAll::new(&manager_ref, game.configuration()) {
                         let config = entry?;
@@ -469,7 +469,7 @@ fn handle_project_fts(cli: &Cli, args: &ProjectArgs, timing: &mut Timing) -> Res
     let fts = read_fts(&manager_ref, &mut fts_file, feature_diagram.features().clone())?;
     let output_path = Path::new(&args.output);
 
-    for result in project_feature_transition_system_iter(&fts, &feature_diagram, timing) {
+    for result in project_feature_transition_system_iter(&manager_ref, &fts, &feature_diagram, timing) {
         let (ProjectedLts { bits, bdd: _, lts }, _) = result?;
 
         let extension = output_path.extension().ok_or("Missing extension on output file")?;
@@ -630,12 +630,7 @@ fn handle_translate_vpg(cli: &Cli, args: &TranslateVpgArgs) -> Result<(), MercEr
         ))
     })?)?;
 
-    let vpg = translate_vpg(
-        &manager_ref,
-        &fts,
-        feature_diagram.configuration().clone(),
-        formula_spec,
-    )?;
+    let vpg = translate_vpg(&manager_ref, &fts, &feature_diagram, formula_spec)?;
     let mut output_file = File::create(&args.output)?;
     write_vpg(&mut output_file, &vpg)?;
 

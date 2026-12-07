@@ -8,18 +8,12 @@ use bitvec::vec::BitVec;
 use log::debug;
 use log::info;
 use log::trace;
-use merc_symbolic::FormatConfig;
-use oxidd::BooleanFunction;
-use oxidd::Function;
-use oxidd::ManagerRef;
-use oxidd::bdd::BDDFunction;
-use oxidd::bdd::BDDManagerRef;
 use oxidd::util::OptBool;
-use oxidd_core::util::EdgeDropGuard;
 
+use merc_symbolic::BddBackend;
+use merc_symbolic::BddOps;
+use merc_symbolic::FormatConfig;
 use merc_symbolic::FormatConfigSet;
-use merc_symbolic::minus;
-use merc_symbolic::minus_edge;
 use merc_utilities::MercError;
 use merc_utilities::Timing;
 
@@ -43,24 +37,20 @@ use crate::solve_zielonka;
 use crate::x_and_not_x;
 
 /// Solves the given variability parity game using the specified Zielonka algorithm variant.
-pub fn solve_variability_zielonka(
-    manager_ref: &BDDManagerRef,
-    game: &VariabilityParityGame,
+pub fn solve_variability_zielonka<B: BddBackend>(
+    game: &VariabilityParityGame<B>,
     variant: VpgSolver,
     alternative_solving: bool,
-) -> Result<[Submap; 2], MercError> {
-    debug_assert!(
-        game.is_vpg_total(manager_ref)?,
-        "Zielonka solver requires a total parity game"
-    );
+) -> Result<[Submap<B>; 2], MercError> {
+    debug_assert!(game.is_vpg_total()?, "Zielonka solver requires a total parity game");
 
-    let mut zielonka = VariabilityZielonkaSolver::new(manager_ref, game, alternative_solving);
+    let mut zielonka = VariabilityZielonkaSolver::new(game, alternative_solving);
 
     // Determine the initial set of vertices V
     let V = Submap::new(
-        manager_ref,
+        game.backend(),
         if alternative_solving {
-            manager_ref.with_manager_shared(|manager| BDDFunction::t(manager))
+            game.backend().t()
         } else {
             game.configuration().clone()
         },
@@ -84,10 +74,7 @@ pub fn solve_variability_zielonka(
     let (W0, W1) = if alternative_solving {
         // Intersect the results with the game's configuration
         let config = game.configuration();
-        (
-            W0.and_function(manager_ref, config)?,
-            W1.and_function(manager_ref, config)?,
-        )
+        (W0.and_function(config)?, W1.and_function(config)?)
     } else {
         (W0, W1)
     };
@@ -95,12 +82,15 @@ pub fn solve_variability_zielonka(
     Ok([W0, W1])
 }
 
+/// The solution of one configuration: its cube, as bits and as BDD, and the winning sets of both players.
+pub type ProjectedSolution<B> = (Vec<OptBool>, <B as BddOps>::Bdd, [Set; 2]);
+
 /// Solves the given variability parity game using the product-based Zielonka algorithm.
-pub fn solve_variability_product_zielonka<'a>(
-    vpg: &'a VariabilityParityGame,
+pub fn solve_variability_product_zielonka<'a, B: BddBackend>(
+    vpg: &'a VariabilityParityGame<B>,
     solver: Solver,
     timing: &'a Timing,
-) -> impl Iterator<Item = Result<(Vec<OptBool>, BDDFunction, [Set; 2]), MercError>> + 'a {
+) -> impl Iterator<Item = Result<ProjectedSolution<B>, MercError>> + 'a {
     project_variability_parity_games_iter(vpg, timing).map(move |result| {
         match result {
             Ok((Projected { bits, bdd, game }, timing)) => {
@@ -138,12 +128,13 @@ pub fn solve_variability_product_zielonka<'a>(
 
 /// Verifies that the solution obtained from the variability product-based Zielonka solver
 /// is consistent with the solution of the variability parity game.
-pub fn verify_variability_product_zielonka_solution(
-    vpg: &VariabilityParityGame,
-    solution: &[Submap; 2],
+pub fn verify_variability_product_zielonka_solution<B: BddBackend>(
+    vpg: &VariabilityParityGame<B>,
+    solution: &[Submap<B>; 2],
     timing: &Timing,
 ) -> Result<(), MercError> {
     info!("Verifying variability product-based Zielonka solution...");
+    let backend = vpg.backend();
     solve_variability_product_zielonka(vpg, Solver::Zielonka, timing).try_for_each(|res| {
         match res {
             Ok((bits, cube, pg_solution)) => {
@@ -151,7 +142,7 @@ pub fn verify_variability_product_zielonka_solution(
                     if pg_solution[0][*v] {
                         // Won by Even
                         assert!(
-                            solution[0][v].and(&cube)?.satisfiable(),
+                            !backend.is_false(&backend.and(&solution[0][v], &cube)?),
                             "Projection {}, vertex {v} is won by even in the product, but not in the vpg",
                             FormatConfig(&bits)
                         );
@@ -160,7 +151,7 @@ pub fn verify_variability_product_zielonka_solution(
                     if pg_solution[1][*v] {
                         // Won by Odd
                         assert!(
-                            solution[1][v].and(&cube)?.satisfiable(),
+                            !backend.is_false(&backend.and(&solution[1][v], &cube)?),
                             "Projection {}, vertex {v} is won by odd in the product, but not in the vpg",
                             FormatConfig(&bits)
                         );
@@ -176,10 +167,8 @@ pub fn verify_variability_product_zielonka_solution(
     Ok(())
 }
 
-struct VariabilityZielonkaSolver<'a> {
-    game: &'a VariabilityParityGame,
-
-    manager_ref: &'a BDDManagerRef,
+struct VariabilityZielonkaSolver<'a, B: BddBackend> {
+    game: &'a VariabilityParityGame<B>,
 
     /// Instead of solving the game only for the valid configurations, solve for
     /// all configurations and then restrict the result at the end.
@@ -192,28 +181,24 @@ struct VariabilityZielonkaSolver<'a> {
     temp_vertices: BitVec<usize, Lsb0>,
 
     /// Stores the predecessors of the game.
-    predecessors: VariabilityPredecessors,
+    predecessors: VariabilityPredecessors<B>,
 
     /// Temporary storage for vertices per priority.
     priority_vertices: Vec<Vec<VertexIndex>>,
 
     /// The BDD function representing the universe configuration.
-    true_bdd: BDDFunction,
+    true_bdd: B::Bdd,
 
     /// The BDD function representing the empty configuration.
-    false_bdd: BDDFunction,
+    false_bdd: B::Bdd,
 
     /// Keeps track of the total number of recursive calls.
     recursive_calls: usize,
 }
 
-impl<'a> VariabilityZielonkaSolver<'a> {
+impl<'a, B: BddBackend> VariabilityZielonkaSolver<'a, B> {
     /// Creates a new VariabilityZielonkaSolver for the given game.
-    pub(crate) fn new(
-        manager_ref: &'a BDDManagerRef,
-        game: &'a VariabilityParityGame,
-        alternative_solving: bool,
-    ) -> Self {
+    pub(crate) fn new(game: &'a VariabilityParityGame<B>, alternative_solving: bool) -> Self {
         // Keep track of the vertices for each priority
         let mut priority_vertices = Vec::new();
 
@@ -227,25 +212,30 @@ impl<'a> VariabilityZielonkaSolver<'a> {
             priority_vertices[prio].push(v);
         }
 
-        let true_bdd = manager_ref.with_manager_shared(|manager| BDDFunction::t(manager));
-        let false_bdd = manager_ref.with_manager_shared(|manager| BDDFunction::f(manager));
-
         Self {
             game,
-            manager_ref,
             temp_queue: Vec::new(),
             temp_vertices: BitVec::repeat(false, game.num_of_vertices()),
-            predecessors: VariabilityPredecessors::new(manager_ref, game),
+            predecessors: VariabilityPredecessors::new(game),
             priority_vertices,
             recursive_calls: 0,
             alternative_solving,
-            true_bdd,
-            false_bdd,
+            true_bdd: game.backend().t(),
+            false_bdd: game.backend().f(),
+        }
+    }
+
+    /// Returns the configurations that the game is solved for, see [`Self::alternative_solving`].
+    fn universe(&self) -> &B::Bdd {
+        if self.alternative_solving {
+            &self.true_bdd
+        } else {
+            self.game.configuration()
         }
     }
 
     /// Solves the variability parity game for the given set of vertices V.
-    fn solve_recursive(&mut self, gamma: Submap, depth: usize) -> Result<(Submap, Submap), MercError> {
+    fn solve_recursive(&mut self, gamma: Submap<B>, depth: usize) -> Result<(Submap<B>, Submap<B>), MercError> {
         self.recursive_calls += 1;
 
         // For debugging mostly
@@ -267,16 +257,13 @@ impl<'a> VariabilityZielonkaSolver<'a> {
         let not_x = x.opponent();
 
         // 7. \mu := lambda v in V. bigcup { \gamma(v) | p(v) = m }
-        let mut mu = Submap::new(self.manager_ref, self.false_bdd.clone(), self.game.num_of_vertices());
+        let mut mu = Submap::new(self.game.backend(), self.false_bdd.clone(), self.game.num_of_vertices());
 
-        self.manager_ref
-            .with_manager_shared(|manager| -> Result<(), MercError> {
-                for v in &self.priority_vertices[*highest_prio] {
-                    mu.set(manager, *v, gamma[*v].clone());
-                }
-
-                Ok(())
-            })?;
+        self.game.backend().with_bdd_ops(|ops| {
+            for v in &self.priority_vertices[*highest_prio] {
+                mu.set(ops, *v, gamma[*v].clone());
+            }
+        });
 
         debug!(
             "|gamma| = {}, m = {}, l = {}, x = {}, |mu| = {}",
@@ -297,12 +284,12 @@ impl<'a> VariabilityZielonkaSolver<'a> {
             "{indent}zielonka_family(gamma \\ alpha), |alpha| = {}",
             alpha.number_of_non_empty()
         );
-        let (omega1_0, omega1_1) = self.solve_recursive(gamma.clone().minus(self.manager_ref, &alpha)?, depth + 1)?;
+        let (omega1_0, omega1_1) = self.solve_recursive(gamma.clone().minus(&alpha)?, depth + 1)?;
 
         let (mut omega1_x, omega1_not_x) = x_and_not_x(omega1_0, omega1_1, x);
         if omega1_not_x.is_all_empty_set() {
             // 11. omega_x := omega'_x \cup alpha
-            omega1_x = omega1_x.or(self.manager_ref, &alpha)?;
+            omega1_x = omega1_x.or(&alpha)?;
             // 20. return (omega_0, omega_1)
             Ok(combine(omega1_x, omega1_not_x, x))
         } else {
@@ -315,11 +302,11 @@ impl<'a> VariabilityZielonkaSolver<'a> {
             );
             trace!("{indent}Vertices in beta: {:?}", beta);
 
-            let (omega2_0, omega2_1) = self.solve_recursive(gamma.minus(self.manager_ref, &beta)?, depth + 1)?;
+            let (omega2_0, omega2_1) = self.solve_recursive(gamma.minus(&beta)?, depth + 1)?;
 
             // 17. omega''_notx := omega''_notx \cup \beta
             let (omega2_x, mut omega2_not_x) = x_and_not_x(omega2_0, omega2_1, x);
-            omega2_not_x = omega2_not_x.or(self.manager_ref, &beta)?;
+            omega2_not_x = omega2_not_x.or(&beta)?;
 
             // 20. return (omega_0, omega_1)
             #[cfg(debug_assertions)]
@@ -329,7 +316,11 @@ impl<'a> VariabilityZielonkaSolver<'a> {
     }
 
     /// Left-optimised Zielonka solver that has improved theoretical complexity, but might be slower in practice.
-    fn zielonka_family_optimised(&mut self, gamma: Submap, depth: usize) -> Result<(Submap, Submap), MercError> {
+    fn zielonka_family_optimised(
+        &mut self,
+        gamma: Submap<B>,
+        depth: usize,
+    ) -> Result<(Submap<B>, Submap<B>), MercError> {
         self.recursive_calls += 1;
         let indent = Repeat::new(" ", depth);
         #[cfg(debug_assertions)]
@@ -350,19 +341,18 @@ impl<'a> VariabilityZielonkaSolver<'a> {
 
         // 7. C := { c in \bigC | exists v in V : p(v) = m && c in \gamma(v) }
         // 8. \mu := lambda v in V. bigcup { \gamma(v) | p(v) = m }
-        let mut mu = Submap::new(self.manager_ref, self.false_bdd.clone(), self.game.num_of_vertices());
+        let mut mu = Submap::new(self.game.backend(), self.false_bdd.clone(), self.game.num_of_vertices());
 
         let mut C = self.false_bdd.clone();
 
-        self.manager_ref
-            .with_manager_shared(|manager| -> Result<(), MercError> {
-                for v in &self.priority_vertices[*highest_prio] {
-                    mu.set(manager, *v, gamma[*v].clone());
-                    C = C.or(&gamma[*v])?;
-                }
+        self.game.backend().with_bdd_ops(|ops| -> Result<(), MercError> {
+            for v in &self.priority_vertices[*highest_prio] {
+                mu.set(ops, *v, gamma[*v].clone());
+                C = ops.or(&C, &gamma[*v])?;
+            }
 
-                Ok(())
-            })?;
+            Ok(())
+        })?;
 
         debug!(
             "{indent}|gamma| = {}, m = {}, l = {}, x = {}, |mu| = {}",
@@ -375,7 +365,7 @@ impl<'a> VariabilityZielonkaSolver<'a> {
 
         // 9. alpha := attr_x(\mu).
         trace!("{indent}gamma: {:?}", gamma);
-        trace!("{indent}C: {}", FormatConfigSet::from_function(&C));
+        trace!("{indent}C: {}", FormatConfigSet::new(self.game.backend(), &C));
         let alpha = self.attractor(x, &gamma, mu)?;
         trace!("{indent}alpha: {:?}", alpha);
 
@@ -385,26 +375,18 @@ impl<'a> VariabilityZielonkaSolver<'a> {
             alpha.number_of_non_empty()
         );
         let (omega1_0, omega1_1) =
-            self.zielonka_family_optimised(gamma.clone().minus(self.manager_ref, &alpha)?, depth + 1)?;
+            self.zielonka_family_optimised(gamma.clone().minus(&alpha)?, depth + 1)?;
 
         // omega_prime[not_x] restricted to (gamma \ C)
-        let C_restricted = minus(
-            self.manager_ref,
-            &if self.alternative_solving {
-                self.true_bdd.clone()
-            } else {
-                self.game.configuration().clone()
-            },
-            &C,
-        )?;
+        let C_restricted = self.game.backend().diff(self.universe(), &C)?;
 
         let (mut omega1_x, omega1_not_x) = x_and_not_x(omega1_0, omega1_1, x);
-        let omega1_not_x_restricted = omega1_not_x.clone().minus_function(self.manager_ref, &C_restricted)?;
+        let omega1_not_x_restricted = omega1_not_x.clone().minus_function(&C_restricted)?;
 
         // 10.
         if omega1_not_x_restricted.is_all_empty_set() {
             // 11. omega'_x := omega'_x \cup A
-            omega1_x = omega1_x.or(self.manager_ref, &alpha)?;
+            omega1_x = omega1_x.or(&alpha)?;
             #[cfg(debug_assertions)]
             self.check_partition(&omega1_x, &omega1_not_x, &gamma_copy)?;
 
@@ -412,49 +394,38 @@ impl<'a> VariabilityZielonkaSolver<'a> {
             Ok(combine(omega1_x, omega1_not_x, x))
         } else {
             // C' := { c in C | exists v: c in omega'_not_x(v) }
-            let mut C1 = self.false_bdd.clone();
-            for (_v, func) in omega1_not_x.iter() {
-                C1 = C1.or(func)?;
-            }
-            C1 = C1.and(&C)?;
+            let C1 = self.game.backend().with_bdd_ops(|ops| -> Result<_, MercError> {
+                let mut C1 = self.false_bdd.clone();
+                for (_v, func) in omega1_not_x.iter() {
+                    C1 = ops.or(&C1, func)?;
+                }
+                ops.and(&C1, &C)
+            })?;
 
             // beta := attr_not_x(omega'_not_x | C')
-            let C1_restricted = minus(
-                self.manager_ref,
-                &if self.alternative_solving {
-                    self.true_bdd.clone()
-                } else {
-                    self.game.configuration().clone()
-                },
-                &C1,
-            )?;
+            let C1_restricted = self.game.backend().diff(self.universe(), &C1)?;
 
-            let omega1_not_x_restricted1 = omega1_not_x.clone().minus_function(self.manager_ref, &C1_restricted)?;
+            let omega1_not_x_restricted1 = omega1_not_x.clone().minus_function(&C1_restricted)?;
             trace!("{indent}omega'_notx_restricted: {:?}", omega1_not_x_restricted1);
             let alpha1 = self.attractor(not_x, &gamma, omega1_not_x_restricted1)?;
             trace!("{indent}alpha': {:?}", alpha1);
 
             // Solve on (gamma | C') \ alpha'
-            let gamma_restricted = gamma.minus_function(self.manager_ref, &C1_restricted)?;
+            let gamma_restricted = gamma.minus_function(&C1_restricted)?;
 
             debug!("{indent}zielonka_family_opt((gamma | C') \\ alpha')");
             let (omega2_0, omega2_1) =
-                self.zielonka_family_optimised(gamma_restricted.minus(self.manager_ref, &alpha1)?, depth + 1)?;
+                self.zielonka_family_optimised(gamma_restricted.minus(&alpha1)?, depth + 1)?;
 
             // 18. omega'_x := omega'_x\C' cup alpha\C' cup omega''_x
             // 19. omega_not_x := omega'_not_x\C' cup omega''_x cup beta
             let (omega2_x, omega2_not_x) = x_and_not_x(omega2_0, omega2_1, x);
-            let omega1_x_restricted = omega1_x.minus_function(self.manager_ref, &C1)?;
-            let omega1_not_x_restricted = omega1_not_x.minus_function(self.manager_ref, &C1)?;
+            let omega1_x_restricted = omega1_x.minus_function(&C1)?;
+            let omega1_not_x_restricted = omega1_not_x.minus_function(&C1)?;
 
-            let alpha_restricted = alpha.minus_function(self.manager_ref, &C1)?;
-            let omega2_x_result = omega2_x.or(
-                self.manager_ref,
-                &omega1_x_restricted.or(self.manager_ref, &alpha_restricted)?,
-            )?;
-            let omega2_not_x_result = omega2_not_x
-                .or(self.manager_ref, &omega1_not_x_restricted)?
-                .or(self.manager_ref, &alpha1)?;
+            let alpha_restricted = alpha.minus_function(&C1)?;
+            let omega2_x_result = omega2_x.or(&omega1_x_restricted.or(&alpha_restricted)?)?;
+            let omega2_not_x_result = omega2_not_x.or(&omega1_not_x_restricted)?.or(&alpha1)?;
 
             debug!("{indent}return (omega''_0, omega''_1)");
             Ok(combine(omega2_x_result, omega2_not_x_result, x))
@@ -471,137 +442,77 @@ impl<'a> VariabilityZielonkaSolver<'a> {
     ///          (v ∈ V¯x ∧ (∀w ∈ V : v c −→ γ w ⇒ c ∈ α(w)) ⇒ c ∈ α(v)) }
     ///
     /// The relation to the implementation is not entirely straightforward. The player `x` is called alpha here, and A is the beta set.
-    fn attractor(&mut self, alpha: Player, gamma: &Submap, mut A: Submap) -> Result<Submap, MercError> {
+    fn attractor(&mut self, alpha: Player, gamma: &Submap<B>, mut A: Submap<B>) -> Result<Submap<B>, MercError> {
         // 2. Queue Q := {v \in V | A(v) != \emptyset }
         debug_assert!(
             self.temp_queue.is_empty(),
             "temp_queue should be empty at the start of attractor computation"
         );
 
-        self.manager_ref.with_manager_shared(|manager| {
-            for v in A.iter_vertices(manager) {
-                self.temp_queue.push(v);
+        let game = self.game;
+        let universe = if self.alternative_solving {
+            &self.true_bdd
+        } else {
+            game.configuration()
+        };
+        let temp_queue = &mut self.temp_queue;
+        let temp_vertices = &mut self.temp_vertices;
+        let predecessors = &self.predecessors;
+
+        game.backend().with_bdd_ops(|ops| -> Result<(), MercError> {
+            for v in A.iter_vertices(ops) {
+                temp_queue.push(v);
 
                 // temp_vertices keeps track of which vertices are in the queue.
-                self.temp_vertices.set(*v, true);
+                temp_vertices.set(*v, true);
             }
-        });
 
-        // 4. While Q not empty do
-        // 5. w := Q.pop()
-        self.manager_ref
-            .with_manager_shared(|manager| -> Result<(), MercError> {
-                // Used for satisfiability checks
-                let f_edge = EdgeDropGuard::new(manager, BDDFunction::f_edge(manager));
+            // 4. While Q not empty do
+            // 5. w := Q.pop()
+            while let Some(w) = temp_queue.pop() {
+                temp_vertices.set(*w, false);
 
-                while let Some(w) = self.temp_queue.pop() {
-                    self.temp_vertices.set(*w, false);
+                // For every v \in Ew do
+                for (v, edge_configuration) in predecessors.predecessors(w) {
+                    let mut a = ops.and(&ops.and(&gamma[v], &A[w])?, edge_configuration)?;
 
-                    // For every v \in Ew do
-                    for (v, edge_guard) in self.predecessors.predecessors(w) {
-                        let mut a = EdgeDropGuard::new(
-                            manager,
-                            BDDFunction::and_edge(
-                                manager,
-                                EdgeDropGuard::new(
-                                    manager,
-                                    BDDFunction::and_edge(manager, gamma[v].as_edge(manager), A[w].as_edge(manager))?,
-                                )
-                                .borrowed(),
-                                edge_guard.as_edge(manager),
-                            )?,
-                        );
+                    if !ops.is_false(&a) {
+                        // 7. if v in V_\alpha
+                        if game.owner(v) == alpha {
+                            // 8. a := gamma(v) \intersect \theta(v, w) \intersect A(w)
+                            // This assignment has already been computed above.
+                        } else {
+                            // 10. a := gamma(v)
+                            a = gamma[v].clone();
+                            // 11. for w' \in vE such that gamma(v) && theta(v, w') && \gamma(w') != \emptyset do
+                            for edge_w1 in game.outgoing_edges(v) {
+                                let enabled = ops.and(edge_w1.label(), &gamma[edge_w1.to()])?;
 
-                        if *a != *f_edge {
-                            // 7. if v in V_\alpha
-                            if self.game.owner(v) == alpha {
-                                // 8. a := gamma(v) \intersect \theta(v, w) \intersect A(w)
-                                // This assignment has already been computed above.
-                            } else {
-                                // 10. a := gamma(v)
-                                a = EdgeDropGuard::new(manager, gamma[v].clone().into_edge(manager));
-                                // 11. for w' \in vE such that gamma(v) && theta(v, w') && \gamma(w') != \emptyset do
-                                for edge_w1 in self.game.outgoing_edges(v) {
-                                    let tmp = EdgeDropGuard::new(
-                                        manager,
-                                        BDDFunction::and_edge(
-                                            manager,
-                                            EdgeDropGuard::new(
-                                                manager,
-                                                BDDFunction::and_edge(
-                                                    manager,
-                                                    gamma[v].as_edge(manager),
-                                                    edge_w1.label().as_edge(manager),
-                                                )?,
-                                            )
-                                            .borrowed(),
-                                            gamma[edge_w1.to()].as_edge(manager),
-                                        )?,
-                                    );
-
-                                    if *tmp != *f_edge {
-                                        // 12. a := a && ((C \ (theta(v, w') && \gamma(w'))) \cup A(w'))
-                                        let tmp = EdgeDropGuard::new(
-                                            manager,
-                                            BDDFunction::and_edge(
-                                                manager,
-                                                edge_w1.label().as_edge(manager),
-                                                gamma[edge_w1.to()].as_edge(manager),
-                                            )?,
-                                        );
-
-                                        a = EdgeDropGuard::new(
-                                            manager,
-                                            BDDFunction::and_edge(
-                                                manager,
-                                                a.borrowed(),
-                                                EdgeDropGuard::new(
-                                                    manager,
-                                                    BDDFunction::or_edge(
-                                                        manager,
-                                                        EdgeDropGuard::new(
-                                                            manager,
-                                                            minus_edge(
-                                                                manager,
-                                                                if self.alternative_solving {
-                                                                    self.true_bdd.as_edge(manager)
-                                                                } else {
-                                                                    self.game.configuration().as_edge(manager)
-                                                                },
-                                                                tmp.borrowed(),
-                                                            )?,
-                                                        )
-                                                        .borrowed(),
-                                                        A[edge_w1.to()].as_edge(manager),
-                                                    )?,
-                                                )
-                                                .borrowed(),
-                                            )?,
-                                        );
-                                    }
+                                if !ops.is_false(&ops.and(&gamma[v], &enabled)?) {
+                                    // 12. a := a && ((C \ (theta(v, w') && \gamma(w'))) \cup A(w'))
+                                    a = ops.and(&a, &ops.or(&ops.diff(universe, &enabled)?, &A[edge_w1.to()])?)?;
                                 }
                             }
+                        }
 
-                            // 15. a \ A(v) != \emptyset
-                            if *EdgeDropGuard::new(manager, minus_edge(manager, a.borrowed(), A[v].as_edge(manager))?)
-                                != *f_edge
-                            {
-                                // 16. A(v) := A(v) \cup a
-                                let update = BDDFunction::or_edge(manager, A[v].as_edge(manager), a.borrowed())?;
-                                A.set(manager, v, BDDFunction::from_edge(manager, update));
+                        // 15. a \ A(v) != \emptyset
+                        if !ops.is_false(&ops.diff(&a, &A[v])?) {
+                            // 16. A(v) := A(v) \cup a
+                            let update = ops.or(&A[v], &a)?;
+                            A.set(ops, v, update);
 
-                                // 17. if v not in Q then Q.push(v)
-                                if !self.temp_vertices[*v] {
-                                    self.temp_queue.push(v);
-                                    self.temp_vertices.set(*v, true);
-                                }
+                            // 17. if v not in Q then Q.push(v)
+                            if !temp_vertices[*v] {
+                                temp_queue.push(v);
+                                temp_vertices.set(*v, true);
                             }
                         }
                     }
                 }
+            }
 
-                Ok(())
-            })?;
+            Ok(())
+        })?;
 
         debug_assert!(
             !self.temp_vertices.any(),
@@ -612,12 +523,12 @@ impl<'a> VariabilityZielonkaSolver<'a> {
     }
 
     /// Returns the highest priority occurring in the given set of vertices V.
-    fn get_highest_prio(&self, V: &Submap) -> Priority {
-        let mut highest = usize::MIN;
-        self.manager_ref.with_manager_shared(|manager| {
-            for v in V.iter_vertices(manager) {
-                highest = highest.max(*self.game.priority(v));
-            }
+    fn get_highest_prio(&self, V: &Submap<B>) -> Priority {
+        let highest = self.game.backend().with_bdd_ops(|ops| {
+            V.iter_vertices(ops)
+                .map(|v| *self.game.priority(v))
+                .max()
+                .unwrap_or(usize::MIN)
         });
         Priority::new(highest)
     }
@@ -625,111 +536,102 @@ impl<'a> VariabilityZielonkaSolver<'a> {
     /// Returns the lowest priority occurring in the given set of vertices V.
     ///
     /// Only used for debug logging, so it is kept out of the hot path.
-    fn get_lowest_prio(&self, V: &Submap) -> Priority {
-        let mut lowest = usize::MAX;
-        self.manager_ref.with_manager_shared(|manager| {
-            for v in V.iter_vertices(manager) {
-                lowest = lowest.min(*self.game.priority(v));
-            }
+    fn get_lowest_prio(&self, V: &Submap<B>) -> Priority {
+        let lowest = self.game.backend().with_bdd_ops(|ops| {
+            V.iter_vertices(ops)
+                .map(|v| *self.game.priority(v))
+                .min()
+                .unwrap_or(usize::MAX)
         });
         Priority::new(lowest)
     }
 
     /// Checks that the sets W0 and W1 form a  partition w.r.t the submap V, i.e., their union is V and their intersection is empty.
-    fn check_partition(&self, W0: &Submap, W1: &Submap, V: &Submap) -> Result<(), MercError> {
-        self.manager_ref
-            .with_manager_shared(|manager| -> Result<(), MercError> {
-                for v in V.iter_vertices(manager) {
-                    let tmp = W0[v].or(&W1[v])?;
+    fn check_partition(&self, W0: &Submap<B>, W1: &Submap<B>, V: &Submap<B>) -> Result<(), MercError> {
+        self.game.backend().with_bdd_ops(|ops| -> Result<(), MercError> {
+            for v in V.iter_vertices(ops) {
+                // The union of both solutions should be the entire set of vertices.
+                assert!(
+                    ops.or(&W0[v], &W1[v])? == V[v],
+                    "The union of both solutions should be the entire set of vertices, but vertex {v} is missing."
+                );
 
-                    // The union of both solutions should be the entire set of vertices.
-                    assert!(
-                        tmp == V[v],
-                        "The union of both solutions should be the entire set of vertices, but vertex {v} is missing."
-                    );
+                assert!(
+                    ops.is_false(&ops.and(&W0[v], &W1[v])?),
+                    "The intersection of both solutions should be empty, but vertex {v} has non-empty intersection."
+                );
+            }
 
-                    assert!(
-                        !W0[v].and(&W1[v])?.satisfiable(),
-                        "The intersection of both solutions should be empty, but vertex {v} has non-empty intersection."
-                    );
-                }
-
-                Ok(())
-            })?;
-
-        Ok(())
+            Ok(())
+        })
     }
 }
 
 #[cfg(test)]
 mod tests {
     use merc_io::DumpFiles;
-    use merc_macros::merc_test;
-    use merc_symbolic::BDD_CACHE_CAPACITY;
-    use merc_symbolic::BDD_NODE_CAPACITY;
+    use merc_symbolic::BddBackend;
     use merc_utilities::Timing;
-
     use merc_utilities::random_test;
 
     use crate::VpgSolver;
-
     use crate::random_variability_parity_game;
-
     use crate::solve_variability_zielonka;
-
+    use crate::test_backends::bdd_backend_tests;
     use crate::verify_variability_product_zielonka_solution;
     use crate::write_vpg;
 
-    #[merc_test]
-    #[cfg_attr(miri, ignore)] // Oxidd does not work with miri
-    fn test_random_variability_parity_game_solve() {
+    bdd_backend_tests!(
+        test_random_variability_parity_game_solve => check_random_variability_parity_game_solve,
+        test_random_variability_parity_game_solve_optimised_left
+            => check_random_variability_parity_game_solve_optimised_left,
+        test_random_variability_parity_game_solve_optimised_left_alternative_solving_agrees_with_family
+            => check_random_variability_parity_game_solve_optimised_left_alternative_solving_agrees_with_family,
+    );
+
+    fn check_random_variability_parity_game_solve<B: BddBackend>(new_backend: fn() -> B) {
         random_test(100, |rng| {
             let files = DumpFiles::new("test_random_variability_parity_game_solve");
 
-            let manager_ref = oxidd::bdd::new_manager(BDD_NODE_CAPACITY, BDD_CACHE_CAPACITY, 1);
-            let vpg = random_variability_parity_game(&manager_ref, rng, true, 20, 3, 3, 3).unwrap();
+            let vpg = random_variability_parity_game(&new_backend(), rng, true, 20, 3, 3, 3).unwrap();
 
             files.dump("input.vpg", |w| write_vpg(w, &vpg)).unwrap();
 
-            let solution = solve_variability_zielonka(&manager_ref, &vpg, VpgSolver::Family, false).unwrap();
+            let solution = solve_variability_zielonka(&vpg, VpgSolver::Family, false).unwrap();
             verify_variability_product_zielonka_solution(&vpg, &solution, &Timing::new()).unwrap();
         })
     }
 
-    #[merc_test]
-    #[cfg_attr(miri, ignore)] // Oxidd does not work with miri
-    fn test_random_variability_parity_game_solve_optimised_left() {
+    fn check_random_variability_parity_game_solve_optimised_left<B: BddBackend>(new_backend: fn() -> B) {
         random_test(100, |rng| {
             let files = DumpFiles::new("test_random_variability_parity_game_solve_optimised_left");
 
-            let manager_ref = oxidd::bdd::new_manager(BDD_NODE_CAPACITY, BDD_CACHE_CAPACITY, 1);
-            let vpg = random_variability_parity_game(&manager_ref, rng, true, 20, 3, 3, 3).unwrap();
+            let vpg = random_variability_parity_game(&new_backend(), rng, true, 20, 3, 3, 3).unwrap();
 
             files.dump("input.vpg", |w| write_vpg(w, &vpg)).unwrap();
 
-            let solution =
-                solve_variability_zielonka(&manager_ref, &vpg, VpgSolver::FamilyOptimisedLeft, false).unwrap();
-            let solution_expected = solve_variability_zielonka(&manager_ref, &vpg, VpgSolver::Family, false).unwrap();
+            let solution = solve_variability_zielonka(&vpg, VpgSolver::FamilyOptimisedLeft, false).unwrap();
+            let solution_expected = solve_variability_zielonka(&vpg, VpgSolver::Family, false).unwrap();
 
-            debug_assert_eq!(solution[0], solution_expected[0]);
-            debug_assert_eq!(solution[1], solution_expected[1]);
+            assert_eq!(solution[0], solution_expected[0]);
+            assert_eq!(solution[1], solution_expected[1]);
         })
     }
 
-    #[merc_test]
-    #[cfg_attr(miri, ignore)] // Oxidd does not work with miri
-    fn test_random_variability_parity_game_solve_optimised_left_alternative_solving_agrees_with_family() {
+    fn check_random_variability_parity_game_solve_optimised_left_alternative_solving_agrees_with_family<
+        B: BddBackend,
+    >(
+        new_backend: fn() -> B,
+    ) {
         random_test(50, |rng| {
             let files = DumpFiles::new("test_random_variability_parity_game_solve_optimised_left_alternative_solving");
 
-            let manager_ref = oxidd::bdd::new_manager(BDD_NODE_CAPACITY, BDD_CACHE_CAPACITY, 1);
-            let vpg = random_variability_parity_game(&manager_ref, rng, true, 20, 3, 3, 3).unwrap();
+            let vpg = random_variability_parity_game(&new_backend(), rng, true, 20, 3, 3, 3).unwrap();
 
             files.dump("input.vpg", |w| write_vpg(w, &vpg)).unwrap();
 
-            let solution =
-                solve_variability_zielonka(&manager_ref, &vpg, VpgSolver::FamilyOptimisedLeft, true).unwrap();
-            let solution_expected = solve_variability_zielonka(&manager_ref, &vpg, VpgSolver::Family, true).unwrap();
+            let solution = solve_variability_zielonka(&vpg, VpgSolver::FamilyOptimisedLeft, true).unwrap();
+            let solution_expected = solve_variability_zielonka(&vpg, VpgSolver::Family, true).unwrap();
 
             assert_eq!(
                 solution[0], solution_expected[0],

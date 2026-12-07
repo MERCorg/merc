@@ -76,6 +76,7 @@ pub use symbolic::solve_symbolic_zielonka;
 pub use symbolic::verify_symbolic_strategy;
 pub use translate::translate;
 pub use variability_translate::translate_vpg;
+pub use variability_zielonka::ProjectedSolution;
 pub use variability_zielonka::solve_variability_product_zielonka;
 pub use variability_zielonka::solve_variability_zielonka;
 pub use variability_zielonka::verify_variability_product_zielonka_solution;

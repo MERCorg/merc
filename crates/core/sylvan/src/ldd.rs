@@ -225,7 +225,7 @@ mod tests {
     #[test]
     #[cfg_attr(miri, ignore)]
     fn test_enter() {
-        let sylvan = sylvan();
+        let sylvan = &sylvan();
         assert!(sylvan.workers() >= 1);
 
         let results: Vec<_> = std::thread::scope(|scope| {
@@ -253,7 +253,7 @@ mod tests {
     #[test]
     #[cfg_attr(miri, ignore)]
     fn test_join() {
-        fn sum(sylvan: Sylvan, range: std::ops::Range<u32>) -> Ldd {
+        fn sum(sylvan: &Sylvan, range: std::ops::Range<u32>) -> Ldd {
             if range.len() == 1 {
                 return sylvan.singleton(&[range.start % 7, range.start]);
             }
@@ -262,7 +262,7 @@ mod tests {
             a.union(&b)
         }
 
-        let sylvan = sylvan();
+        let sylvan = &sylvan();
         assert_eq!(sum(sylvan, 0..1000).len(), 1000.0);
         assert_eq!(sylvan.enter(|| sum(sylvan, 0..5000)).len(), 5000.0);
     }
@@ -304,7 +304,7 @@ mod tests {
     #[test]
     #[cfg_attr(miri, ignore)]
     fn test_concurrent_use() {
-        let sylvan = sylvan();
+        let sylvan = &sylvan();
         let results: Vec<_> = std::thread::scope(|scope| {
             let handles: Vec<_> = (0..4u32)
                 .map(|thread| {
