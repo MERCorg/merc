@@ -130,7 +130,7 @@ enum VertexColour {
     /// `C(X(t1,...,tn)) = pvi`.
     Pvi(String),
 
-    /// `C(X_{i,k}) = update`.
+    /// `C(X_{i,k}) = upd`.
     Update,
 }
 
@@ -145,7 +145,7 @@ impl fmt::Display for VertexColour {
             VertexColour::Connective(c) => write!(f, "{c}"),
             VertexColour::Quantifier(q, ss) => write!(f, "{q} {}", ss.iter().format(",")),
             VertexColour::Pvi(name) => write!(f, "{name}"),
-            VertexColour::Update => f.write_str("update"),
+            VertexColour::Update => f.write_str("upd"),
         }
     }
 }
@@ -210,7 +210,7 @@ impl fmt::Display for EdgeColour {
         match self {
             EdgeColour::Uncoloured => Ok(()),
             EdgeColour::Argument(positions) => write!(f, "{}", positions.iter().format(",")),
-            EdgeColour::Update(roles) => write!(f, "{}", roles.iter().format(",")),
+            EdgeColour::Roles(roles) => write!(f, "{}", roles.iter().format(",")),
             EdgeColour::Multiplicity(count) => write!(f, "x{count}"),
         }
     }
@@ -229,28 +229,29 @@ enum EdgeColour {
     /// An argument of a commutative function, or any other edge.
     Uncoloured,
 
-    /// The roles of an update vertex's edge, e.g. `{data, par}` when parameter
-    /// `d_k` is passed unchanged.
-    Update(BTreeSet<UpdateRole>),
+    /// `roles(e)`, the roles of a position and/or data edge of an update
+    /// vertex, e.g. `{pos, dat}` when parameter `d_k` is passed unchanged.
+    Roles(BTreeSet<UpdateRole>),
 
     /// How often an operand occurs in a flattened non-idempotent chain, so that
     /// `n + n + m` and `n + m + m` differ.
     Multiplicity(usize),
 }
 
+/// The role of an edge `(X_{i,k}, v)` from an update vertex.
 #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Debug)]
 enum UpdateRole {
-    Pvi,
-    Data,
-    Par,
+    /// A position edge `(X_{i,k}, d_k)`.
+    Pos,
+    /// A data edge `(X_{i,k}, data(X,i,k))`.
+    Dat,
 }
 
 impl fmt::Display for UpdateRole {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.write_str(match self {
-            UpdateRole::Pvi => "pvi",
-            UpdateRole::Data => "data",
-            UpdateRole::Par => "par",
+            UpdateRole::Pos => "pos",
+            UpdateRole::Dat => "dat",
         })
     }
 }
@@ -705,7 +706,8 @@ impl SdgBuilder {
     }
 
     /// Returns the vertex of a PVI. A new PVI also gets its update vertices
-    /// `X_{i,k}`, connected to the PVI, the `k`-th argument and parameter `d_k`.
+    /// `X_{i,k}`, connected to the PVI by a `⊥` edge, and to the `k`-th argument
+    /// and parameter `d_k` by a data and a position edge respectively.
     ///
     /// Unlike the paper, equal PVIs share one set of update vertices; duplicate
     /// sets would only add automorphisms that are the identity on parameters.
@@ -759,16 +761,14 @@ impl SdgBuilder {
             );
             trace!("update vertex v{} X_({},{})", update_node.index(), pvi_node.index(), k);
 
+            // The PVI is a PBES expression, so it never coincides with the
+            // data argument or the parameter.
+            self.add_or_merge_edge(pvi_node, update_node, EdgeColour::Uncoloured);
+
+            // The position and data edge coincide when `d_k` is passed unchanged.
             let par_node = NodeIndex::new(k);
-
-            let mut by_target: BTreeMap<NodeIndex, BTreeSet<UpdateRole>> = BTreeMap::new();
-            by_target.entry(pvi_node).or_default().insert(UpdateRole::Pvi);
-            by_target.entry(data_node).or_default().insert(UpdateRole::Data);
-            by_target.entry(par_node).or_default().insert(UpdateRole::Par);
-
-            for (target, roles) in by_target {
-                self.add_or_merge_edge(update_node, target, EdgeColour::Update(roles));
-            }
+            self.add_or_merge_edge(update_node, par_node, EdgeColour::Roles([UpdateRole::Pos].into()));
+            self.add_or_merge_edge(update_node, data_node, EdgeColour::Roles([UpdateRole::Dat].into()));
         }
 
         Ok(pvi_node)
@@ -782,9 +782,9 @@ fn merge_edge_colour(a: EdgeColour, b: EdgeColour) -> EdgeColour {
             xs.extend(ys);
             EdgeColour::Argument(xs)
         }
-        (EdgeColour::Update(mut xs), EdgeColour::Update(ys)) => {
+        (EdgeColour::Roles(mut xs), EdgeColour::Roles(ys)) => {
             xs.extend(ys);
-            EdgeColour::Update(xs)
+            EdgeColour::Roles(xs)
         }
         (EdgeColour::Uncoloured, EdgeColour::Uncoloured) => EdgeColour::Uncoloured,
         (a, b) => unreachable!(
@@ -931,7 +931,7 @@ where
             .edge_weight(edge)
             .expect("The edge index comes from the graph");
         let elabel = colour.to_string();
-        let style = if matches!(colour, EdgeColour::Update(_)) {
+        let style = if matches!(colour, EdgeColour::Roles(_)) {
             "style=dashed, "
         } else {
             ""
@@ -1456,11 +1456,10 @@ mod tests {
     }
 
     /// A PVI that copies a parameter unchanged (`X(n)` from within `X`'s own
-    /// right-hand side) makes the `data(X,i,k)` and `d_k` update-edge
-    /// targets coincide: the update vertex must have exactly one combined
-    /// `{Data, Par}`-coloured edge to `n`, plus a separate `{Pvi}`-coloured
-    /// edge to the PVI vertex -- not three edges, and not a silently
-    /// dropped role.
+    /// right-hand side) makes the data edge and the position edge coincide:
+    /// the update vertex must have exactly one combined `{pos, dat}`-coloured
+    /// edge to `n`, plus a separate uncoloured (`⊥`) edge to the PVI vertex --
+    /// not three edges, and not a silently dropped role.
     #[test]
     fn test_update_edge_combines_roles_on_parameter_copy() {
         test_logger();
@@ -1479,11 +1478,11 @@ mod tests {
         assert_eq!(
             edges.len(),
             2,
-            "expected one {{Pvi}} edge and one combined {{Data,Par}} edge"
+            "expected one uncoloured edge and one combined {{pos,dat}} edge"
         );
-        assert!(edges.contains(&EdgeColour::Update([UpdateRole::Pvi].into_iter().collect())));
-        assert!(edges.contains(&EdgeColour::Update(
-            [UpdateRole::Data, UpdateRole::Par].into_iter().collect()
+        assert!(edges.contains(&EdgeColour::Uncoloured));
+        assert!(edges.contains(&EdgeColour::Roles(
+            [UpdateRole::Pos, UpdateRole::Dat].into_iter().collect()
         )));
 
         // And the combined edge's target must be the parameter vertex `n`,
@@ -1491,7 +1490,7 @@ mod tests {
         let combined_target = sdg
             .graph
             .edges(update_node)
-            .find(|e| *e.weight() == EdgeColour::Update([UpdateRole::Data, UpdateRole::Par].into_iter().collect()))
+            .find(|e| *e.weight() == EdgeColour::Roles([UpdateRole::Pos, UpdateRole::Dat].into_iter().collect()))
             .map(|e| e.target())
             .unwrap();
         assert_eq!(combined_target, NodeIndex::new(0));
