@@ -18,7 +18,7 @@ use oxidd_core::util::EdgeDropGuard;
 use oxidd_rules_bdd::simple::BDDTerminal;
 use rustc_hash::FxHashMap;
 
-use crate::height;
+use crate::LddOps;
 
 /// Converts an LDD representing a set of vectors into a BDD representing the
 /// same set by bitblasting the vector elements using the given variables as
@@ -269,7 +269,7 @@ pub fn bdd_to_ldd_edge<'id, 'ldd>(
 
 /// Computes the highest value for every layer in the LDD
 pub fn compute_highest(storage: &LDDManagerRef, ldd: &LDDFunction) -> Vec<u32> {
-    let mut result = vec![0; height(storage, ldd)];
+    let mut result = vec![0; storage.height(ldd)];
     compute_highest_rec(&mut result, ldd, 0);
     result
 }
@@ -401,8 +401,8 @@ mod tests {
             });
 
             let set = random_vector_set(rng, 4, 3, 5);
-            let ldd = from_iter(&manager, set.iter());
-            println!("LDD: {}", LddDisplay::new(&ldd));
+            let ldd = from_iter(&manager, set.iter()).unwrap();
+            println!("LDD: {}", LddDisplay::new(&manager, &ldd));
 
             let highest = compute_highest(&manager, &ldd);
             println!("Highest: {:?}", highest);
@@ -444,8 +444,8 @@ mod tests {
 
             let set = random_vector_set(rng, 50, 3, 5);
 
-            let ldd = from_iter(&manager, set.iter());
-            println!("LDD: {}", LddDisplay::new(&ldd));
+            let ldd = from_iter(&manager, set.iter()).unwrap();
+            println!("LDD: {}", LddDisplay::new(&manager, &ldd));
 
             let highest = compute_highest(&manager, &ldd);
             let bits = compute_bits(&highest);
@@ -463,7 +463,7 @@ mod tests {
             println!("resulting BDD: {}", FormatConfigSet(&bdd));
             let resulting_ldd = bdd_to_ldd(&manager, &manager_ref, &bdd, &vars, &bits, 0, 0).unwrap();
 
-            println!("resulting LDD: {}", LddDisplay::new(&resulting_ldd));
+            println!("resulting LDD: {}", LddDisplay::new(&manager, &resulting_ldd));
             assert!(ldd == resulting_ldd, "Converted LDD does not match original");
         });
     }

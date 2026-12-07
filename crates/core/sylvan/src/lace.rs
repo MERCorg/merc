@@ -10,7 +10,25 @@ use crate::Ldd;
 
 /// Lace only supports one external thread that submits work at a time (several crash it), so
 /// threads take turns. The parallelism of an operation is in the workers, not in the callers.
+///
+/// All Lace work, and so every garbage collection of Sylvan, runs on behalf of the thread that holds this lock, see
+/// [`with_references`].
 static SUBMIT: Mutex<()> = Mutex::new(());
+
+/// Runs `f`, which changes Sylvan's reference table, such that no garbage collection runs at the same time.
+///
+/// Garbage collection marks the nodes in the reference table without synchronising with threads that change it:
+/// it can read an entry that is being removed, and then marks the tombstone as a node. On a worker there is no
+/// collection in progress, since all workers take part in one. From any other thread this takes [`SUBMIT`], without
+/// which no Lace work runs.
+pub(crate) fn with_references<R, F: FnOnce() -> R>(f: F) -> R {
+    // SAFETY: Only reads a thread local of Lace.
+    if unsafe { ffi::lace_is_worker() } != 0 {
+        return f();
+    }
+    let _submit = SUBMIT.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+    f()
+}
 
 /// Runs `f` on a Lace worker, and returns its result as a protected [`Ldd`].
 pub(crate) fn run<F: FnOnce() -> ffi::MDD + Send>(f: F) -> Ldd {
@@ -102,8 +120,14 @@ where
     }
 
     let halves = Halves {
-        a: Mutex::new(Half { f: Some(a), result: None }),
-        b: Mutex::new(Half { f: Some(b), result: None }),
+        a: Mutex::new(Half {
+            f: Some(a),
+            result: None,
+        }),
+        b: Mutex::new(Half {
+            f: Some(b),
+            result: None,
+        }),
     };
     // A raw pointer is not `Send`, its address is.
     let context = &halves as *const Halves<A, B, RA, RB> as usize;

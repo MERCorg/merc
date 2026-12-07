@@ -15,10 +15,15 @@ pub trait ForkJoinPool: Sync {
     fn num_threads(&self) -> usize;
 
     /// Runs `f` on a worker of the pool, so that [`ForkJoinPool::join`]s inside it are cheap.
-    fn install<R: Send>(&self, f: impl FnOnce() -> R + Send) -> R;
+    fn install<R: Send, F: FnOnce() -> R + Send>(&self, f: F) -> R;
 
     /// Runs `a` and `b`, potentially in parallel, and returns both results.
-    fn join<RA: Send, RB: Send>(&self, a: impl FnOnce() -> RA + Send, b: impl FnOnce() -> RB + Send) -> (RA, RB);
+    fn join<RA, RB, A, B>(&self, a: A, b: B) -> (RA, RB)
+    where
+        RA: Send,
+        RB: Send,
+        A: FnOnce() -> RA + Send,
+        B: FnOnce() -> RB + Send;
 
     /// Runs `f` once on every worker, for example to drop thread-affine state.
     fn broadcast(&self, f: &(dyn Fn() + Sync));
@@ -29,11 +34,17 @@ impl ForkJoinPool for oxidd_core::util::Workers {
         self.current_num_threads()
     }
 
-    fn install<R: Send>(&self, f: impl FnOnce() -> R + Send) -> R {
+    fn install<R: Send, F: FnOnce() -> R + Send>(&self, f: F) -> R {
         WorkerPool::install(self, f)
     }
 
-    fn join<RA: Send, RB: Send>(&self, a: impl FnOnce() -> RA + Send, b: impl FnOnce() -> RB + Send) -> (RA, RB) {
+    fn join<RA, RB, A, B>(&self, a: A, b: B) -> (RA, RB)
+    where
+        RA: Send,
+        RB: Send,
+        A: FnOnce() -> RA + Send,
+        B: FnOnce() -> RB + Send,
+    {
         WorkerPool::join(self, a, b)
     }
 

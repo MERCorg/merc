@@ -1,7 +1,7 @@
 use rand::RngExt;
 
 use merc_io::DumpFiles;
-use merc_symbolic::element_of;
+use merc_symbolic::LddOps;
 use merc_utilities::random_test;
 
 use merc_symbolic::LDD_CACHE_CAPACITY;
@@ -82,7 +82,7 @@ fn test_random_symbolic_game_sinks_match_explicit_deadlocks() {
 
         for v in game.iter_vertices() {
             let is_explicit_deadlock = game.outgoing_edges(v).next().is_none();
-            let is_symbolic_sink = element_of(&manager, &cubes[*v], &sinks);
+            let is_symbolic_sink = manager.contains(&sinks, &cubes[*v]);
             assert_eq!(is_symbolic_sink, is_explicit_deadlock, "vertex {v}");
         }
     });

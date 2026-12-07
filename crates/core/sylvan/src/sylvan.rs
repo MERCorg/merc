@@ -81,7 +81,7 @@ impl Sylvan {
     ///
     /// `f` runs on another thread, which can be a different worker for every call, and a panic in it is
     /// propagated to the caller. While `f` runs, operations from other threads outside Lace wait for it.
-    pub fn enter<R: Send>(&self, f: impl FnOnce() -> R + Send) -> R {
+    pub fn enter<R: Send, F: FnOnce() -> R + Send>(&self, f: F) -> R {
         run_value(f)
     }
 
@@ -91,11 +91,13 @@ impl Sylvan {
     ///
     /// From outside Lace this first enters it, see [`Sylvan::enter`]. A panic in either half is propagated after
     /// both have finished.
-    pub fn join<RA: Send, RB: Send>(
-        &self,
-        a: impl FnOnce() -> RA + Send,
-        b: impl FnOnce() -> RB + Send,
-    ) -> (RA, RB) {
+    pub fn join<RA, RB, A, B>(&self, a: A, b: B) -> (RA, RB)
+    where
+        RA: Send,
+        RB: Send,
+        A: FnOnce() -> RA + Send,
+        B: FnOnce() -> RB + Send,
+    {
         crate::lace::join(a, b)
     }
 
@@ -113,6 +115,29 @@ impl Sylvan {
     /// The set `{ ⟨⟩ }` that contains only the empty vector.
     pub fn empty_vector(&self) -> Ldd {
         Ldd::new(LDD_TRUE)
+    }
+
+    /// Returns the set with the node `(value, down, right)` as its root: the vectors `value · d` for
+    /// every `d` in `down`, and the vectors of `right`. When `down` is empty this is `right`.
+    ///
+    /// # Panics
+    ///
+    /// Panics when `right` is the empty vector, or when the value of its root is not larger than `value`.
+    pub fn make_node(&self, value: Value, down: &Ldd, right: &Ldd) -> Ldd {
+        assert!(
+            right.id != LDD_TRUE,
+            "the right sibling of a node cannot be the empty vector"
+        );
+        if let Some((right_value, _, _)) = right.node() {
+            assert!(
+                value < right_value,
+                "the right sibling must start with a larger value than {value}, but starts with {right_value}"
+            );
+        }
+        let (down, right) = (down.id, right.id);
+        // SAFETY: Both children are protected by `down` and `right`, and the checks above are the
+        // preconditions of `lddmc_makenode`.
+        run(move || unsafe { ffi::lddmc_makenode(value, down, right) })
     }
 
     /// Returns the set `{ vector }`.
