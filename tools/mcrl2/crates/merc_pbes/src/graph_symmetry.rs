@@ -878,6 +878,9 @@ impl Sdg {
 }
 
 /// Writes the SDG as a Graphviz DOT file. Vertex `p{k}` is GAP point `k`.
+///
+/// The labels show everything that determines a colour handed to GAP (sorts
+/// included), plus the parameter names, which GAP does not see.
 pub fn write_dot<W>(sdg: &Sdg, w: &mut W) -> Result<(), MercError>
 where
     W: Write,
@@ -889,36 +892,38 @@ where
         let i = node.index();
         let point = i + 1;
         let vc = &sdg.colours[i];
-        let rhs = format!("rhs {{{}}}", sdg.rhs[i].iter().format(","));
+        let fill = vc.dot_fill_colour();
 
-        let label = match vc {
-            VertexColour::Parameter(_) => sdg.parameters[i].name().to_string(),
-            VertexColour::Update => String::new(),
-            VertexColour::Pvi(name) => name.to_string(),
-            VertexColour::BoundVariable { index, .. } => format!("#{index}"),
+        if matches!(vc, VertexColour::Update) {
+            debug_assert!(sdg.rhs[i].is_empty(), "an update vertex is never a right-hand side");
+            writeln!(
+                w,
+                "  p{point} [label=\"\", shape=diamond, fillcolor=\"{fill}\", width=0.2, height=0.2, fixedsize=true];"
+            )?;
+            continue;
+        }
+
+        let mut label = match vc {
+            VertexColour::Parameter(sort) => format!("{}: {sort}", sdg.parameters[i].name()),
+            VertexColour::BoundVariable { sort, index } => format!("#{index}: {sort}"),
+            VertexColour::Function(symbol) => format!("{}: {}", symbol.name(), symbol.sort()),
             _ => vc.to_string(),
         };
+        if !sdg.rhs[i].is_empty() {
+            label.push_str(&format!("\\nrhs {{{}}}", sdg.rhs[i].iter().format(",")));
+        }
 
         let shape = match vc {
             VertexColour::Parameter(_) => "box",
-            VertexColour::Update => "diamond",
             VertexColour::Pvi(_) => "hexagon",
             VertexColour::Quantifier(..) => "parallelogram",
             _ => "ellipse",
         };
 
-        let fill = vc.dot_fill_colour();
-        if matches!(vc, VertexColour::Update) {
-            writeln!(
-                w,
-                "  p{point} [label=\"\", xlabel=\"{rhs}\", shape=diamond, fillcolor=\"{fill}\", width=0.2, height=0.2, fixedsize=true];"
-            )?;
-        } else {
-            writeln!(
-                w,
-                "  p{point} [label=\"{label}\\n{rhs}\", shape={shape}, fillcolor=\"{fill}\"];"
-            )?;
-        }
+        writeln!(
+            w,
+            "  p{point} [label=\"{label}\", shape={shape}, fillcolor=\"{fill}\"];"
+        )?;
     }
 
     for edge in sdg.graph.edge_indices() {
@@ -930,16 +935,16 @@ where
             .graph
             .edge_weight(edge)
             .expect("The edge index comes from the graph");
-        let elabel = colour.to_string();
-        let style = if matches!(colour, EdgeColour::Roles(_)) {
-            "style=dashed, "
-        } else {
-            ""
-        };
+
+        // Every edge of an update vertex, including the uncoloured one to its PVI.
+        let touches_update = [u, v]
+            .iter()
+            .any(|n| matches!(sdg.colours[n.index()], VertexColour::Update));
+        let style = if touches_update { "style=dashed, " } else { "" };
 
         writeln!(
             w,
-            "  p{} -- p{} [{style}label=\"{elabel}\"];",
+            "  p{} -- p{} [{style}label=\"{colour}\"];",
             u.index() + 1,
             v.index() + 1
         )?;
