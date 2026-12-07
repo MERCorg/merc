@@ -8,16 +8,7 @@ use crate::Priority;
 use crate::VertexIndex;
 
 #[cfg(test)]
-use oxidd::BooleanFunction;
-#[cfg(test)]
-use oxidd::Manager;
-#[cfg(test)]
-use oxidd::ManagerRef;
-#[cfg(test)]
-use oxidd::bdd::BDDFunction;
-#[cfg(test)]
-use oxidd::bdd::BDDManagerRef;
-
+use merc_symbolic::BddBackend;
 #[cfg(test)]
 use merc_symbolic::random_bdd;
 #[cfg(test)]
@@ -63,43 +54,41 @@ pub fn random_parity_game<R: Rng>(
 /// Creates a random variability parity game with the given number of vertices, priorities, and
 /// outdegree.
 #[cfg(test)]
-pub(crate) fn random_variability_parity_game<R: Rng>(
-    manager_ref: &BDDManagerRef,
+pub(crate) fn random_variability_parity_game<B: BddBackend, R: Rng>(
+    backend: &B,
     rng: &mut R,
     make_total: bool,
     num_of_vertices: usize,
     num_of_priorities: usize,
     outdegree: usize,
     number_of_variables: u32,
-) -> Result<VariabilityParityGame, MercError> {
+) -> Result<VariabilityParityGame<B>, MercError> {
     let pg = random_parity_game(rng, make_total, num_of_vertices, num_of_priorities, outdegree);
 
-    // Check for existing variables.
-    if manager_ref.with_manager_shared(|manager| manager.num_vars()) != 0 {
+    // The projections enumerate the configurations over all variables of the backend.
+    if backend.num_vars() != 0 {
         return Err("BDD manager must not contain any variables yet".into());
     }
 
     // Create random feature variables.
-    let variables = manager_ref.with_manager_exclusive(|manager| -> Result<Vec<BDDFunction>, MercError> {
-        Ok(manager
-            .add_vars(number_of_variables)
-            .map(|i| BDDFunction::var(manager, i))
-            .collect::<Result<Vec<_>, _>>()?)
-    })?;
+    let variables = backend
+        .add_vars((0..number_of_variables).map(|i| format!("f{i}")).collect())?
+        .map(|var| backend.var(var))
+        .collect::<Result<Vec<_>, _>>()?;
 
-    // Overall configuration is the conjunction of all features (i.e., all features enabled).
-    let configuration = random_bdd(manager_ref, rng, &variables, 10)?;
+    // The overall configuration is a random set of configurations.
+    let configuration = random_bdd(backend, rng, &variables, 10)?;
 
     // Create random edge configurations.
-    let mut edges_configuration: Vec<BDDFunction> = Vec::with_capacity(pg.num_of_edges());
+    let mut edges_configuration: Vec<B::Bdd> = Vec::with_capacity(pg.num_of_edges());
     for _ in 0..pg.num_of_edges() {
-        edges_configuration.push(random_bdd(manager_ref, rng, &variables, 10)?);
+        edges_configuration.push(random_bdd(backend, rng, &variables, 10)?);
     }
 
-    let result = VariabilityParityGame::new(pg, configuration, variables, edges_configuration);
+    let result = VariabilityParityGame::new(backend.clone(), pg, configuration, variables, edges_configuration);
 
     if make_total {
-        make_vpg_total(manager_ref, &result)
+        make_vpg_total(&result)
     } else {
         Ok(result)
     }
@@ -107,13 +96,13 @@ pub(crate) fn random_variability_parity_game<R: Rng>(
 
 #[cfg(test)]
 mod tests {
-    use merc_symbolic::BDD_CACHE_CAPACITY;
-    use merc_symbolic::BDD_NODE_CAPACITY;
+    use merc_symbolic::BddBackend;
     use merc_utilities::random_test;
 
     use crate::PG;
     use crate::random_parity_game;
     use crate::random_variability_parity_game;
+    use crate::test_backends::bdd_backend_tests;
 
     #[test]
     #[cfg_attr(miri, ignore)] // bitvec does not work with miri
@@ -134,28 +123,27 @@ mod tests {
         })
     }
 
-    #[test]
-    #[cfg_attr(miri, ignore)] // Oxidd does not work with miri
-    fn test_random_variability_parity_game() {
+    bdd_backend_tests!(
+        test_random_variability_parity_game => check_random_variability_parity_game,
+        test_random_total_variability_parity_game => check_random_total_variability_parity_game,
+    );
+
+    fn check_random_variability_parity_game<B: BddBackend>(new_backend: fn() -> B) {
         random_test(100, |rng| {
-            let manager_ref = oxidd::bdd::new_manager(BDD_NODE_CAPACITY, BDD_CACHE_CAPACITY, 1);
-            let vpg = random_variability_parity_game(&manager_ref, rng, false, 6, 5, 2, 3).unwrap();
+            let vpg = random_variability_parity_game(&new_backend(), rng, false, 6, 5, 2, 3).unwrap();
             assert_eq!(vpg.num_of_vertices(), 6);
         })
     }
 
-    #[test]
-    #[cfg_attr(miri, ignore)] // Oxidd does not work with miri
-    fn test_random_total_variability_parity_game() {
+    fn check_random_total_variability_parity_game<B: BddBackend>(new_backend: fn() -> B) {
         random_test(100, |rng| {
-            let manager_ref = oxidd::bdd::new_manager(BDD_NODE_CAPACITY, BDD_CACHE_CAPACITY, 1);
-            let vpg = random_variability_parity_game(&manager_ref, rng, true, 6, 5, 2, 3).unwrap();
+            let vpg = random_variability_parity_game(&new_backend(), rng, true, 6, 5, 2, 3).unwrap();
             assert!(
                 vpg.num_of_vertices() >= 6 && vpg.num_of_vertices() <= 8,
                 "At least 6 vertices, with 2 additional vertices for totality"
             );
             assert!(
-                vpg.is_vpg_total(&manager_ref).unwrap(),
+                vpg.is_vpg_total().unwrap(),
                 "Generated variability parity game should be total"
             );
         })

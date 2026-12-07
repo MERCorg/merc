@@ -1,15 +1,10 @@
 use std::fmt;
 use std::ops::Index;
 
+use merc_symbolic::BddBackend;
+use merc_symbolic::BddOps;
 use merc_symbolic::FormatConfigSet;
-use merc_symbolic::minus_edge;
-use oxidd::BooleanFunction;
-use oxidd::Function;
-use oxidd::ManagerRef;
-use oxidd::bdd::BDDFunction;
-use oxidd::bdd::BDDManagerRef;
-use oxidd_core::util::EdgeDropGuard;
-
+use merc_symbolic::OxiddBddBackend;
 use merc_utilities::MercError;
 
 use crate::VertexIndex;
@@ -18,50 +13,45 @@ use crate::VertexIndex;
 ///
 /// # Details
 ///
-/// Internally this implementation uses the manager and the `edge` functions
-/// directly for efficiency reasons. Every BDDFunction typically calls
-/// `with_manager_shared` internally, which induces significant overhead for
-/// many vertices/operations.
-#[derive(Clone, PartialEq, Eq)]
-pub struct Submap {
+/// The operations that apply many BDD operations take the operations of the backend, see
+/// [`BddBackend::with_bdd_ops`], so that callers acquire what they need once for all vertices. The others run on
+/// the backend that the submap keeps a handle to.
+#[derive(Clone)]
+pub struct Submap<B: BddBackend = OxiddBddBackend> {
+    /// The backend of the configurations.
+    backend: B,
+
     /// The mapping from vertex indices to BDD functions.
-    mapping: Vec<BDDFunction>,
+    mapping: Vec<B::Bdd>,
 
     /// Invariant: counts the number of non-empty positions in the mapping.
     non_empty_count: usize,
-
-    /// A cached reference to the false BDD function.
-    false_bdd: BDDFunction,
 }
 
-impl Submap {
-    /// Creates a new empty Submap for the given number of vertices.
-    pub fn new(manager_ref: &BDDManagerRef, initial: BDDFunction, num_of_vertices: usize) -> Self {
+impl<B: BddBackend> Submap<B> {
+    /// Creates a new Submap that maps every one of `num_of_vertices` vertices to `initial`.
+    pub fn new(backend: &B, initial: B::Bdd, num_of_vertices: usize) -> Self {
         Self {
-            mapping: vec![initial.clone(); num_of_vertices],
-            non_empty_count: if initial.satisfiable() {
-                num_of_vertices // If the initial function is satisfiable, all entries are non-empty.
-            } else {
+            non_empty_count: if backend.is_false(&initial) {
                 0
+            } else {
+                num_of_vertices // If the initial function is satisfiable, all entries are non-empty.
             },
-            false_bdd: manager_ref.with_manager_shared(|manager| BDDFunction::f(manager)),
+            mapping: vec![initial; num_of_vertices],
+            backend: backend.clone(),
         }
     }
 
     /// Returns an iterator over the vertices in the submap whose configuration is satisfiable.
-    pub fn iter_vertices<'a, 'id: 'a>(
+    pub fn iter_vertices<'a, O: BddOps<Bdd = B::Bdd> + ?Sized>(
         &'a self,
-        manager: &'a <BDDFunction as Function>::Manager<'id>,
+        ops: &'a O,
     ) -> impl Iterator<Item = VertexIndex> + 'a {
-        let f_edge = self.false_bdd.as_edge(manager);
-
-        self.mapping.iter().enumerate().filter_map(move |(i, func)| {
-            if func.as_edge(manager) != f_edge {
-                Some(VertexIndex::new(i))
-            } else {
-                None
-            }
-        })
+        self.mapping
+            .iter()
+            .enumerate()
+            .filter(|(_, func)| !ops.is_false(func))
+            .map(|(i, _)| VertexIndex::new(i))
     }
 
     /// Returns the number of non-empty entries in the submap.
@@ -70,16 +60,9 @@ impl Submap {
     }
 
     /// Sets the function for the given vertex index.
-    ///
-    /// Takes an internal manager to avoid repeated calls to `oxidd::Manager::with_manager_shared`.
-    pub fn set<'id>(
-        &mut self,
-        manager: &<BDDFunction as Function>::Manager<'id>,
-        index: VertexIndex,
-        func: BDDFunction,
-    ) {
-        let was_empty = self.mapping[*index].as_edge(manager) == self.false_bdd.as_edge(manager);
-        let is_empty = func.as_edge(manager) == self.false_bdd.as_edge(manager);
+    pub fn set<O: BddOps<Bdd = B::Bdd> + ?Sized>(&mut self, ops: &O, index: VertexIndex, func: B::Bdd) {
+        let was_empty = ops.is_false(&self.mapping[*index]);
+        let is_empty = ops.is_false(&func);
 
         self.mapping[*index] = func;
 
@@ -107,125 +90,46 @@ impl Submap {
     }
 
     /// Clears the submap, setting all entries to the empty function.
-    pub fn clear(&mut self, manager_ref: &BDDManagerRef) -> Result<(), MercError> {
-        manager_ref.with_manager_shared(|manager| {
-            for func in self.mapping.iter_mut() {
-                *func = BDDFunction::f(manager);
-            }
-            self.non_empty_count = 0;
-        });
-
-        Ok(())
+    pub fn clear(&mut self) {
+        self.mapping.fill(self.backend.f());
+        self.non_empty_count = 0;
     }
 
     /// Computes the difference between this submap and another submap.
-    pub fn minus(mut self, manager_ref: &BDDManagerRef, other: &Submap) -> Result<Submap, MercError> {
-        manager_ref.with_manager_shared(|manager| -> Result<(), MercError> {
-            let f_edge = EdgeDropGuard::new(manager, BDDFunction::f_edge(manager));
-            for (i, func) in self.mapping.iter_mut().enumerate() {
-                let was_satisfiable = func.as_edge(manager) != f_edge.borrowed();
-                if was_satisfiable {
-                    *func = BDDFunction::from_edge(
-                        manager,
-                        BDDFunction::imp_strict_edge(
-                            manager,
-                            other.mapping[i].as_edge(manager),
-                            func.as_edge(manager),
-                        )?,
-                    );
-                    let is_satisfiable = func.as_edge(manager) != f_edge.borrowed();
-
-                    // `was_satisfiable` is already true in this branch.
-                    if !is_satisfiable {
-                        self.non_empty_count -= 1;
-                    }
-                }
-            }
-
-            Ok(())
-        })?;
-
-        Ok(self)
+    pub fn minus(self, other: &Submap<B>) -> Result<Submap<B>, MercError> {
+        self.apply(|ops, i, func| ops.diff(func, &other.mapping[i]))
     }
 
     /// Computes the union between this submap and another submap.
-    pub fn or(mut self, manager_ref: &BDDManagerRef, other: &Submap) -> Result<Submap, MercError> {
-        manager_ref.with_manager_shared(|manager| -> Result<(), MercError> {
-            let f_edge = EdgeDropGuard::new(manager, BDDFunction::f_edge(manager));
+    pub fn or(self, other: &Submap<B>) -> Result<Submap<B>, MercError> {
+        self.apply(|ops, i, func| ops.or(func, &other.mapping[i]))
+    }
 
+    /// Computes the intersection between this submap and the configurations `configuration`.
+    pub fn and_function(self, configuration: &B::Bdd) -> Result<Submap<B>, MercError> {
+        self.apply(|ops, _, func| ops.and(func, configuration))
+    }
+
+    /// Computes the difference between this submap and the configurations `configuration`.
+    pub fn minus_function(self, configuration: &B::Bdd) -> Result<Submap<B>, MercError> {
+        self.apply(|ops, _, func| ops.diff(func, configuration))
+    }
+
+    /// Replaces every entry `func` at index `i` by `f(ops, i, func)`, maintaining the non-empty count.
+    fn apply<F>(mut self, f: F) -> Result<Submap<B>, MercError>
+    where
+        F: Fn(&dyn BddOps<Bdd = B::Bdd>, usize, &B::Bdd) -> Result<B::Bdd, MercError> + Sync,
+    {
+        let backend = self.backend.clone();
+        backend.with_bdd_ops(|ops| -> Result<(), MercError> {
+            let mut non_empty_count = 0;
             for (i, func) in self.mapping.iter_mut().enumerate() {
-                let func_edge = func.as_edge(manager);
-
-                let was_satisfiable = func_edge != f_edge.borrowed();
-                let new_func = BDDFunction::or_edge(manager, func_edge, other.mapping[i].as_edge(manager))?;
-                let is_satisfiable = new_func != *f_edge;
-
-                *func = BDDFunction::from_edge(manager, new_func);
-
-                if !was_satisfiable && is_satisfiable {
-                    self.non_empty_count += 1;
+                *func = f(ops, i, func)?;
+                if !ops.is_false(func) {
+                    non_empty_count += 1;
                 }
             }
-
-            Ok(())
-        })?;
-
-        Ok(self)
-    }
-
-    /// Computes the intersection between this submap and another function.
-    pub fn and_function(
-        mut self,
-        manager_ref: &BDDManagerRef,
-        configuration: &BDDFunction,
-    ) -> Result<Submap, MercError> {
-        manager_ref.with_manager_shared(|manager| -> Result<(), MercError> {
-            let f_edge = EdgeDropGuard::new(manager, BDDFunction::f_edge(manager));
-
-            for func in self.mapping.iter_mut() {
-                let func_edge = func.as_edge(manager);
-
-                let was_satisfiable = func_edge != f_edge.borrowed();
-                let new_func = BDDFunction::and_edge(manager, func_edge, configuration.as_edge(manager))?;
-                let is_satisfiable = new_func != *f_edge;
-
-                *func = BDDFunction::from_edge(manager, new_func);
-
-                if was_satisfiable && !is_satisfiable {
-                    self.non_empty_count -= 1;
-                }
-            }
-
-            Ok(())
-        })?;
-
-        Ok(self)
-    }
-
-    /// Computes the difference between this submap and another function.
-    pub fn minus_function(
-        mut self,
-        manager_ref: &BDDManagerRef,
-        configuration: &BDDFunction,
-    ) -> Result<Submap, MercError> {
-        manager_ref.with_manager_shared(|manager| -> Result<(), MercError> {
-            let f_edge = EdgeDropGuard::new(manager, BDDFunction::f_edge(manager));
-            let conf_edge = configuration.as_edge(manager);
-
-            for func in self.mapping.iter_mut() {
-                let func_edge = func.as_edge(manager);
-
-                let was_satisfiable = func_edge != f_edge.borrowed();
-                let new_func = minus_edge(manager, func_edge, conf_edge)?;
-                let is_satisfiable = new_func != *f_edge;
-
-                *func = BDDFunction::from_edge(manager, new_func);
-
-                if was_satisfiable && !is_satisfiable {
-                    self.non_empty_count -= 1;
-                }
-            }
-
+            self.non_empty_count = non_empty_count;
             Ok(())
         })?;
 
@@ -233,7 +137,7 @@ impl Submap {
     }
 
     /// Returns an iterator over all entries.
-    pub fn iter(&self) -> impl Iterator<Item = (VertexIndex, &BDDFunction)> {
+    pub fn iter(&self) -> impl Iterator<Item = (VertexIndex, &B::Bdd)> {
         self.mapping
             .iter()
             .enumerate()
@@ -241,19 +145,27 @@ impl Submap {
     }
 }
 
-impl Index<VertexIndex> for Submap {
-    type Output = BDDFunction;
+impl<B: BddBackend> PartialEq for Submap<B> {
+    fn eq(&self, other: &Self) -> bool {
+        self.mapping == other.mapping
+    }
+}
+
+impl<B: BddBackend> Eq for Submap<B> {}
+
+impl<B: BddBackend> Index<VertexIndex> for Submap<B> {
+    type Output = B::Bdd;
 
     fn index(&self, index: VertexIndex) -> &Self::Output {
         &self.mapping[*index]
     }
 }
 
-impl fmt::Debug for Submap {
+impl<B: BddBackend> fmt::Debug for Submap<B> {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         for (i, func) in self.mapping.iter().enumerate() {
-            if func.satisfiable() {
-                write!(f, " {} ({})", i, FormatConfigSet::from_function(func))?;
+            if !self.backend.is_false(func) {
+                write!(f, " {} ({})", i, FormatConfigSet::new(&self.backend, func))?;
             }
         }
         Ok(())
@@ -262,39 +174,34 @@ impl fmt::Debug for Submap {
 
 #[cfg(test)]
 mod tests {
-    use oxidd::BooleanFunction;
-    use oxidd::Manager;
-    use oxidd::ManagerRef;
-    use oxidd::bdd::BDDFunction;
-    use oxidd::util::AllocResult;
-
-    use merc_macros::merc_test;
-    use merc_symbolic::BDD_CACHE_CAPACITY;
-    use merc_symbolic::BDD_NODE_CAPACITY;
+    use merc_symbolic::BddBackend;
 
     use crate::Submap;
     use crate::VertexIndex;
+    use crate::test_backends::bdd_backend_tests;
 
-    #[merc_test]
-    #[cfg_attr(miri, ignore)] // Oxidd does not work with miri
-    fn test_submap() {
-        let manager_ref = oxidd::bdd::new_manager(BDD_NODE_CAPACITY, BDD_CACHE_CAPACITY, 1);
-        let vars: Vec<BDDFunction> = manager_ref
-            .with_manager_exclusive(|manager| {
-                AllocResult::from_iter(manager.add_vars(3).map(|i| BDDFunction::var(manager, i)))
-            })
-            .expect("Could not create variables");
+    bdd_backend_tests!(test_submap => check_submap);
 
-        let false_bdd = manager_ref.with_manager_shared(|manager| BDDFunction::f(manager));
-        let mut submap = Submap::new(&manager_ref, false_bdd.clone(), 3);
+    fn check_submap<B: BddBackend>(new_backend: fn() -> B) {
+        let backend = &new_backend();
+        let vars = backend.add_vars(vec!["a".into(), "b".into(), "c".into()]).unwrap();
+        let a = backend.var(vars.start).unwrap();
+
+        let mut submap = Submap::new(backend, backend.f(), 3);
 
         assert_eq!(submap.len(), 3);
-        assert_eq!(submap.non_empty_count, 0);
+        assert_eq!(submap.number_of_non_empty(), 0);
 
-        manager_ref.with_manager_shared(|manager| {
-            submap.set(manager, VertexIndex::new(0), vars[0].clone());
-        });
+        submap.set(backend, VertexIndex::new(0), a.clone());
+        assert_eq!(submap.number_of_non_empty(), 1);
 
-        assert_eq!(submap.non_empty_count, 1);
+        let full = Submap::new(backend, backend.t(), 3);
+        let rest = full.clone().minus(&submap).unwrap();
+        assert_eq!(rest.number_of_non_empty(), 3);
+        assert!(rest[VertexIndex::new(0)] == backend.not(&a).unwrap());
+
+        let union = rest.or(&submap).unwrap();
+        assert!(union == full);
+        assert_eq!(full.minus_function(&backend.t()).unwrap().number_of_non_empty(), 0);
     }
 }

@@ -3,15 +3,12 @@
 use std::fmt;
 
 use delegate::delegate;
-use oxidd::BooleanFunction;
-use oxidd::ManagerRef;
-use oxidd::bdd::BDDFunction;
-use oxidd::bdd::BDDManagerRef;
 
 use merc_collections::ByteCompressedVec;
 use merc_collections::CompressedEntry;
+use merc_symbolic::BddBackend;
 use merc_symbolic::FormatConfigSet;
-use merc_symbolic::minus;
+use merc_symbolic::OxiddBddBackend;
 use merc_utilities::MercError;
 
 use crate::Edge;
@@ -30,38 +27,43 @@ use crate::VertexIndex;
 ///
 /// This is also a max-priority parity game. There is also a configuration set associated
 /// with the variability parity game, representing the overall configurations.
-pub struct VariabilityParityGame {
+///
+/// The configurations are BDDs of the backend `B`, which the game keeps a handle to.
+pub struct VariabilityParityGame<B: BddBackend = OxiddBddBackend> {
+    /// The BDD backend of the configurations.
+    backend: B,
+
     /// The underlying normal parity game.
     game: ParityGame,
 
     /// The overall configurations for the variability parity game.
-    configuration: BDDFunction,
+    configuration: B::Bdd,
 
     /// The variables used in the configuration BDD.
-    variables: Vec<BDDFunction>,
+    variables: Vec<B::Bdd>,
 
     /// Every edge has an associated BDD function representing the configurations
     /// in which the edge is enabled.
-    edges_configuration: Vec<BDDFunction>,
+    edges_configuration: Vec<B::Bdd>,
 }
 
-impl VariabilityParityGame {
+impl<B: BddBackend> VariabilityParityGame<B> {
     /// Constructs a new variability parity game from an iterator over edges.
     ///
     /// The vertices are given by their owner and priority.
     /// The `edges` iterator should yield tuples of the form (from, configuration, to).
     pub fn from_edges<F, I>(
-        manager_ref: &BDDManagerRef,
+        backend: &B,
         initial_vertex: VertexIndex,
         owner: PlayerVec,
         priority: ByteCompressedVec<Priority>,
-        configuration: BDDFunction,
-        variables: Vec<BDDFunction>,
+        configuration: B::Bdd,
+        variables: Vec<B::Bdd>,
         mut edges: F,
     ) -> Self
     where
         F: FnMut() -> I,
-        I: Iterator<Item = (VertexIndex, BDDFunction, VertexIndex)>,
+        I: Iterator<Item = (VertexIndex, B::Bdd, VertexIndex)>,
     {
         let num_of_vertices = owner.len();
 
@@ -103,8 +105,7 @@ impl VariabilityParityGame {
         // Place the transitions directly into a byte-compressed array.
         let mut edges_to = ByteCompressedVec::with_capacity(num_of_edges, num_of_vertices.bytes_required());
         edges_to.resize_zeroed(num_of_edges, num_of_vertices.bytes_required());
-        let mut edges_configuration =
-            manager_ref.with_manager_shared(|manager| vec![BDDFunction::f(manager); num_of_edges]);
+        let mut edges_configuration = vec![backend.f(); num_of_edges];
         for (from, config, to) in edges() {
             let start = &mut vertices[*from];
             edges_to.set(*start, to);
@@ -122,6 +123,7 @@ impl VariabilityParityGame {
         vertices.push(num_of_edges); // Sentinel vertex
 
         Self::new(
+            backend.clone(),
             ParityGame::new(initial_vertex, owner, priority, vertices, edges_to),
             configuration,
             variables,
@@ -131,12 +133,14 @@ impl VariabilityParityGame {
 
     /// Construct a new variability parity game from the given components.
     pub(crate) fn new(
+        backend: B,
         parity_game: ParityGame,
-        configuration: BDDFunction,
-        variables: Vec<BDDFunction>,
-        edges_configuration: Vec<BDDFunction>,
+        configuration: B::Bdd,
+        variables: Vec<B::Bdd>,
+        edges_configuration: Vec<B::Bdd>,
     ) -> Self {
         let result = Self {
+            backend,
             game: parity_game,
             configuration,
             variables,
@@ -153,7 +157,7 @@ impl VariabilityParityGame {
     /// Unlike the [`PG::is_total`] check (which only verifies that every vertex
     /// has at least one outgoing edge), this also verifies that the outgoing
     /// edge configurations of every vertex cover the overall configuration.
-    pub fn is_vpg_total(&self, manager_ref: &BDDManagerRef) -> Result<bool, MercError> {
+    pub fn is_vpg_total(&self) -> Result<bool, MercError> {
         // Check that every vertex has at least one outgoing edge.
         for v in self.iter_vertices() {
             if self.outgoing_edges(v).next().is_none() {
@@ -162,29 +166,35 @@ impl VariabilityParityGame {
         }
 
         // Check that the configurations of the outgoing edges cover the overall configuration.
-        for v in self.iter_vertices() {
-            // Compute the disjunction of all outgoing edge configurations.
-            let covered = self.outgoing_edges(v).try_fold(
-                manager_ref.with_manager_shared(|manager| BooleanFunction::f(manager)),
-                |acc: BDDFunction, edge| acc.or(edge.label()),
-            )?;
+        self.backend.with_bdd_ops(|ops| {
+            for v in self.iter_vertices() {
+                // Compute the disjunction of all outgoing edge configurations.
+                let covered = self
+                    .outgoing_edges(v)
+                    .try_fold(ops.f(), |acc, edge| ops.or(&acc, edge.label()))?;
 
-            // If there are configurations not covered by the outgoing edges, the game is not total.
-            if minus(manager_ref, &self.configuration, &covered)?.satisfiable() {
-                return Ok(false);
+                // If there are configurations not covered by the outgoing edges, the game is not total.
+                if !ops.is_false(&ops.diff(&self.configuration, &covered)?) {
+                    return Ok(false);
+                }
             }
-        }
 
-        Ok(true)
+            Ok(true)
+        })
+    }
+
+    /// Returns the BDD backend of the configurations.
+    pub fn backend(&self) -> &B {
+        &self.backend
     }
 
     /// Returns the overall configuration BDD of the variability parity game.
-    pub fn configuration(&self) -> &BDDFunction {
+    pub fn configuration(&self) -> &B::Bdd {
         &self.configuration
     }
 
     /// Returns the variables used in the configuration BDD.
-    pub fn variables(&self) -> &Vec<BDDFunction> {
+    pub fn variables(&self) -> &Vec<B::Bdd> {
         &self.variables
     }
 
@@ -223,8 +233,8 @@ impl VariabilityParityGame {
     }
 }
 
-impl PG for VariabilityParityGame {
-    type Label = BDDFunction;
+impl<B: BddBackend> PG for VariabilityParityGame<B> {
+    type Label = B::Bdd;
 
     fn outgoing_edges<'a>(&'a self, state_index: VertexIndex) -> impl Iterator<Item = Edge<'a, Self::Label>> + 'a {
         let start = self.game.vertices().index(*state_index);
@@ -249,13 +259,13 @@ impl PG for VariabilityParityGame {
     }
 }
 
-impl fmt::Display for VariabilityParityGame {
+impl<B: BddBackend> fmt::Display for VariabilityParityGame<B> {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         writeln!(f, "Variability Parity Game:")?;
         writeln!(
             f,
             "Configuration BDD: {}",
-            FormatConfigSet::from_function(self.configuration())
+            FormatConfigSet::new(&self.backend, self.configuration())
         )?;
 
         for v in self.iter_vertices() {
@@ -272,7 +282,7 @@ impl fmt::Display for VariabilityParityGame {
                 if !first {
                     write!(f, ", ")?;
                 }
-                write!(f, "(v{}, {})", edge.to(), FormatConfigSet::from_function(edge.label()))?;
+                write!(f, "(v{}, {})", edge.to(), FormatConfigSet::new(&self.backend, edge.label()))?;
                 first = false;
             }
 

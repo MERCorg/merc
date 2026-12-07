@@ -1,8 +1,6 @@
 use std::fmt;
 
 use itertools::Itertools;
-use oxidd::Function;
-use oxidd::bdd::BDDFunction;
 use oxidd::util::OptBool;
 
 use crate::BddOps;
@@ -19,13 +17,6 @@ impl<'a, O: BddOps> FormatConfigSet<'a, O> {
     /// Formats the cubes of `bdd`, separated by `+`.
     pub fn new(ops: O, bdd: &'a O::Bdd) -> Self {
         Self { ops, bdd }
-    }
-}
-
-impl<'a> FormatConfigSet<'a, OxiddBddBackend> {
-    /// Formats the cubes of the OxiDD function `bdd`, with the operations of its manager.
-    pub fn from_function(bdd: &'a BDDFunction) -> Self {
-        Self::new(bdd.manager_ref(), bdd)
     }
 }
 

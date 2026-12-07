@@ -1,14 +1,11 @@
 use log::debug;
 use merc_lts::TransitionLabel;
-use oxidd::BooleanFunction;
-use oxidd::ManagerRef;
-use oxidd::bdd::BDDFunction;
-use oxidd::bdd::BDDManagerRef;
 
 use merc_collections::ByteCompressedVec;
 use merc_formula::FormulaType;
 use merc_formula::ModalSpecification;
 use merc_lts::LTS;
+use merc_symbolic::BddBackend;
 use merc_syntax::Action;
 use merc_syntax::MultiAction;
 use merc_syntax::UntypedStateFrmSpec;
@@ -25,12 +22,12 @@ use crate::warn_unknown_action_labels;
 /// Type checks `spec` and translates it against `fts` into a variability parity game. `spec`'s own
 /// `act` declarations are optional, as in [`crate::translate()`]; unlike that function, there's no
 /// desugaring step first, since regular-expression modalities (`*`/`+`) were never supported here.
-pub fn translate_vpg(
-    manager_ref: &BDDManagerRef,
-    fts: &FeatureTransitionSystem<String>,
-    configuration: BDDFunction,
+pub fn translate_vpg<B: BddBackend>(
+    backend: &B,
+    fts: &FeatureTransitionSystem<String, B>,
+    configuration: B::Bdd,
     spec: UntypedStateFrmSpec,
-) -> Result<VariabilityParityGame, MercError> {
+) -> Result<VariabilityParityGame<B>, MercError> {
     // Parses all labels into MultiAction once
     let parsed_labels: Result<Vec<MultiAction>, MercError> = fts
         .labels()
@@ -56,10 +53,10 @@ pub fn translate_vpg(
     // Warn about any labels that are used in the formula but do not correspond to any label in the LTS.
     warn_unknown_action_labels(equation_system, &simplified_labels);
 
-    let true_bdd = manager_ref.with_manager_shared(|manager| BDDFunction::t(manager));
+    let true_bdd = backend.t();
 
     debug!("{}", equation_system);
-    let mut algorithm: Translation<'_, _, BDDFunction> = Translation::new(fts, &simplified_labels, equation_system);
+    let mut algorithm: Translation<'_, _, B::Bdd> = Translation::new(fts, &simplified_labels, equation_system);
 
     algorithm.translate(
         fts.initial_state_index(),
@@ -69,17 +66,17 @@ pub fn translate_vpg(
             None => true_bdd.clone(), // The label does not matter, allow all configurations.
         },
         |existing, new| {
-            *existing = existing.or(&new)?;
+            *existing = backend.or(existing, &new)?;
             Ok(())
         },
     )?;
 
     // Convert the feature diagram (with names) to a VPG
-    let variables: Vec<BDDFunction> = fts.features().values().cloned().collect();
+    let variables: Vec<B::Bdd> = fts.features().values().cloned().collect();
 
     let vertices = algorithm.vertices();
     let result = VariabilityParityGame::from_edges(
-        manager_ref,
+        backend,
         VertexIndex::new(0),
         vertices.iter().map(|vertex| vertex.0).collect(),
         ByteCompressedVec::with_iter(vertices.iter().map(|vertex| vertex.1)),
@@ -99,8 +96,8 @@ pub fn translate_vpg(
     }
 
     // Ensure that the result is a total VPG.
-    let total_result = if !result.is_vpg_total(manager_ref)? {
-        make_vpg_total(manager_ref, &result)?
+    let total_result = if !result.is_vpg_total()? {
+        make_vpg_total(&result)?
     } else {
         result
     };
@@ -124,28 +121,27 @@ fn strip_feature_configuration_from_multi_action(multi_action: &MultiAction) -> 
 
 #[cfg(test)]
 mod tests {
-    use merc_macros::merc_test;
-    use merc_symbolic::BDD_CACHE_CAPACITY;
-    use merc_symbolic::BDD_NODE_CAPACITY;
+    use merc_symbolic::BddBackend;
     use merc_syntax::UntypedStateFrmSpec;
 
     use crate::FeatureDiagram;
     use crate::compute_reachable;
     use crate::read_fts;
+    use crate::test_backends::bdd_backend_tests;
     use crate::translate_vpg;
 
-    #[merc_test]
-    #[cfg_attr(miri, ignore)] // Oxidd does not work with miri
-    fn test_vpg_running_example() {
-        let manager_ref = oxidd::bdd::new_manager(BDD_NODE_CAPACITY, BDD_CACHE_CAPACITY, 1);
+    bdd_backend_tests!(test_vpg_running_example => check_vpg_running_example);
+
+    fn check_vpg_running_example<B: BddBackend>(new_backend: fn() -> B) {
+        let backend = &new_backend();
 
         let fd = FeatureDiagram::from_reader(
-            &manager_ref,
+            backend,
             include_bytes!("../../../../examples/vpg/running_example_fts.fd") as &[u8],
         )
         .unwrap();
         let fts = read_fts(
-            &manager_ref,
+            backend,
             include_bytes!("../../../../examples/vpg/running_example_fts.aut") as &[u8],
             fd.features().clone(),
         )
@@ -153,12 +149,9 @@ mod tests {
 
         let spec = UntypedStateFrmSpec::parse(include_str!("../../../../examples/vpg/running_example.mcf")).unwrap();
 
-        let vpg = translate_vpg(&manager_ref, &fts, fd.configuration().clone(), spec).unwrap();
+        let vpg = translate_vpg(backend, &fts, fd.configuration().clone(), spec).unwrap();
 
-        assert!(
-            vpg.is_vpg_total(&manager_ref).unwrap(),
-            "The translated VPG should be total"
-        );
+        assert!(vpg.is_vpg_total().unwrap(), "The translated VPG should be total");
         assert!(
             compute_reachable(&vpg).1.iter().all(|v| v.is_some()),
             "All vertices should be reachable from the initial vertex"

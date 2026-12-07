@@ -1,5 +1,6 @@
 use std::fmt;
 
+use merc_symbolic::BddBackend;
 use merc_symbolic::FormatConfigSet;
 
 use crate::PG;
@@ -41,18 +42,18 @@ impl<'a, G: PG> fmt::Display for PgDot<'a, G> {
 }
 
 /// Display implementation output a variability parity game in Graphviz DOT format.
-pub struct VpgDot<'a> {
-    pub game: &'a VariabilityParityGame,
+pub struct VpgDot<'a, B: BddBackend> {
+    pub game: &'a VariabilityParityGame<B>,
 }
 
-impl<'a> VpgDot<'a> {
-    /// Creates a new PgDot Display for the given parity game.
-    pub fn new(game: &'a VariabilityParityGame) -> Self {
+impl<'a, B: BddBackend> VpgDot<'a, B> {
+    /// Creates a new VpgDot Display for the given variability parity game.
+    pub fn new(game: &'a VariabilityParityGame<B>) -> Self {
         Self { game }
     }
 }
 
-impl<'a> fmt::Display for VpgDot<'a> {
+impl<B: BddBackend> fmt::Display for VpgDot<'_, B> {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         write_dot_header(f)?;
         write_dot_style(f)?;
@@ -69,7 +70,7 @@ impl<'a> fmt::Display for VpgDot<'a> {
                     "  v{} -> v{} [label=\"{}\"];",
                     v,
                     edge.to(),
-                    FormatConfigSet::from_function(edge.label())
+                    FormatConfigSet::new(self.game.backend(), edge.label())
                 )?;
             }
         }
