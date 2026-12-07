@@ -7,6 +7,7 @@ mod saturation;
 mod sylvan;
 
 pub use bdd::Bdd;
+pub use bdd::MAX_BDD_VARS;
 pub use bdd::Var;
 pub use ldd::Ldd;
 pub use ldd::Value;

@@ -1,6 +1,10 @@
 //! The binary decision diagrams (BDDs) of Sylvan, which share the node table, the workers and the
 //! protection scheme of the [`Ldd`](crate::Ldd)s, see the crate documentation.
 
+use std::ops::Range;
+use std::sync::atomic::AtomicU32;
+use std::sync::atomic::Ordering;
+
 use sylvan_sys as ffi;
 
 use crate::Sylvan;
@@ -9,6 +13,33 @@ use crate::lace::with_references;
 
 /// The number of a BDD variable. Sylvan orders the variables by their number.
 pub type Var = u32;
+
+/// The number of BDD variables that Sylvan can represent: a node stores its variable in 24 bits, so a larger number
+/// would be truncated silently.
+pub const MAX_BDD_VARS: Var = 1 << 24;
+
+/// The number of BDD variables that [`Sylvan::add_bdd_vars`] handed out. Sylvan has one node table per process, so
+/// the variables are numbered process wide: a BDD means the same in every handle. Reset when Sylvan stops, since no
+/// BDD is alive then.
+static BDD_VARS: AtomicU32 = AtomicU32::new(0);
+
+/// Forgets the BDD variables, when Sylvan stops.
+pub(crate) fn reset_bdd_vars() {
+    BDD_VARS.store(0, Ordering::Relaxed);
+}
+
+/// Panics unless Sylvan can represent `var`, see [`MAX_BDD_VARS`].
+fn check_var(var: Var) {
+    assert!(
+        var < MAX_BDD_VARS,
+        "the BDD variable {var} does not fit in the 24 bits that Sylvan stores"
+    );
+}
+
+/// Returns true iff `id` is `true` or `false`, which own no reference: Sylvan does not count them.
+fn is_constant(id: ffi::BDD) -> bool {
+    id == ffi::sylvan_true || id == ffi::sylvan_false
+}
 
 /// A Boolean function, as a protected node in the Sylvan table.
 ///
@@ -25,6 +56,22 @@ fn run<F: FnOnce() -> ffi::BDD + Send>(f: F) -> Bdd {
 }
 
 impl Sylvan {
+    /// Reserves `count` new BDD variables, numbered after all variables that were reserved before, by any handle.
+    /// Returns `None` when they would not fit below [`MAX_BDD_VARS`].
+    pub fn add_bdd_vars(&self, count: Var) -> Option<Range<Var>> {
+        let start = BDD_VARS
+            .fetch_update(Ordering::Relaxed, Ordering::Relaxed, |start| {
+                start.checked_add(count).filter(|&end| end <= MAX_BDD_VARS)
+            })
+            .ok()?;
+        Some(start..start + count)
+    }
+
+    /// Returns the number of BDD variables that were reserved, see [`Sylvan::add_bdd_vars`].
+    pub fn bdd_var_count(&self) -> Var {
+        BDD_VARS.load(Ordering::Relaxed)
+    }
+
     /// Returns the constant function `true`.
     pub fn bdd_true(&self) -> Bdd {
         Bdd::new(ffi::sylvan_true)
@@ -36,14 +83,24 @@ impl Sylvan {
     }
 
     /// Returns the function that is true iff `var` is.
+    ///
+    /// # Panics
+    ///
+    /// Panics when `var` is not below [`MAX_BDD_VARS`].
     pub fn bdd_var(&self, var: Var) -> Bdd {
+        check_var(var);
         // SAFETY: Creates a node; the result is protected inside the same task.
         run(|| unsafe { ffi::mtbdd_ithvar(var) })
     }
 
     /// Returns the function `if var then high else low`, applying the reduction rule. Every variable of
     /// `high` and `low` must be larger than `var`.
+    ///
+    /// # Panics
+    ///
+    /// Panics when `var` is not below [`MAX_BDD_VARS`], or not above the variables of the children.
     pub fn bdd_make_node(&self, var: Var, high: &Bdd, low: &Bdd) -> Bdd {
+        check_var(var);
         for child in [high, low] {
             if let Some((child_var, _, _)) = child.node() {
                 assert!(
@@ -62,11 +119,14 @@ impl Bdd {
     ///
     /// Must be called on a Lace worker if `id` was just computed, see the crate documentation.
     fn new(id: ffi::BDD) -> Bdd {
-        // SAFETY: `id` is a valid node, and `with_references` excludes garbage collection while the reference table
-        // changes.
-        Bdd {
-            id: with_references(|| unsafe { ffi::mtbdd_ref(id) }),
+        // A constant needs no reference, and so not the lock of `with_references`, which waits for the operations of
+        // other threads.
+        if !is_constant(id) {
+            // SAFETY: `id` is a valid node, and `with_references` excludes garbage collection while the reference
+            // table changes.
+            with_references(|| unsafe { ffi::mtbdd_ref(id) });
         }
+        Bdd { id }
     }
 
     /// Returns `¬self`.
@@ -171,14 +231,20 @@ impl Bdd {
 
     /// Returns the number of nodes of the diagram.
     pub fn node_count(&self) -> usize {
-        // SAFETY: Protected by `self`, counting does not allocate.
+        // A constant owns no reference, so it can outlive Sylvan, whose node table `mtbdd_nodecount` reads even for
+        // a constant. Sylvan counts the constant as one leaf.
+        if is_constant(self.id) {
+            return 1;
+        }
+
+        // SAFETY: Protected by `self`, which keeps Sylvan running, and counting does not allocate.
         unsafe { ffi::mtbdd_nodecount(self.id) }
     }
 
     /// Returns the variable of the root node and the cofactors `self[var ↦ true]` and `self[var ↦ false]`,
     /// or `None` for a constant.
     pub fn node(&self) -> Option<(Var, Bdd, Bdd)> {
-        if self.id == ffi::sylvan_true || self.id == ffi::sylvan_false {
+        if is_constant(self.id) {
             return None;
         }
 
@@ -202,9 +268,11 @@ impl Clone for Bdd {
 
 impl Drop for Bdd {
     fn drop(&mut self) {
-        // SAFETY: Every `Bdd` owns exactly one reference, and `with_references` excludes garbage collection while the
-        // reference table changes.
-        with_references(|| unsafe { ffi::mtbdd_deref(self.id) })
+        if !is_constant(self.id) {
+            // SAFETY: Every `Bdd` that is not a constant owns exactly one reference, and `with_references` excludes
+            // garbage collection while the reference table changes.
+            with_references(|| unsafe { ffi::mtbdd_deref(self.id) })
+        }
     }
 }
 

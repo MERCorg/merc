@@ -1,4 +1,3 @@
-#[cfg(test)]
 use std::collections::HashSet;
 use std::fmt;
 
@@ -132,8 +131,10 @@ pub fn ldd_len(ldd: &LDDFunction, cache: &mut LddLenCache) -> SatCount {
 /// variables are irrelevant or don't care, formally:
 ///
 /// > support(f) = { x_i | exists x_0, ..., x_{i-1}, x_{i+1}, ..., x_n : f(x_0, ..., x_{i-1}, true, x_{i+1}, ..., x_n) != f(x_0, ..., x_{i-1}, false, x_{i+1}, ..., x_n) }
-#[cfg(test)]
-pub(crate) fn support<O: BddOps + ?Sized>(ops: &O, function: &O::Bdd) -> Vec<VarNo> {
+///
+/// The result is sorted, so it can serve as the variables of a function that belongs to no larger structure, for
+/// example to format it with [`FormatConfigSet`](crate::FormatConfigSet).
+pub fn support<O: BddOps + ?Sized>(ops: &O, function: &O::Bdd) -> Vec<VarNo> {
     fn visit<O: BddOps + ?Sized>(
         ops: &O,
         function: &O::Bdd,
@@ -418,6 +419,8 @@ pub(crate) fn reduce<'id>(
 mod tests {
     use merc_utilities::random_test;
 
+    use oxidd::VarNo;
+
     use crate::BddBackend;
     use crate::FormatConfigSet;
     use crate::LddBackend;
@@ -434,57 +437,57 @@ mod tests {
         test_random_bdd_renaming_reverse => check_random_bdd_renaming_reverse,
     );
 
-    /// Returns a backend with `count` variables, and their functions.
-    fn with_vars<B: BddBackend>(new_backend: fn() -> B, count: usize) -> (B, Vec<B::Bdd>) {
+    /// Returns a backend with `count` variables, their numbers and their functions.
+    fn with_vars<B: BddBackend>(new_backend: fn() -> B, count: usize) -> (B, Vec<VarNo>, Vec<B::Bdd>) {
         let backend = new_backend();
-        let vars = backend
+        let numbers: Vec<VarNo> = backend
             .add_vars((0..count).map(|i| format!("x{i}")).collect())
             .unwrap()
-            .map(|var| backend.var(var).unwrap())
             .collect();
-        (backend, vars)
+        let vars = numbers.iter().map(|&var| backend.var(var).unwrap()).collect();
+        (backend, numbers, vars)
     }
 
     fn check_bdd_variable_rename<L: LddBackend, B: BddBackend>(_ldd: &L, new_backend: fn() -> B) {
-        let (backend, vars) = with_vars(new_backend, 3);
+        let (backend, n, vars) = with_vars(new_backend, 3);
 
         let res = backend.or(&backend.and(&vars[0], &vars[1]).unwrap(), &vars[2]).unwrap();
-        let subst = variable_rename(&backend, &res, &[(0, 1), (1, 2)]).unwrap();
+        let subst = variable_rename(&backend, &res, &[(n[0], n[1]), (n[1], n[2])]).unwrap();
         assert!(!backend.is_false(&subst));
     }
 
     fn check_random_bdd_support<L: LddBackend, B: BddBackend>(_ldd: &L, new_backend: fn() -> B) {
         random_test(25, |rng| {
-            let (backend, vars) = with_vars(new_backend, 4);
+            let (backend, n, vars) = with_vars(new_backend, 4);
 
             let function = random_bdd(&backend, rng, &vars, 8).unwrap();
             let support = support(&backend, &function);
 
             // A variable is in the support iff the function depends on it.
-            for var in 0..4 {
-                let positive = backend.restrict(&function, &vars[var as usize]).unwrap();
+            for (var, function_var) in n.iter().zip(&vars) {
+                let positive = backend.restrict(&function, function_var).unwrap();
                 let negative = backend
-                    .restrict(&function, &backend.not(&vars[var as usize]).unwrap())
+                    .restrict(&function, &backend.not(function_var).unwrap())
                     .unwrap();
-                assert_eq!(support.contains(&var), positive != negative, "variable {var}");
+                assert_eq!(support.contains(var), positive != negative, "variable {var}");
             }
         });
     }
 
     fn check_random_bdd_renaming<L: LddBackend, B: BddBackend>(_ldd: &L, new_backend: fn() -> B) {
         random_test(25, |rng| {
-            let (backend, vars) = with_vars(new_backend, 4);
+            let (backend, n, vars) = with_vars(new_backend, 4);
 
             let function = random_bdd(&backend, rng, &vars, 8).unwrap();
-            println!("input: {}", FormatConfigSet::new(&backend, &function));
+            println!("input: {}", FormatConfigSet::new(&backend, &function, &n));
 
             let expected = backend
-                .substitute(&function, &[0, 2], &[vars[1].clone(), vars[3].clone()])
+                .substitute(&function, &[n[0], n[2]], &[vars[1].clone(), vars[3].clone()])
                 .unwrap();
-            let renamed = variable_rename(&backend, &function, &[(0, 1), (2, 3)]).unwrap();
+            let renamed = variable_rename(&backend, &function, &[(n[0], n[1]), (n[2], n[3])]).unwrap();
 
-            println!("expected: {}", FormatConfigSet::new(&backend, &expected));
-            println!("result: {}", FormatConfigSet::new(&backend, &renamed));
+            println!("expected: {}", FormatConfigSet::new(&backend, &expected, &n));
+            println!("result: {}", FormatConfigSet::new(&backend, &renamed, &n));
 
             assert!(expected == renamed, "Renaming did not match expected substitution");
         });
@@ -492,18 +495,18 @@ mod tests {
 
     fn check_random_bdd_renaming_reverse<L: LddBackend, B: BddBackend>(_ldd: &L, new_backend: fn() -> B) {
         random_test(25, |rng| {
-            let (backend, vars) = with_vars(new_backend, 4);
+            let (backend, n, vars) = with_vars(new_backend, 4);
 
             let function = random_bdd(&backend, rng, &vars, 8).unwrap();
-            println!("input: {}", FormatConfigSet::new(&backend, &function));
+            println!("input: {}", FormatConfigSet::new(&backend, &function, &n));
 
             let expected = backend
-                .substitute(&function, &[1, 3], &[vars[0].clone(), vars[2].clone()])
+                .substitute(&function, &[n[1], n[3]], &[vars[0].clone(), vars[2].clone()])
                 .unwrap();
-            let renamed = variable_rename_reverse(&backend, &function, &[(1, 0), (3, 2)]).unwrap();
+            let renamed = variable_rename_reverse(&backend, &function, &[(n[1], n[0]), (n[3], n[2])]).unwrap();
 
-            println!("expected: {}", FormatConfigSet::new(&backend, &expected));
-            println!("renamed: {}", FormatConfigSet::new(&backend, &renamed));
+            println!("expected: {}", FormatConfigSet::new(&backend, &expected, &n));
+            println!("renamed: {}", FormatConfigSet::new(&backend, &renamed, &n));
 
             assert!(
                 expected == renamed,

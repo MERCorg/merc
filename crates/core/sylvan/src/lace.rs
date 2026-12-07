@@ -4,6 +4,7 @@ use std::panic::catch_unwind;
 use std::panic::resume_unwind;
 use std::sync::Mutex;
 use std::sync::MutexGuard;
+use std::sync::TryLockError;
 use std::sync::atomic::AtomicBool;
 use std::sync::atomic::Ordering;
 
@@ -11,11 +12,12 @@ use sylvan_sys as ffi;
 
 use crate::Ldd;
 
-/// Lace only supports one external thread that submits work at a time (several crash it), so
-/// threads take turns. The parallelism of an operation is in the workers, not in the callers.
+/// Threads outside Lace take turns to submit work: the parallelism of an operation is in the workers, not in the
+/// callers.
 ///
-/// All Lace work, and so every garbage collection of Sylvan, runs on behalf of the thread that holds this lock, see
-/// [`with_references`].
+/// This lock is required for safety, regardless of how many external threads Lace supports: all Lace work, and so
+/// every garbage collection of Sylvan, runs on behalf of the thread that holds it, which is how threads outside
+/// Lace change the reference table without racing a garbage collection, see [`with_references`].
 static SUBMIT: Mutex<()> = Mutex::new(());
 
 /// Whether Lace and Sylvan are running. Only changes while [`SUBMIT`] is held, and [`run_value`] checks it before it
@@ -25,6 +27,15 @@ pub(crate) static RUNNING: AtomicBool = AtomicBool::new(false);
 /// Takes [`SUBMIT`]: a panic in another thread cannot leave the (empty) guarded state inconsistent.
 pub(crate) fn lock_submit() -> MutexGuard<'static, ()> {
     SUBMIT.lock().unwrap_or_else(|poisoned| poisoned.into_inner())
+}
+
+/// Takes [`SUBMIT`] if it is free, see [`lock_submit`].
+pub(crate) fn try_lock_submit() -> Option<MutexGuard<'static, ()>> {
+    match SUBMIT.try_lock() {
+        Ok(guard) => Some(guard),
+        Err(TryLockError::Poisoned(poisoned)) => Some(poisoned.into_inner()),
+        Err(TryLockError::WouldBlock) => None,
+    }
 }
 
 /// Runs `f`, which changes Sylvan's reference table, such that no garbage collection runs at the same time.

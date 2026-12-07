@@ -2,7 +2,6 @@ use oxidd::util::OptBool;
 
 use merc_symbolic::BddBackend;
 use merc_symbolic::CubeIterAll;
-use merc_symbolic::bits_to_bdd;
 use merc_utilities::MercError;
 use merc_utilities::Timing;
 
@@ -15,9 +14,9 @@ pub fn project_variability_parity_games_iter<'a, B: BddBackend>(
     vpg: &'a VariabilityParityGame<B>,
     timing: &'a Timing,
 ) -> impl Iterator<Item = Result<(Projected<B>, &'a Timing), MercError>> {
-    CubeIterAll::new(vpg.backend(), vpg.configuration()).map(move |cube| {
+    CubeIterAll::new(vpg.backend(), vpg.configuration(), vpg.variables()).map(move |cube| {
         let cube = cube?;
-        let bdd = bits_to_bdd(vpg.backend(), vpg.variables(), &cube)?;
+        let bdd = vpg.backend().cube(vpg.variables(), &cube)?;
 
         let pg = timing.measure("project", || -> Result<_, MercError> {
             project_variability_parity_game(vpg, &bdd)

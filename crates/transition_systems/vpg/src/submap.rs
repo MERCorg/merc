@@ -5,6 +5,7 @@ use merc_symbolic::BddBackend;
 use merc_symbolic::BddOps;
 use merc_symbolic::FormatConfigSet;
 use merc_symbolic::OxiddBddBackend;
+use merc_symbolic::support;
 use merc_utilities::MercError;
 
 use crate::VertexIndex;
@@ -165,7 +166,12 @@ impl<B: BddBackend> fmt::Debug for Submap<B> {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         for (i, func) in self.mapping.iter().enumerate() {
             if !self.backend.is_false(func) {
-                write!(f, " {} ({})", i, FormatConfigSet::new(&self.backend, func))?;
+                write!(
+                    f,
+                    " {} ({})",
+                    i,
+                    FormatConfigSet::new(&self.backend, func, &support(&self.backend, func))
+                )?;
             }
         }
         Ok(())

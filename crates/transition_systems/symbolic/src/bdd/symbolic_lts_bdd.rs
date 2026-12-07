@@ -120,7 +120,8 @@ impl<L: TransitionLabel, B: BddBackend> SymbolicLtsBdd<L, B> {
             action_label_highest, action_label_bits
         );
 
-        // Create the state variables, with interleaved primed variables for write parameters
+        // Create the state variables, with interleaved primed variables for write parameters. The numbers are
+        // relative to the first variable, since the backend can already contain variables.
         let mut vars = Vec::new();
 
         // Keep track of the bits per state variable.
@@ -149,20 +150,23 @@ impl<L: TransitionLabel, B: BddBackend> SymbolicLtsBdd<L, B> {
             vars.push(format!("a_{}", k));
         }
 
-        // A BDD manager can only hold the variables for a single symbolic LTS.
-        if manager_bdd.num_vars() != 0 {
-            return Err("BDD manager must not contain any variables yet".into());
-        }
-
         // Create variables in the BDD manager
         let number_of_vars = vars.len();
         let variables: Range<VarNo> = manager_bdd.add_vars(vars)?;
-
-        assert!(variables.clone().is_sorted(), "Variables must be added in sorted order");
         assert!(
             variables.len() == number_of_vars,
             "Number of created variables does not match"
         );
+
+        // Turn the relative numbers into the variables of the backend.
+        for var in state_variables_bits
+            .iter_mut()
+            .chain(next_state_variables_bits.iter_mut())
+            .flatten()
+            .chain(action_labels_vars.iter_mut())
+        {
+            *var += variables.start;
+        }
 
         // Convert the states to a BDD representation.
         let bits_dd = manager.singleton(&state_bits)?;

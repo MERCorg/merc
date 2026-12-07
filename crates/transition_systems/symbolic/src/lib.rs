@@ -118,6 +118,7 @@ pub use util::SatCount;
 pub use util::SatCountCache;
 pub use util::approx_satcount;
 pub use util::ldd_len;
+pub use util::support;
 pub use variable_order::Order;
 pub use variable_order::VariableOrder;
 #[cfg(feature = "clap")]

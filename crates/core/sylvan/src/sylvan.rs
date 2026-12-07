@@ -11,6 +11,7 @@ use crate::lace::RUNNING;
 use crate::lace::lock_submit;
 use crate::lace::run;
 use crate::lace::run_value;
+use crate::lace::try_lock_submit;
 use crate::ldd::LDD_FALSE;
 use crate::ldd::LDD_TRUE;
 
@@ -84,7 +85,14 @@ fn stop_if_unused() {
 
     // Every operation from outside the workers holds this lock, and operations on the workers only run inside
     // those, so no operation is in progress or can start while it is held.
-    let _submit = lock_submit();
+    //
+    // It is only tried, since waiting for it while holding `STATE` deadlocks: the operation that holds it can run a
+    // callback on a worker, of saturation for example, that calls `Sylvan::initialise`. A running operation means that
+    // Sylvan is still in use anyway.
+    let Some(_submit) = try_lock_submit() else {
+        log::warn!("an operation runs while the last Sylvan handle is dropped, so Sylvan keeps running");
+        return;
+    };
 
     // SAFETY: Reading the reference tables is allowed while no operation runs, see above.
     let references = unsafe { ffi::lddmc_count_refs() + ffi::mtbdd_count_refs() };
@@ -100,6 +108,7 @@ fn stop_if_unused() {
         ffi::lace_stop();
     }
     RUNNING.store(false, Ordering::Release);
+    crate::bdd::reset_bdd_vars();
     state.config = None;
 }
 
@@ -164,7 +173,13 @@ impl Sylvan {
     /// that apply many operations should therefore run inside one call of `enter`.
     ///
     /// `f` runs on another thread, which can be a different worker for every call, and a panic in it is
-    /// propagated to the caller. While `f` runs, operations from other threads outside Lace wait for it.
+    /// propagated to the caller. While `f` runs, operations from other threads outside Lace wait for it, so `f`
+    /// must not wait for such a thread either, for example one that it spawned, if that thread uses Sylvan.
+    ///
+    /// While a worker waits inside a Sylvan operation it runs other Lace tasks, such as the other half of a
+    /// [`Sylvan::join`] or a callback of saturation, on the same thread. So `f` must not hold a lock or a
+    /// [`RefCell`](std::cell::RefCell) borrow across a Sylvan operation that such a task also takes: a lock would
+    /// deadlock and a borrow would panic.
     pub fn enter<R: Send, F: FnOnce() -> R + Send>(&self, f: F) -> R {
         run_value(f)
     }
@@ -173,8 +188,8 @@ impl Sylvan {
     /// fork-join pool. `b` is spawned as a task that an idle worker can steal, and `a` runs on the calling worker,
     /// which runs `b` itself when nobody stole it. While it waits for a stolen `b` it can run other tasks.
     ///
-    /// From outside Lace this first enters it, see [`Sylvan::enter`]. A panic in either half is propagated after
-    /// both have finished.
+    /// From outside Lace this first enters it, see [`Sylvan::enter`], whose restrictions apply to both halves. A
+    /// panic in either half is propagated after both have finished.
     pub fn join<RA, RB, A, B>(&self, a: A, b: B) -> (RA, RB)
     where
         RA: Send,

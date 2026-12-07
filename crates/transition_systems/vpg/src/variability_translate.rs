@@ -72,8 +72,7 @@ pub fn translate_vpg<B: BddBackend>(
         },
     )?;
 
-    // The variables of the game must be in the order of their variable numbers, since the projections pair them with
-    // the bits of the cubes.
+    // The bits of the configurations of the game are those of the feature diagram.
     let variables = feature_diagram.variables().to_vec();
 
     let vertices = algorithm.vertices();
@@ -123,8 +122,6 @@ fn strip_feature_configuration_from_multi_action(multi_action: &MultiAction) -> 
 
 #[cfg(test)]
 mod tests {
-    use oxidd::VarNo;
-
     use merc_symbolic::BddBackend;
     use merc_syntax::UntypedStateFrmSpec;
 
@@ -156,12 +153,10 @@ mod tests {
         let vpg = translate_vpg(backend, &fts, &fd, spec).unwrap();
 
         assert!(vpg.is_vpg_total().unwrap(), "The translated VPG should be total");
-        for (number, variable) in vpg.variables().iter().enumerate() {
-            assert!(
-                *variable == backend.var(number as VarNo).unwrap(),
-                "The variables of the game should be in the order of their numbers"
-            );
-        }
+        assert!(
+            vpg.variables() == fd.variables(),
+            "The game should have the variables of the feature diagram"
+        );
         assert!(
             compute_reachable(&vpg).1.iter().all(|v| v.is_some()),
             "All vertices should be reachable from the initial vertex"

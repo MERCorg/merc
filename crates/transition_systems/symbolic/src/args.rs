@@ -92,8 +92,8 @@ mod cli {
 
         /// Runs `code` with the LDD backend of `--backend`, initialised from these arguments.
         ///
-        /// With Sylvan the backend is a handle to the one Sylvan instance of the process, which keeps running until the
-        /// process exits; a second call reuses it and ignores the arguments.
+        /// With Sylvan the backend is a handle to the one Sylvan instance of the process, which is stopped when the last
+        /// handle and set are dropped; a call while it runs reuses it and ignores the arguments.
         pub fn with_backend<C: WithBackend>(&self, code: C) -> Result<C::Output, MercError> {
             match self.backend {
                 BackendKind::Oxidd => code.run(&self.init_ldd_manager(), &|| self.init_bdd_manager()),

@@ -24,11 +24,14 @@ impl Ldd {
     ///
     /// Must be called on a Lace worker if `id` was just computed, see the safety section of the crate documentation.
     pub(crate) fn new(id: ffi::MDD) -> Ldd {
-        // SAFETY: `id` is a valid node, and `with_references` excludes garbage collection while the reference table
-        // changes.
-        Ldd {
-            id: with_references(|| unsafe { ffi::lddmc_ref(id) }),
+        // A constant needs no reference, and so not the lock of `with_references`, which waits for the operations of
+        // other threads.
+        if id > LDD_TRUE {
+            // SAFETY: `id` is a valid node, and `with_references` excludes garbage collection while the reference
+            // table changes.
+            with_references(|| unsafe { ffi::lddmc_ref(id) });
         }
+        Ldd { id }
     }
 
     /// Returns the union `self ∪ other`.
@@ -81,7 +84,13 @@ impl Ldd {
 
     /// Returns the number of nodes of the diagram.
     pub fn node_count(&self) -> usize {
-        // SAFETY: Protected by `self`.
+        // A constant owns no reference, so it can outlive Sylvan, whose node table `lddmc_nodecount` reads even for
+        // a constant.
+        if self.id <= LDD_TRUE {
+            return 0;
+        }
+
+        // SAFETY: Protected by `self`, which keeps Sylvan running.
         unsafe { ffi::lddmc_nodecount(self.id) }
     }
 
@@ -139,9 +148,11 @@ impl Clone for Ldd {
 
 impl Drop for Ldd {
     fn drop(&mut self) {
-        // SAFETY: Every `Ldd` owns exactly one reference, and `with_references` excludes garbage collection while the
-        // reference table changes.
-        with_references(|| unsafe { ffi::lddmc_deref(self.id) })
+        if self.id > LDD_TRUE {
+            // SAFETY: Every `Ldd` that is not a constant owns exactly one reference, and `with_references` excludes
+            // garbage collection while the reference table changes.
+            with_references(|| unsafe { ffi::lddmc_deref(self.id) })
+        }
     }
 }
 

@@ -1,6 +1,7 @@
 use std::fmt;
 
 use itertools::Itertools;
+use oxidd::VarNo;
 use oxidd::util::OptBool;
 
 use crate::BddOps;
@@ -11,12 +12,13 @@ use crate::OxiddBddBackend;
 pub struct FormatConfigSet<'a, O: BddOps = OxiddBddBackend> {
     ops: O,
     bdd: &'a O::Bdd,
+    variables: &'a [VarNo],
 }
 
 impl<'a, O: BddOps> FormatConfigSet<'a, O> {
-    /// Formats the cubes of `bdd`, separated by `+`.
-    pub fn new(ops: O, bdd: &'a O::Bdd) -> Self {
-        Self { ops, bdd }
+    /// Formats the cubes of `bdd` over `variables`, which must contain its support, separated by `+`.
+    pub fn new(ops: O, bdd: &'a O::Bdd, variables: &'a [VarNo]) -> Self {
+        Self { ops, bdd, variables }
     }
 }
 
@@ -25,7 +27,7 @@ impl<O: BddOps> fmt::Display for FormatConfigSet<'_, O> {
         write!(
             f,
             "{}",
-            CubeIter::new(&self.ops, self.bdd).format_with("+", |cube, fmt| {
+            CubeIter::new(&self.ops, self.bdd, self.variables).format_with("+", |cube, fmt| {
                 fmt(&format_args!("{}", FormatConfig(&cube.map_err(|_| fmt::Error)?.0)))
             })
         )

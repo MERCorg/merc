@@ -8,7 +8,7 @@ use merc_lts::TransitionLabel;
 use merc_symbolic::BddBackend;
 use merc_symbolic::CubeIterAll;
 use merc_symbolic::FormatConfigSet;
-use merc_symbolic::bits_to_bdd;
+use merc_symbolic::support;
 use merc_utilities::MercError;
 use merc_utilities::Timing;
 
@@ -23,10 +23,10 @@ pub fn project_feature_transition_system_iter<'a, L: TransitionLabel, B: BddBack
     fd: &'a FeatureDiagram<B>,
     timing: &'a Timing,
 ) -> impl Iterator<Item = Result<(ProjectedLts<L, B>, &'a Timing), MercError>> {
-    CubeIterAll::new(backend, fd.configuration()).map(move |cube| {
+    CubeIterAll::new(backend, fd.configuration(), fd.variables()).map(move |cube| {
         let cube = cube?;
 
-        let bdd = bits_to_bdd(backend, fd.variables(), &cube)?;
+        let bdd = backend.cube(fd.variables(), &cube)?;
 
         let lts = timing.measure("project", || -> Result<_, MercError> {
             project_feature_transition_system(backend, fts, &bdd)
@@ -53,7 +53,7 @@ pub fn project_feature_transition_system<L: TransitionLabel, B: BddBackend>(
 
     debug!(
         "Projecting on feature selection {}",
-        FormatConfigSet::new(backend, feature_selection)
+        FormatConfigSet::new(backend, feature_selection, &support(backend, feature_selection))
     );
 
     let builder_labels = builder.label_indices(fts.labels());

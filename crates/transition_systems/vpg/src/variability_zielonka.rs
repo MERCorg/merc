@@ -365,7 +365,10 @@ impl<'a, B: BddBackend> VariabilityZielonkaSolver<'a, B> {
 
         // 9. alpha := attr_x(\mu).
         trace!("{indent}gamma: {:?}", gamma);
-        trace!("{indent}C: {}", FormatConfigSet::new(self.game.backend(), &C));
+        trace!(
+            "{indent}C: {}",
+            FormatConfigSet::new(self.game.backend(), &C, self.game.variables())
+        );
         let alpha = self.attractor(x, &gamma, mu)?;
         trace!("{indent}alpha: {:?}", alpha);
 

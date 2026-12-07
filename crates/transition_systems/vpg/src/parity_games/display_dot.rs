@@ -70,7 +70,7 @@ impl<B: BddBackend> fmt::Display for VpgDot<'_, B> {
                     "  v{} -> v{} [label=\"{}\"];",
                     v,
                     edge.to(),
-                    FormatConfigSet::new(self.game.backend(), edge.label())
+                    FormatConfigSet::new(self.game.backend(), edge.label(), self.game.variables())
                 )?;
             }
         }

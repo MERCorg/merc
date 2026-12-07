@@ -36,9 +36,16 @@ fn eval<O: BddOps + ?Sized>(ops: &O, f: &O::Bdd, assignment: &[bool]) -> bool {
     ops.is_true(&current)
 }
 
-/// All assignments to the variables.
-fn assignments() -> impl Iterator<Item = Vec<bool>> {
-    (0..1u32 << NUM_VARS).map(|bits| (0..NUM_VARS).map(|i| bits & (1 << i) != 0).collect())
+/// All assignments to `vars`, indexed by variable; the other variables are false.
+fn assignments(vars: &[VarNo]) -> impl Iterator<Item = Vec<bool>> + '_ {
+    let length = vars.iter().max().map_or(0, |&max| max as usize + 1);
+    (0..1u32 << vars.len()).map(move |bits| {
+        let mut assignment = vec![false; length];
+        for (i, &var) in vars.iter().enumerate() {
+            assignment[var as usize] = bits & (1 << i) != 0;
+        }
+        assignment
+    })
 }
 
 /// Returns a random function, as a disjunction of random cubes.
@@ -83,7 +90,7 @@ fn check_random_operations<L: LddBackend, B: BddBackend>(_ldd: &L, new_backend: 
         let diff = backend.diff(&a, &b).unwrap();
         let ite = backend.ite(&a, &b, &c).unwrap();
 
-        for x in assignments() {
+        for x in assignments(&vars) {
             let (a, b, c) = (eval(&backend, &a, &x), eval(&backend, &b, &x), eval(&backend, &c, &x));
             assert_eq!(eval(&backend, &not, &x), !a);
             assert_eq!(eval(&backend, &and, &x), a && b);
@@ -97,7 +104,7 @@ fn check_random_operations<L: LddBackend, B: BddBackend>(_ldd: &L, new_backend: 
         assert!(backend.is_false(&backend.and(&a, &not).unwrap()));
         assert!(backend.is_true(&backend.or(&a, &not).unwrap()));
 
-        let count = assignments().filter(|x| eval(&backend, &a, x)).count();
+        let count = assignments(&vars).filter(|x| eval(&backend, &a, x)).count();
         let sat_count = backend.sat_count(&a, &vars, &mut B::SatCountCache::default());
         assert_eq!(sat_count.exact(), Some(count as u128));
     });
@@ -125,9 +132,9 @@ fn check_random_quantification<L: LddBackend, B: BddBackend>(_ldd: &L, new_backe
         let restriction = backend.cube(&vars[..2], &bits[..2]).unwrap();
         let restricted = backend.restrict(&a, &restriction).unwrap();
 
-        for x in assignments() {
+        for x in assignments(&vars) {
             // All assignments that agree with `x` outside of the quantified variables.
-            let variants = assignments().filter(|y| {
+            let variants = assignments(&vars).filter(|y| {
                 vars.iter()
                     .all(|&var| quantified.contains(&var) || x[var as usize] == y[var as usize])
             });
@@ -187,7 +194,8 @@ fn check_random_cubes<L: LddBackend, B: BddBackend>(_ldd: &L, new_backend: fn() 
         match backend.pick_cube(&a) {
             None => assert!(backend.is_false(&a)),
             Some(bits) => {
-                assert_eq!(bits.len(), NUM_VARS);
+                // The cube is indexed by variable, over all variables of the backend.
+                let bits: Vec<OptBool> = vars.iter().map(|&var| bits[var as usize]).collect();
                 // Every completion of the cube satisfies the function.
                 let cube = backend.cube(&vars, &bits).unwrap();
                 assert!(backend.is_true(&backend.imp(&cube, &a).unwrap()));
@@ -197,9 +205,12 @@ fn check_random_cubes<L: LddBackend, B: BddBackend>(_ldd: &L, new_backend: fn() 
 }
 
 fn check_add_vars<L: LddBackend, B: BddBackend>(_ldd: &L, new_backend: fn() -> B) {
+    // The variables need not start at zero, since a backend can share them with other backends.
     let backend = new_backend();
-    assert_eq!(backend.num_vars(), 0);
-    assert_eq!(backend.add_vars(vec!["a".into(), "b".into()]).unwrap(), 0..2);
-    assert_eq!(backend.add_vars(vec!["c".into()]).unwrap(), 2..3);
-    assert_eq!(backend.num_vars(), 3);
+    let first = backend.add_vars(vec!["a".into(), "b".into()]).unwrap();
+    let second = backend.add_vars(vec!["c".into()]).unwrap();
+    assert_eq!(first.len(), 2);
+    assert_eq!(second.len(), 1);
+    assert!(first.end <= second.start, "variables are added after the existing ones");
+    assert!(backend.num_vars() >= second.end);
 }
