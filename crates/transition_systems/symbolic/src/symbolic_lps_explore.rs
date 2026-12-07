@@ -793,8 +793,8 @@ mod tests {
         }
     }
 
-    /// The same symbolic LPS explored on Sylvan finds the same states as on OxiDD, for every
-    /// strategy except saturation, which Sylvan does not have.
+    /// The same symbolic LPS explored on Sylvan finds the same states as on OxiDD, for every strategy. With
+    /// saturation the relations are learned inside Sylvan's saturation, in parallel on its workers.
     #[cfg(feature = "sylvan")]
     #[test]
     #[cfg_attr(miri, ignore)] // miri does not work with sylvan.
@@ -814,6 +814,7 @@ mod tests {
             ExplorationStrategy::Chaining,
             ExplorationStrategy::Fixpoint,
             ExplorationStrategy::FixpointChaining,
+            ExplorationStrategy::Saturation,
         ] {
             for options in [
                 SymbolicLpsOptions::default(),
@@ -826,6 +827,8 @@ mod tests {
                     .expect("the encoding is valid");
                 let reachability_options = ReachabilityOptions {
                     strategy,
+                    // Saturation requires the domains to be cached.
+                    cached: strategy == ExplorationStrategy::Saturation,
                     ..ReachabilityOptions::default()
                 };
                 let result = reachability_with_options(&backend, &symbolic, &reachability_options, &Timing::new())

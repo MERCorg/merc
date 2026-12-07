@@ -2,9 +2,11 @@
 
 mod lace;
 mod ldd;
+mod saturation;
 mod sylvan;
 
 pub use ldd::Ldd;
 pub use ldd::Value;
+pub use saturation::SaturationEvent;
 pub use sylvan::Sylvan;
 pub use sylvan::SylvanConfig;

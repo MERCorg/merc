@@ -237,6 +237,7 @@ name = "benchmarks_symbolic"
 version = "3.0.0"
 dependencies = [
  "criterion",
+ "merc_sylvan",
  "merc_symbolic",
  "merc_utilities",
  "oxidd",

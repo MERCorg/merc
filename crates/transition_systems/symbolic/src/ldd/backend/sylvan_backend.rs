@@ -9,6 +9,9 @@ use crate::SatCount;
 use super::BackendRelationMeta;
 use super::LddBackend;
 use super::LddOps;
+use super::ProgressCallback;
+use super::RelationCallback;
+use super::SaturationEvent;
 use super::Value;
 
 /// The [`LddBackend`] that uses the multi-core library Sylvan, through the safe interface of `merc_sylvan`.
@@ -108,6 +111,28 @@ impl LddOps for SylvanBackend {
 
     fn make_node(&self, _level: usize, value: Value, down: &Ldd, right: &Ldd) -> Result<Ldd, MercError> {
         Ok(self.sylvan.make_node(value, down, right))
+    }
+
+    fn supports_saturation(&self) -> bool {
+        true
+    }
+
+    fn saturate(
+        &self,
+        set: &Ldd,
+        events: &[SaturationEvent<Ldd>],
+        relation: &RelationCallback<'_, Ldd>,
+        progress: Option<&ProgressCallback<'_, Ldd>>,
+    ) -> Result<Ldd, MercError> {
+        let events: Vec<_> = events
+            .iter()
+            .map(|event| merc_sylvan::SaturationEvent {
+                meta: &event.meta,
+                top: event.top,
+            })
+            .collect();
+        // The children of a node are saturated in parallel on the Lace workers; the callbacks are `Sync`.
+        set.saturate(&events, relation, progress, self.sylvan.workers() > 1)
     }
 
     fn for_each_vector(&self, set: &Ldd, callback: &mut dyn FnMut(&[Value])) {

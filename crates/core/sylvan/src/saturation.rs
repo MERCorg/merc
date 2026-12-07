@@ -1,0 +1,187 @@
+use std::any::Any;
+use std::ffi::c_void;
+use std::mem::ManuallyDrop;
+use std::panic::AssertUnwindSafe;
+use std::panic::catch_unwind;
+use std::panic::resume_unwind;
+use std::sync::Mutex;
+use std::sync::atomic::AtomicBool;
+use std::sync::atomic::Ordering;
+
+use sylvan_sys as ffi;
+
+use crate::Ldd;
+use crate::lace::run;
+use crate::ldd::LDD_FALSE;
+
+/// A saturation event: a group of transitions that saturation fires on the sets at its `top` position, see
+/// [`Ldd::saturate`].
+pub struct SaturationEvent<'a> {
+    /// The relation meta of the group from position 0, see [`Sylvan::relation_meta`](crate::Sylvan::relation_meta).
+    pub meta: &'a Ldd,
+
+    /// The first position that the group reads or writes.
+    pub top: usize,
+}
+
+/// The state that the C callbacks of [`Ldd::saturate`] share.
+struct Context<'a, E, R: ?Sized, P: ?Sized> {
+    relation: &'a R,
+    progress: Option<&'a P>,
+
+    /// Set by the first error or panic, after which the callbacks do nothing.
+    failed: AtomicBool,
+    error: Mutex<Option<E>>,
+    panic: Mutex<Option<Box<dyn Any + Send>>>,
+}
+
+impl<E, R: ?Sized, P: ?Sized> Context<'_, E, R, P> {
+    fn fail(&self, error: Option<E>, panic: Option<Box<dyn Any + Send>>) {
+        if let Some(error) = error {
+            self.error
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .get_or_insert(error);
+        }
+        if let Some(payload) = panic {
+            self.panic
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .get_or_insert(payload);
+        }
+        self.failed.store(true, Ordering::Relaxed);
+    }
+}
+
+unsafe extern "C" fn relation_callback<E, R, P>(context: *mut c_void, index: usize, set: ffi::MDD) -> ffi::MDD
+where
+    R: Fn(usize, &Ldd) -> Result<Ldd, E> + ?Sized,
+    P: ?Sized,
+{
+    // SAFETY: `context` points to the `Context` that `saturate` keeps alive during the call.
+    let context = unsafe { &*(context as *const Context<E, R, P>) };
+    if context.failed.load(Ordering::Relaxed) {
+        return LDD_FALSE;
+    }
+    // Saturation protects `set`, so borrowing it needs no reference of its own.
+    let set = ManuallyDrop::new(Ldd { id: set });
+    match catch_unwind(AssertUnwindSafe(|| (context.relation)(index, &set))) {
+        // Hand the reference of the relation over to saturation.
+        Ok(Ok(relation)) => ManuallyDrop::new(relation).id,
+        Ok(Err(error)) => {
+            context.fail(Some(error), None);
+            LDD_FALSE
+        }
+        Err(payload) => {
+            context.fail(None, Some(payload));
+            LDD_FALSE
+        }
+    }
+}
+
+unsafe extern "C" fn progress_callback<E, R, P>(context: *mut c_void, set: ffi::MDD)
+where
+    R: ?Sized,
+    P: Fn(&Ldd) + ?Sized,
+{
+    // SAFETY: As in `relation_callback`.
+    let context = unsafe { &*(context as *const Context<E, R, P>) };
+    let Some(progress) = context.progress else {
+        return;
+    };
+    if context.failed.load(Ordering::Relaxed) {
+        return;
+    }
+    let set = ManuallyDrop::new(Ldd { id: set });
+    if let Err(payload) = catch_unwind(AssertUnwindSafe(|| progress(&set))) {
+        context.fail(None, Some(payload));
+    }
+}
+
+impl Ldd {
+    /// Saturation (van Dijk, Meijer, van de Pol, *Multi-core on-the-fly saturation*, TACAS 2019): returns the
+    /// smallest superset of `self` that is closed under every event, computed bottom-up.
+    ///
+    /// Before event `i` fires on a set at its top position, `relation(i, set)` is asked for the relation to
+    /// fire, so relations can be learned on the fly. Results are memoized within one call only, so a sub-result
+    /// can miss the transitions that a relation gained after it was computed: a caller that learns repeats the
+    /// call until nothing changes. `progress` is called with the growing set of states at position 0.
+    ///
+    /// With `parallel` the children of a node are saturated in parallel on the Lace workers, so the callbacks are
+    /// called concurrently. They must not block on a lock while they apply a Sylvan operation: the operation can
+    /// wait for every worker (garbage collection) or run other saturation work, including the callbacks, on the
+    /// same thread.
+    ///
+    /// The first error of `relation` stops saturation (the remaining firings do nothing) and is returned; a panic
+    /// in a callback is propagated.
+    pub fn saturate<E, R, P>(
+        &self,
+        events: &[SaturationEvent<'_>],
+        relation: &R,
+        progress: Option<&P>,
+        parallel: bool,
+    ) -> Result<Ldd, E>
+    where
+        E: Send,
+        R: Fn(usize, &Ldd) -> Result<Ldd, E> + Sync + ?Sized,
+        P: Fn(&Ldd) + Sync + ?Sized,
+    {
+        // The metas from the top position on, kept alive for the call, and sorted on the top position.
+        let mut order: Vec<usize> = (0..events.len()).collect();
+        order.sort_by_key(|&i| events[i].top);
+        let metas: Vec<Ldd> = order
+            .iter()
+            .map(|&i| {
+                let mut meta = events[i].meta.clone();
+                for _ in 0..events[i].top {
+                    let (_, down, _) = meta
+                        .node()
+                        .expect("a relation meta covers every position up to its last one");
+                    meta = down;
+                }
+                meta
+            })
+            .collect();
+        let ffi_events: Vec<ffi::sylvan_sys_saturation_event> = order
+            .iter()
+            .zip(&metas)
+            .map(|(&index, meta)| ffi::sylvan_sys_saturation_event {
+                top: events[index].top,
+                meta: meta.id,
+                index,
+            })
+            .collect();
+
+        let context = Context {
+            relation,
+            progress,
+            failed: AtomicBool::new(false),
+            error: Mutex::new(None),
+            panic: Mutex::new(None),
+        };
+        let saturation = ffi::sylvan_sys_saturation {
+            events: ffi_events.as_ptr(),
+            count: ffi_events.len(),
+            parallel: i32::from(parallel),
+            relation: Some(relation_callback::<E, R, P>),
+            progress: Some(progress_callback::<E, R, P>),
+            context: &context as *const Context<E, R, P> as *mut c_void,
+        };
+        // Raw pointers are not `Send`, their addresses are.
+        let pointer = &saturation as *const ffi::sylvan_sys_saturation as usize;
+        let set = self.id;
+        // SAFETY: `saturation` and everything it points to (the events, the metas that `metas` protects, and
+        // `context`) outlive the call, and `self` protects the input. The result is protected by `run`.
+        let result =
+            run(move || unsafe { ffi::sylvan_sys_lddmc_saturate(pointer as *const ffi::sylvan_sys_saturation, set) });
+        drop(metas);
+
+        if let Some(payload) = context.panic.into_inner().unwrap_or_else(|e| e.into_inner()) {
+            resume_unwind(payload);
+        }
+        match context.error.into_inner().unwrap_or_else(|e| e.into_inner()) {
+            Some(error) => Err(error),
+            None => Ok(result),
+        }
+    }
+}
