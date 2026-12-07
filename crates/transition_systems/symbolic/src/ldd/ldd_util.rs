@@ -321,7 +321,18 @@ mod tests {
         test_random_merge => check_random_merge,
         test_random_fix_element => check_random_fix_element,
         test_fix_element_empty_set => check_fix_element_empty_set,
+        test_node_count => check_node_count,
     );
+
+    /// Checks that the node count includes the terminals, so that it is the same on every backend.
+    fn check_node_count<B: LddBackend>(backend: &B) {
+        assert_eq!(backend.node_count(&backend.empty_set()), 1);
+        assert_eq!(backend.node_count(&backend.empty_vector()), 1);
+
+        // The nodes 1, 2 and 3, where 3 is the right sibling of 2, and both terminals.
+        let set = from_iter(backend, [vec![1, 2], vec![1, 3]].iter()).unwrap();
+        assert_eq!(backend.node_count(&set), 5);
+    }
 
     /// The number of vectors in `ldd`, which is small enough for every test in this module to be exact.
     fn count<B: LddBackend>(backend: &B, ldd: &B::Ldd) -> usize {

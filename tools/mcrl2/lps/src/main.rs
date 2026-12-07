@@ -17,7 +17,7 @@ use merc_lts::LtsStream;
 use merc_lts::MutexLtsBuilder;
 use merc_lts::guess_lts_output_format;
 use merc_symbolic::ExplorationArgs;
-use merc_symbolic::LddLenCache;
+use merc_symbolic::LddBackend;
 use merc_symbolic::MaxIterationsArgs;
 use merc_symbolic::OxiddArgs;
 use merc_symbolic::ReachabilityOptions;
@@ -25,7 +25,7 @@ use merc_symbolic::ReorderArgs;
 use merc_symbolic::SummandGrouping;
 use merc_symbolic::SymbolicLTS;
 use merc_symbolic::SymbolicLpsOptions;
-use merc_symbolic::ldd_len;
+use merc_symbolic::WithBackend;
 use merc_symbolic::write_symbolic_lts;
 use merc_tools::VerbosityFlag;
 use merc_tools::Version;
@@ -239,7 +239,7 @@ fn handle_command(cli: &Cli, timing: &Timing) -> Result<(), MercError> {
     Ok(())
 }
 
-/// Handles symbolic exploration of an LPS.
+/// Handles symbolic exploration of an LPS, with the decision diagram library of `--backend`.
 fn handle_explore_symbolic(
     cli: &Cli,
     args: &ExploreArgs,
@@ -248,8 +248,6 @@ fn handle_explore_symbolic(
 ) -> Result<(), MercError> {
     let lps = args.input.read(timing, preprocess_lps)?;
     let rewriter = DataRewriter::new(&lps.data_specification(), cli.rewriter)?;
-
-    let storage = cli.oxidd.init_ldd_manager();
 
     let options = ReachabilityOptions {
         strategy: args.exploration.strategy,
@@ -262,33 +260,72 @@ fn handle_explore_symbolic(
         order: args.reorder.variable_order()?,
     };
 
-    let on_iteration = args.max_iterations.on_iteration();
-
-    let complete = if let Some(output) = &args.output {
-        let result = explore_lps_symbolic_to_sym(&storage, lps, rewriter, &encoding, &options, timing, on_iteration)?;
-        println!(
-            "Number of states: {}",
-            ldd_len(result.lts.states(), &mut LddLenCache::new())
-        );
-        if let Some(deadlocks) = &result.deadlocks {
-            println!("Number of deadlocks: {}", ldd_len(deadlocks, &mut LddLenCache::new()));
-        }
-
-        let mut file = BufWriter::new(File::create(output)?);
-        write_symbolic_lts(&storage, &mut file, &result.lts)?;
-        result.complete
-    } else {
-        let result = explore_lps_symbolic(&storage, lps, rewriter, &encoding, &options, timing, on_iteration)?;
-        println!("Number of states: {}", ldd_len(&result.states, &mut LddLenCache::new()));
-        if let Some(deadlocks) = &result.deadlocks {
-            println!("Number of deadlocks: {}", ldd_len(deadlocks, &mut LddLenCache::new()));
-        }
-        result.complete
-    };
+    // Dropping the backend at the end of `with_backend` stops Sylvan and joins its workers, also when the exploration
+    // panics. This must happen before the process exits: the jitty rewriter creates function-local static terms of
+    // mCRL2 on the workers, which mCRL2 only hands over to the main thread when a worker thread exits, and their
+    // destructors at process exit run on the main thread.
+    let complete = cli.oxidd.with_backend(ExploreSymbolic {
+        args,
+        lps,
+        rewriter,
+        encoding: &encoding,
+        options: &options,
+        timing,
+    })?;
 
     args.max_iterations.warn_if_incomplete(complete);
 
     Ok(())
+}
+
+/// Explores an LPS symbolically, prints the number of states and deadlocks, writes the symbolic LTS to `--output`
+/// when given, and returns whether the exploration was complete.
+struct ExploreSymbolic<'a> {
+    args: &'a ExploreArgs,
+    lps: LinearProcessSpecification,
+    rewriter: DataRewriter,
+    encoding: &'a SymbolicLpsOptions,
+    options: &'a ReachabilityOptions,
+    timing: &'a Timing,
+}
+
+impl WithBackend for ExploreSymbolic<'_> {
+    type Output = bool;
+
+    fn run<L: LddBackend>(self, storage: &L) -> Result<bool, MercError> {
+        let ExploreSymbolic {
+            args,
+            lps,
+            rewriter,
+            encoding,
+            options,
+            timing,
+        } = self;
+        let on_iteration = args.max_iterations.on_iteration();
+        let mut cache = L::LenCache::default();
+
+        if let Some(output) = &args.output {
+            let result = explore_lps_symbolic_to_sym(storage, lps, rewriter, encoding, options, timing, on_iteration)?;
+            println!(
+                "Number of states: {}",
+                storage.len_cached(result.lts.states(), &mut cache)
+            );
+            if let Some(deadlocks) = &result.deadlocks {
+                println!("Number of deadlocks: {}", storage.len_cached(deadlocks, &mut cache));
+            }
+
+            let mut file = BufWriter::new(File::create(output)?);
+            write_symbolic_lts(storage, &mut file, &result.lts)?;
+            Ok(result.complete)
+        } else {
+            let result = explore_lps_symbolic(storage, lps, rewriter, encoding, options, timing, on_iteration)?;
+            println!("Number of states: {}", storage.len_cached(&result.states, &mut cache));
+            if let Some(deadlocks) = &result.deadlocks {
+                println!("Number of deadlocks: {}", storage.len_cached(deadlocks, &mut cache));
+            }
+            Ok(result.complete)
+        }
+    }
 }
 
 /// Handles the explicit exploration of an LPS.

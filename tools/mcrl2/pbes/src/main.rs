@@ -18,12 +18,12 @@ use mcrl2::SrfPbes;
 use mcrl2::set_reporting_level;
 use mcrl2::verbosity_to_log_level;
 use merc_symbolic::ExplorationArgs;
-use merc_symbolic::LddLenCache;
+use merc_symbolic::LddBackend;
 use merc_symbolic::OxiddArgs;
 use merc_symbolic::ReorderArgs;
 use merc_symbolic::SummandGrouping;
 use merc_symbolic::SymbolicLpsOptions;
-use merc_symbolic::ldd_len;
+use merc_symbolic::WithBackend;
 use merc_tools::VerbosityFlag;
 use merc_tools::Version;
 use merc_tools::VersionFlag;
@@ -695,22 +695,50 @@ fn handle_explore_symbolic(
     preprocess: bool,
 ) -> Result<(), MercError> {
     let pbes = args.input.read_symbolic(timing, preprocess)?;
-    let storage = cli.oxidd.init_ldd_manager();
     let encoding = args.symbolic.encoding()?;
 
     let rewriter = DataRewriter::new(&pbes.data_specification(), cli.rewriter)?;
     let srf_pbes = args.symbolic.build_srf(&pbes)?;
-    let states = explore_pbes_symbolic(
-        &storage,
+
+    // The backend outlives the rewriter, which is dropped at the end of the exploration: with Sylvan the rewriter
+    // creates static terms of mCRL2 on its workers, which must stop before the process exits.
+    cli.oxidd.with_backend(ExploreSymbolic {
+        args,
         srf_pbes,
         rewriter,
-        &encoding,
-        args.symbolic.exploration.strategy,
-        args.symbolic.cached,
+        encoding: &encoding,
         timing,
-    )?;
-    println!("Number of states: {}", ldd_len(&states, &mut LddLenCache::new()));
-    Ok(())
+    })
+}
+
+/// Explores a PBES symbolically, and prints the number of states.
+struct ExploreSymbolic<'a> {
+    args: &'a ExploreSymbolicArgs,
+    srf_pbes: SrfPbes,
+    rewriter: DataRewriter,
+    encoding: &'a SymbolicLpsOptions,
+    timing: &'a Timing,
+}
+
+impl WithBackend for ExploreSymbolic<'_> {
+    type Output = ();
+
+    fn run<L: LddBackend>(self, storage: &L) -> Result<(), MercError> {
+        let states = explore_pbes_symbolic(
+            storage,
+            self.srf_pbes,
+            self.rewriter,
+            self.encoding,
+            self.args.symbolic.exploration.strategy,
+            self.args.symbolic.cached,
+            self.timing,
+        )?;
+        println!(
+            "Number of states: {}",
+            storage.len_cached(&states, &mut L::LenCache::default())
+        );
+        Ok(())
+    }
 }
 
 /// Handles the solve-symbolic command: explores a PBES symbolically into a symbolic parity game
@@ -725,7 +753,7 @@ fn handle_solve_symbolic(
     preprocess: bool,
 ) -> Result<(), MercError> {
     let pbes = args.input.read_symbolic(timing, preprocess)?;
-    let storage = cli.oxidd.init_ldd_manager();
+    let storage = cli.oxidd.init_oxidd_only_ldd_manager("solve-symbolic")?;
     let encoding = args.symbolic.encoding()?;
     let srf_pbes = args.symbolic.build_srf(&pbes)?;
     let rewriter = DataRewriter::new(&pbes.data_specification(), cli.rewriter)?;
