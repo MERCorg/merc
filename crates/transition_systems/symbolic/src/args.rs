@@ -22,6 +22,7 @@ mod cli {
 
     use merc_utilities::MercError;
 
+    use crate::BddBackend;
     use crate::ExplorationStrategy;
     use crate::KaHyParArgs;
     use crate::LddBackend;
@@ -39,14 +40,19 @@ mod cli {
         Sylvan,
     }
 
-    /// Code that runs on the LDD backend of `--backend`, see [`OxiddArgs::with_backend`]. A trait, since a closure
-    /// cannot be generic over the backend type.
+    /// Code that runs on the backends of `--backend`, see [`OxiddArgs::with_backend`]. A trait, since a closure
+    /// cannot be generic over the backend types.
     pub trait WithBackend {
         /// The result of [`WithBackend::run`].
         type Output;
 
-        /// Runs with the LDD backend `storage`.
-        fn run<L: LddBackend>(self, storage: &L) -> Result<Self::Output, MercError>;
+        /// Runs with the LDD backend `storage`; `new_bdd` returns a BDD backend without variables, created on
+        /// demand since a BDD manager of OxiDD allocates its tables up front.
+        fn run<L: LddBackend, B: BddBackend>(
+            self,
+            storage: &L,
+            new_bdd: &dyn Fn() -> B,
+        ) -> Result<Self::Output, MercError>;
     }
 
     /// The default memory limit of a decision diagram manager, in gigabytes.
@@ -86,32 +92,28 @@ mod cli {
 
         /// Runs `code` with the LDD backend of `--backend`, initialised from these arguments.
         ///
-        /// With Sylvan the backend is a handle to the one Sylvan instance of the process, which stops when the handle
-        /// is dropped at the end of this call, also when `code` panics.
+        /// With Sylvan the backend is a handle to the one Sylvan instance of the process, which keeps running until the
+        /// process exits; a second call reuses it and ignores the arguments.
         pub fn with_backend<C: WithBackend>(&self, code: C) -> Result<C::Output, MercError> {
             match self.backend {
-                BackendKind::Oxidd => code.run(&self.init_ldd_manager()),
+                BackendKind::Oxidd => code.run(&self.init_ldd_manager(), &|| self.init_bdd_manager()),
                 #[cfg(feature = "sylvan")]
-                BackendKind::Sylvan => code.run(&crate::SylvanBackend::new(&merc_sylvan::SylvanConfig {
-                    workers: self.threads.max(1),
-                    memory_cap: (self.memory_gib.max(0.0) * GIB) as usize,
-                    ..Default::default()
-                })),
+                BackendKind::Sylvan => {
+                    let config = merc_sylvan::SylvanConfig {
+                        workers: self.threads.max(1),
+                        memory_cap: (self.memory_gib.max(0.0) * GIB) as usize,
+                        ..Default::default()
+                    };
+                    code.run(&crate::SylvanBackend::new(&config), &|| {
+                        crate::SylvanBackend::new(&config)
+                    })
+                }
                 #[cfg(not(feature = "sylvan"))]
                 BackendKind::Sylvan => Err(
                     "This build does not include Sylvan, rebuild with `--features sylvan` to use --backend sylvan"
                         .into(),
                 ),
             }
-        }
-
-        /// Initializes an oxidd LDD manager for `command`, which does not run on the other backends yet, and fails
-        /// when `--backend` selects another one.
-        pub fn init_oxidd_only_ldd_manager(&self, command: &str) -> Result<oxidd::ldd::LDDManagerRef, MercError> {
-            if self.backend != BackendKind::Oxidd {
-                return Err(format!("{command} only supports --backend oxidd").into());
-            }
-            Ok(self.init_ldd_manager())
         }
 
         /// Initializes an oxidd BDD manager based on these arguments.
