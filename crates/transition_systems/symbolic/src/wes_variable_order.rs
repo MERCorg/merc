@@ -83,7 +83,9 @@ impl Events {
 pub fn wes(patterns: &[ReadWritePattern], order: &[usize]) -> f64 {
     let events = Events::new(patterns, order.len());
     let level = levels(order);
-    (0..events.positions.len()).map(|event| events.term(event, &level)).sum()
+    (0..events.positions.len())
+        .map(|event| events.term(event, &level))
+        .sum()
 }
 
 /// Returns an order of `num_positions` positions that minimises WES(1) for the events of `patterns`,
@@ -154,7 +156,15 @@ pub fn wes_order(patterns: &[ReadWritePattern], num_positions: usize) -> Vec<usi
     for number in 0..samples {
         let (a, b) = random_pair(&mut rng, num_positions);
         let delta = step(&mut order, &mut level, &terms, &mut changed, number, a, b);
-        step(&mut order, &mut level, &terms, &mut changed, usize::MAX - 1 - number, a, b);
+        step(
+            &mut order,
+            &mut level,
+            &terms,
+            &mut changed,
+            usize::MAX - 1 - number,
+            a,
+            b,
+        );
         if delta > 0.0 {
             increase += delta;
             increases += 1;

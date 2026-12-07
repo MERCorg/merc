@@ -56,7 +56,12 @@ impl Timing {
     /// Aggregate results by name and compute (min, max, avg, count, total) for each.
     fn aggregate_results(&self) -> Vec<Aggregate> {
         let mut map: HashMap<String, Aggregate> = HashMap::new();
-        for (name, time) in self.results.lock().expect("timing results lock is never poisoned").iter() {
+        for (name, time) in self
+            .results
+            .lock()
+            .expect("timing results lock is never poisoned")
+            .iter()
+        {
             map.entry(name.clone())
                 .and_modify(|ag| {
                     ag.count += 1;
