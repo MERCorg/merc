@@ -11,6 +11,7 @@ use merc_syntax::MultiAction;
 use merc_syntax::UntypedStateFrmSpec;
 use merc_utilities::MercError;
 
+use crate::FeatureDiagram;
 use crate::FeatureTransitionSystem;
 use crate::Translation;
 use crate::VariabilityParityGame;
@@ -25,7 +26,7 @@ use crate::warn_unknown_action_labels;
 pub fn translate_vpg<B: BddBackend>(
     backend: &B,
     fts: &FeatureTransitionSystem<String, B>,
-    configuration: B::Bdd,
+    feature_diagram: &FeatureDiagram<B>,
     spec: UntypedStateFrmSpec,
 ) -> Result<VariabilityParityGame<B>, MercError> {
     // Parses all labels into MultiAction once
@@ -71,8 +72,9 @@ pub fn translate_vpg<B: BddBackend>(
         },
     )?;
 
-    // Convert the feature diagram (with names) to a VPG
-    let variables: Vec<B::Bdd> = fts.features().values().cloned().collect();
+    // The variables of the game must be in the order of their variable numbers, since the projections pair them with
+    // the bits of the cubes.
+    let variables = feature_diagram.variables().to_vec();
 
     let vertices = algorithm.vertices();
     let result = VariabilityParityGame::from_edges(
@@ -80,7 +82,7 @@ pub fn translate_vpg<B: BddBackend>(
         VertexIndex::new(0),
         vertices.iter().map(|vertex| vertex.0).collect(),
         ByteCompressedVec::with_iter(vertices.iter().map(|vertex| vertex.1)),
-        configuration,
+        feature_diagram.configuration().clone(),
         variables,
         || algorithm.edges().iter().cloned(),
     );
@@ -121,6 +123,8 @@ fn strip_feature_configuration_from_multi_action(multi_action: &MultiAction) -> 
 
 #[cfg(test)]
 mod tests {
+    use oxidd::VarNo;
+
     use merc_symbolic::BddBackend;
     use merc_syntax::UntypedStateFrmSpec;
 
@@ -149,9 +153,15 @@ mod tests {
 
         let spec = UntypedStateFrmSpec::parse(include_str!("../../../../examples/vpg/running_example.mcf")).unwrap();
 
-        let vpg = translate_vpg(backend, &fts, fd.configuration().clone(), spec).unwrap();
+        let vpg = translate_vpg(backend, &fts, &fd, spec).unwrap();
 
         assert!(vpg.is_vpg_total().unwrap(), "The translated VPG should be total");
+        for (number, variable) in vpg.variables().iter().enumerate() {
+            assert!(
+                *variable == backend.var(number as VarNo).unwrap(),
+                "The variables of the game should be in the order of their numbers"
+            );
+        }
         assert!(
             compute_reachable(&vpg).1.iter().all(|v| v.is_some()),
             "All vertices should be reachable from the initial vertex"

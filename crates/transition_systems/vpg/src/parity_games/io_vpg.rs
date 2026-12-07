@@ -6,19 +6,13 @@ use std::io::Write;
 
 use itertools::Itertools;
 use log::info;
-use oxidd::BooleanFunction;
-use oxidd::Function;
-use oxidd::Manager;
-use oxidd::ManagerRef;
-use oxidd::bdd::BDDFunction;
-use oxidd::bdd::BDDManagerRef;
 use regex::Regex;
 use streaming_iterator::StreamingIterator;
 
 use merc_io::LineIterator;
 use merc_io::TimeProgress;
+use merc_symbolic::BddBackend;
 use merc_symbolic::FormatConfigSet;
-use merc_symbolic::minus;
 use merc_utilities::MercError;
 
 use crate::IOError;
@@ -41,16 +35,8 @@ use crate::VertexIndex;
 /// Each outgoing edge is represented as `<to>|<configuration_set>`, where the configuration set
 /// is a string \<entry\>+\<entry\>+..., each entry a sequence of '-', '0', and '1' (don't care,
 /// false, true) with one character per boolean variable, in variable order.
-pub fn read_vpg<R: Read>(manager: &BDDManagerRef, reader: R) -> Result<VariabilityParityGame, MercError> {
+pub fn read_vpg<B: BddBackend, R: Read>(backend: &B, reader: R) -> Result<VariabilityParityGame<B>, MercError> {
     info!("Reading variability parity game in .vpg format...");
-
-    manager.with_manager_exclusive(|manager| {
-        debug_assert_eq!(
-            manager.num_vars(),
-            0,
-            "A BDD manager can only hold the variables for a single variability parity game"
-        )
-    });
 
     let mut lines = LineIterator::new(reader);
     lines.advance();
@@ -64,7 +50,7 @@ pub fn read_vpg<R: Read>(manager: &BDDManagerRef, reader: R) -> Result<Variabili
         .captures(header)
         .ok_or(IOError::InvalidHeader("header does not match confs <configurations>;"))?
         .extract();
-    let (variables, configurations) = parse_configuration(manager, configurations_txt)?;
+    let (variables, configurations) = parse_configuration(backend, configurations_txt)?;
 
     // Read the parity header
     let header_regex = Regex::new(r#"parity\s+([0-9]+)\s*;"#).expect("Regex compilation should not fail");
@@ -133,9 +119,9 @@ pub fn read_vpg<R: Read>(manager: &BDDManagerRef, reader: R) -> Result<Variabili
                 let successor = VertexIndex::new(index_part.trim().parse()?);
 
                 let edge_configuration = match configuration_part {
-                    Some(configuration) => parse_configuration_set(manager, &variables, configuration.trim())?,
+                    Some(configuration) => parse_configuration_set(backend, &variables, configuration.trim())?,
                     // No configuration specified, use true (all configurations)
-                    None => manager.with_manager_shared(|m| BDDFunction::t(m)),
+                    None => backend.t(),
                 };
 
                 builder.add_edge(vertex, edge_configuration, successor);
@@ -146,30 +132,25 @@ pub fn read_vpg<R: Read>(manager: &BDDManagerRef, reader: R) -> Result<Variabili
         vertex_count += 1;
     }
 
-    Ok(builder.finish(manager, configurations, variables, true))
+    Ok(builder.finish(backend, configurations, variables, true))
 }
 
 /// Parses a configuration set from a string representation into a BDD function, but also creates the necessary variables.
 /// based on the length of the configurations.
-fn parse_configuration(
-    manager_ref: &BDDManagerRef,
-    config: &str,
-) -> Result<(Vec<BDDFunction>, BDDFunction), MercError> {
-    // Check for existing variables
-    if manager_ref.with_manager_shared(|manager| manager.num_vars()) != 0 {
+fn parse_configuration<B: BddBackend>(backend: &B, config: &str) -> Result<(Vec<B::Bdd>, B::Bdd), MercError> {
+    // The projections enumerate the configurations over all variables of the backend.
+    if backend.num_vars() != 0 {
         return Err("BDD manager must not contain any variables yet".into());
     }
 
     if let Some(first_part) = config.split('+').next() {
-        let variables = manager_ref.with_manager_exclusive(|manager| {
-            manager
-                .add_vars(first_part.len() as u32)
-                .map(|i| BDDFunction::var(manager, i))
-                .collect::<Result<Vec<_>, _>>()
-        })?;
+        let variables = backend
+            .add_vars((0..first_part.len()).map(|i| format!("f{i}")).collect())?
+            .map(|var| backend.var(var))
+            .collect::<Result<Vec<_>, _>>()?;
 
-        let configuration = parse_configuration_set(manager_ref, &variables, config)?;
-        return Ok((variables.to_vec(), configuration));
+        let configuration = parse_configuration_set(backend, &variables, config)?;
+        return Ok((variables, configuration));
     };
 
     Err(MercError::from(IOError::InvalidHeader("Empty configuration string")))
@@ -186,24 +167,24 @@ fn parse_configuration(
 ///
 /// The variables must be defined beforehand and are assumed to be in order, i.e., the first character
 /// corresponds to variable 0, the second to variable 1, and so on.
-pub fn parse_configuration_set(
-    manager_ref: &BDDManagerRef,
-    variables: &[BDDFunction],
+pub fn parse_configuration_set<B: BddBackend>(
+    backend: &B,
+    variables: &[B::Bdd],
     config: &str,
-) -> Result<BDDFunction, MercError> {
-    manager_ref.with_manager_shared(|manager| -> Result<BDDFunction, MercError> {
-        let mut result = BDDFunction::f(manager);
+) -> Result<B::Bdd, MercError> {
+    backend.with_bdd_ops(|ops| -> Result<B::Bdd, MercError> {
+        let mut result = ops.f();
 
         for part in config.split('+') {
-            let mut conjunction = BDDFunction::t(manager);
+            let mut conjunction = ops.t();
 
             for (i, c) in part.chars().enumerate() {
                 let var = variables.get(i).ok_or(IOError::InvalidLine(
                     "configuration entry has more characters than there are variables",
                 ))?;
                 match c {
-                    '1' => conjunction = conjunction.and(var)?,
-                    '0' => conjunction = minus(&conjunction.manager_ref(), &conjunction, var)?,
+                    '1' => conjunction = ops.and(&conjunction, var)?,
+                    '0' => conjunction = ops.diff(&conjunction, var)?,
                     '-' => {} // don't care
                     _ => {
                         return Err(MercError::from(IOError::InvalidHeader(
@@ -213,7 +194,7 @@ pub fn parse_configuration_set(
                 }
             }
 
-            result = result.or(&conjunction)?;
+            result = ops.or(&result, &conjunction)?;
         }
 
         Ok(result)
@@ -222,14 +203,14 @@ pub fn parse_configuration_set(
 
 /// Writes the given parity game to the given writer in .vpg format.
 /// Note that the writer is buffered internally using a `BufWriter`.
-pub fn write_vpg<W: Write>(writer: &mut W, game: &VariabilityParityGame) -> Result<(), MercError> {
+pub fn write_vpg<B: BddBackend, W: Write>(writer: &mut W, game: &VariabilityParityGame<B>) -> Result<(), MercError> {
     info!("Writing variability parity game to .vpg format...");
     let mut writer = BufWriter::new(writer);
 
     writeln!(
         writer,
         "confs {};",
-        FormatConfigSet::from_function(game.configuration())
+        FormatConfigSet::new(game.backend(), game.configuration())
     )?;
     writeln!(writer, "parity {};", game.num_of_vertices())?;
 
@@ -249,7 +230,7 @@ pub fn write_vpg<W: Write>(writer: &mut W, game: &VariabilityParityGame) -> Resu
                 fmt(&format_args!(
                     "{}|{}",
                     edge.to(),
-                    FormatConfigSet::from_function(edge.label())
+                    FormatConfigSet::new(game.backend(), edge.label())
                 ))
             })
         )?;
@@ -263,19 +244,17 @@ pub fn write_vpg<W: Write>(writer: &mut W, game: &VariabilityParityGame) -> Resu
 
 #[cfg(test)]
 mod tests {
+    use merc_symbolic::BddBackend;
+
     use super::PG;
     use super::read_vpg;
+    use crate::test_backends::bdd_backend_tests;
 
-    use merc_symbolic::BDD_CACHE_CAPACITY;
-    use merc_symbolic::BDD_NODE_CAPACITY;
+    bdd_backend_tests!(test_read_vpg => check_read_vpg);
 
-    #[test]
-    #[cfg_attr(miri, ignore)] // Oxidd does not work with miri
-    fn test_read_vpg() {
-        let manager = oxidd::bdd::new_manager(BDD_NODE_CAPACITY, BDD_CACHE_CAPACITY, 8);
-
+    fn check_read_vpg<B: BddBackend>(new_backend: fn() -> B) {
         let parity_game = read_vpg(
-            &manager,
+            &new_backend(),
             include_bytes!("../../../../../examples/vpg/example.vpg") as &[u8],
         )
         .unwrap();

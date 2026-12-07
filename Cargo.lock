@@ -1255,7 +1255,6 @@ dependencies = [
  "merc_tools",
  "merc_unsafety",
  "merc_utilities",
- "oxidd",
  "rustc-hash 2.1.4",
  "which",
 ]
@@ -1680,6 +1679,7 @@ dependencies = [
 name = "merc_sylvan"
 version = "3.0.0"
 dependencies = [
+ "log",
  "sylvan-sys",
 ]
 
@@ -1814,6 +1814,7 @@ dependencies = [
  "merc_macros",
  "merc_reduction",
  "merc_refinement",
+ "merc_sylvan",
  "merc_symbolic",
  "merc_syntax",
  "merc_utilities",
