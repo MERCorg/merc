@@ -218,6 +218,86 @@ mod tests {
         assert_eq!(vectors(&kept), expected);
     }
 
+    /// Operations inside `enter` are direct calls on a worker, also nested and from several outside threads.
+    #[test]
+    #[cfg_attr(miri, ignore)]
+    fn test_enter() {
+        let sylvan = sylvan();
+        assert!(sylvan.workers() >= 1);
+
+        let results: Vec<_> = std::thread::scope(|scope| {
+            let handles: Vec<_> = (0..4u32)
+                .map(|thread| {
+                    scope.spawn(move || {
+                        sylvan.enter(|| {
+                            let mut set = sylvan.empty_set();
+                            for i in 0..500u32 {
+                                set = set.union(&sylvan.singleton(&[thread, i]));
+                            }
+                            // A nested `enter` runs on the same worker.
+                            sylvan.enter(|| set.len())
+                        })
+                    })
+                })
+                .collect();
+            handles.into_iter().map(|handle| handle.join().unwrap()).collect()
+        });
+        assert_eq!(results, vec![500.0; 4]);
+    }
+
+    /// A parallel sum over a range with nested joins, from outside Lace and from inside `enter`, and building sets
+    /// in both halves, whose nodes must survive garbage collection in the other half.
+    #[test]
+    #[cfg_attr(miri, ignore)]
+    fn test_join() {
+        fn sum(sylvan: Sylvan, range: std::ops::Range<u32>) -> Ldd {
+            if range.len() == 1 {
+                return sylvan.singleton(&[range.start % 7, range.start]);
+            }
+            let middle = range.start + range.len() as u32 / 2;
+            let (a, b) = sylvan.join(|| sum(sylvan, range.start..middle), || sum(sylvan, middle..range.end));
+            a.union(&b)
+        }
+
+        let sylvan = sylvan();
+        assert_eq!(sum(sylvan, 0..1000).len(), 1000.0);
+        assert_eq!(sylvan.enter(|| sum(sylvan, 0..5000)).len(), 5000.0);
+    }
+
+    #[test]
+    #[cfg_attr(miri, ignore)]
+    fn test_panic_in_join_is_propagated() {
+        let sylvan = sylvan();
+        let result = std::panic::catch_unwind(AssertUnwindSafe(|| sylvan.join(|| 1, || panic!("join"))));
+        assert!(result.is_err());
+        assert_eq!(sylvan.join(|| 1, || 2), (1, 2));
+    }
+
+    /// Every worker runs the closure exactly once.
+    #[test]
+    #[cfg_attr(miri, ignore)]
+    fn test_on_each_worker() {
+        let sylvan = sylvan();
+        let threads = std::sync::Mutex::new(Vec::new());
+        sylvan.on_each_worker(&|| threads.lock().unwrap().push(std::thread::current().id()));
+        let mut threads = threads.into_inner().unwrap();
+        assert_eq!(threads.len(), sylvan.workers());
+        threads.sort_by_key(|id| format!("{id:?}"));
+        threads.dedup();
+        assert_eq!(threads.len(), sylvan.workers());
+    }
+
+    #[test]
+    #[cfg_attr(miri, ignore)]
+    fn test_panic_in_enter_is_propagated() {
+        let sylvan = sylvan();
+        let result = std::panic::catch_unwind(AssertUnwindSafe(|| sylvan.enter(|| panic!("enter"))));
+        assert!(result.is_err());
+
+        // Sylvan is still usable afterwards.
+        assert_eq!(sylvan.enter(|| sylvan.singleton(&[1, 2]).len()), 1.0);
+    }
+
     #[test]
     #[cfg_attr(miri, ignore)]
     fn test_concurrent_use() {

@@ -12,6 +12,7 @@ use oxidd::ldd::LDDManagerRef;
 use parking_lot::Mutex;
 
 use crate::BackendRelationMeta;
+use crate::ForkJoinPool;
 use crate::GroupLearner;
 use crate::LddBackend;
 use crate::LddOps;
@@ -20,6 +21,7 @@ use crate::SummandGrouping;
 use crate::SymbolicLPS;
 use crate::TransitionGroup;
 use crate::VariableOrder;
+use crate::parallel_map_reduce;
 use crate::print_read_write_patterns;
 use crate::print_transition_groups;
 use crate::transition_group_pattern;
@@ -474,8 +476,8 @@ fn enumerate_state<L: LPS, B: LddBackend>(
 }
 
 /// The [`GroupLearner`] of a [`SymbolicLps`], which can be used from every worker of the pool. The
-/// projected states are divided in a few tasks per worker with [`LddOps::parallel_union`], and every
-/// worker enumerates with an enumeration context of its own.
+/// projected states are divided in a few tasks per worker of the backend with [`parallel_map_reduce`],
+/// and every worker enumerates with an enumeration context of its own.
 ///
 /// The enumeration contexts are created on the first use of every worker and kept for the lifetime
 /// of the learner, i.e. one exploration run, since creating a context can be expensive.
@@ -490,7 +492,7 @@ impl<'a, L: LPS, B: LddBackend> ParallelLearner<'a, L, B> {
         Self {
             lps,
             contexts: WorkerContexts {
-                local: WorkerLocal::new(storage.num_workers()),
+                local: WorkerLocal::new(storage.pool().num_threads()),
                 storage,
             },
         }
@@ -498,7 +500,7 @@ impl<'a, L: LPS, B: LddBackend> ParallelLearner<'a, L, B> {
 }
 
 /// The enumeration context of every worker. They may be thread-affine, so they are dropped on their
-/// workers when the backend can run something on each of them. Otherwise they are leaked.
+/// workers.
 struct WorkerContexts<'a, C, B: LddBackend> {
     local: WorkerLocal<C>,
     storage: &'a B,
@@ -507,7 +509,7 @@ struct WorkerContexts<'a, C, B: LddBackend> {
 impl<C, B: LddBackend> Drop for WorkerContexts<'_, C, B> {
     fn drop(&mut self) {
         let local = &self.local;
-        self.storage.on_each_worker(&|| local.clear_current());
+        self.storage.pool().broadcast(&|| local.clear_current());
     }
 }
 
@@ -537,8 +539,9 @@ where
             return Ok(ops.empty_set());
         }
 
-        let tasks = count.min(ops.num_workers() * TASKS_PER_WORKER);
-        ops.parallel_union(tasks, &|task| {
+        let pool = self.contexts.storage.pool();
+        let tasks = count.min(pool.num_threads() * TASKS_PER_WORKER);
+        let learn_task = |task: usize| {
             let range = task * count / tasks..(task + 1) * count / tasks;
 
             let mut cubes = Cubes::default();
@@ -559,7 +562,8 @@ where
                 relation = ops.union_cube(&relation, &cubes.flat[cube * vector_len..(cube + 1) * vector_len])?;
             }
             Ok(relation)
-        })
+        };
+        parallel_map_reduce(pool, 0..tasks, &learn_task, &|a, b| ops.union(&a, &b))
     }
 }
 
