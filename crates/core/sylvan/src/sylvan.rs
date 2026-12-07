@@ -5,6 +5,7 @@ use sylvan_sys as ffi;
 use crate::Ldd;
 use crate::Value;
 use crate::lace::run;
+use crate::lace::run_value;
 use crate::ldd::LDD_FALSE;
 use crate::ldd::LDD_TRUE;
 
@@ -66,6 +67,42 @@ impl Sylvan {
     /// Returns the configuration that was used to start Sylvan.
     pub fn config(&self) -> &'static SylvanConfig {
         INITIALISED.get().expect("a Sylvan token implies initialisation")
+    }
+
+    /// Returns the number of Lace workers.
+    pub fn workers(&self) -> usize {
+        // SAFETY: Only reads the number of workers that Lace has started.
+        unsafe { ffi::lace_workers() as usize }
+    }
+
+    /// Runs `f` on a Lace worker. Every operation inside `f` is then a direct call, whereas an operation from
+    /// another thread is submitted as a task of its own, behind a lock that all outside threads share. Algorithms
+    /// that apply many operations should therefore run inside one call of `enter`.
+    ///
+    /// `f` runs on another thread, which can be a different worker for every call, and a panic in it is
+    /// propagated to the caller. While `f` runs, operations from other threads outside Lace wait for it.
+    pub fn enter<R: Send>(&self, f: impl FnOnce() -> R + Send) -> R {
+        run_value(f)
+    }
+
+    /// Runs `a` and `b`, potentially in parallel on two Lace workers, and returns both results: the `join` of a
+    /// fork-join pool. `b` is spawned as a task that an idle worker can steal, and `a` runs on the calling worker,
+    /// which runs `b` itself when nobody stole it. While it waits for a stolen `b` it can run other tasks.
+    ///
+    /// From outside Lace this first enters it, see [`Sylvan::enter`]. A panic in either half is propagated after
+    /// both have finished.
+    pub fn join<RA: Send, RB: Send>(
+        &self,
+        a: impl FnOnce() -> RA + Send,
+        b: impl FnOnce() -> RB + Send,
+    ) -> (RA, RB) {
+        crate::lace::join(a, b)
+    }
+
+    /// Runs `f` once on every Lace worker, all at the same time, for example to drop values that belong to a worker
+    /// thread. A panic in `f` is propagated after every worker has run it.
+    pub fn on_each_worker(&self, f: &(dyn Fn() + Sync)) {
+        crate::lace::on_each_worker(f)
     }
 
     /// The empty set `∅`, which contains no vectors.

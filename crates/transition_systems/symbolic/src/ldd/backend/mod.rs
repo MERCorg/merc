@@ -35,6 +35,7 @@ use std::hash::Hash;
 
 use merc_utilities::MercError;
 
+use crate::ForkJoinPool;
 use crate::SatCount;
 
 mod oxidd_backend;
@@ -215,48 +216,6 @@ pub trait LddOps: Sync {
         result
     }
 
-    /// The number of threads that the parallel operations of this backend use, at least one.
-    fn num_workers(&self) -> usize {
-        1
-    }
-
-    /// Runs `f` once on every worker thread of the backend, for example to drop thread-affine state. The default
-    /// runs it once on the calling thread, which is right for backends that do not have threads of their own.
-    fn on_each_worker(&self, f: &(dyn Fn() + Sync)) {
-        f()
-    }
-
-    /// Computes `map(i)` for every `i` in `0..count`, in parallel if the backend can, and returns whether
-    /// any was true. Every `map(i)` is evaluated, since it may have side effects, unless one of them fails. `count` must
-    /// not be zero. The default is sequential.
-    fn parallel_any(
-        &self,
-        count: usize,
-        map: &(dyn Fn(usize) -> Result<bool, MercError> + Sync),
-    ) -> Result<bool, MercError> {
-        assert!(count > 0, "the range must not be empty");
-        let mut any = false;
-        for i in 0..count {
-            any |= map(i)?;
-        }
-        Ok(any)
-    }
-
-    /// Computes `map(i)` for every `i` in `0..count`, in parallel if the backend can, and returns the union of
-    /// the results. `count` must not be zero. The default is sequential.
-    fn parallel_union(
-        &self,
-        count: usize,
-        map: &(dyn Fn(usize) -> Result<Self::Ldd, MercError> + Sync),
-    ) -> Result<Self::Ldd, MercError> {
-        assert!(count > 0, "the range must not be empty");
-        let mut result = map(0)?;
-        for i in 1..count {
-            result = self.union(&result, &map(i)?)?;
-        }
-        Ok(result)
-    }
-
     /// Whether [`LddOps::saturate`] is available.
     fn supports_saturation(&self) -> bool {
         false
@@ -290,6 +249,13 @@ pub trait LddOps: Sync {
 pub trait LddBackend: LddOps + Clone + Send {
     /// Remembers the counts of nodes between calls of [`LddBackend::len_cached`].
     type LenCache: Default + Send;
+
+    /// The worker threads of the backend, on which parallel algorithms fork, see [`crate::parallel_map_reduce`].
+    type Pool: ForkJoinPool;
+
+    /// Returns the worker threads of the backend. Forking inside [`LddBackend::with_ops`] is allowed: the
+    /// operations can be used from every worker.
+    fn pool(&self) -> &Self::Pool;
 
     /// Returns the number of vectors in `set`, exact as long as it comfortably fits in 128 bits. The cache can be
     /// reused for other sets, and makes counting a slightly changed set incremental.

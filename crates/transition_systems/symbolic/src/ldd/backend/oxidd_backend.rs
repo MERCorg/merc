@@ -6,7 +6,6 @@ use oxidd::HasWorkers;
 use oxidd::LevelNo;
 use oxidd::Manager;
 use oxidd::ManagerRef;
-use oxidd::WorkerPool;
 use oxidd::ldd::LDDFunction;
 use oxidd::ldd::LDDManagerRef;
 use oxidd::ldd::RelationMeta;
@@ -22,7 +21,6 @@ use crate::SatCount;
 use crate::ldd::LddManager;
 use crate::ldd_len;
 use crate::node_of;
-use crate::parallel_map_reduce;
 
 use super::BackendRelationMeta;
 use super::LddBackend;
@@ -73,7 +71,6 @@ fn check_levels(manager: &LddManager<'_>, needed: usize) -> Result<(), MercError
 /// the manager again. See [`LddBackend::with_ops`].
 struct OxiddOps<'a, 'id: 'a> {
     manager: &'a LddManager<'id>,
-    backend: &'a LDDManagerRef,
 }
 
 impl LddOps for OxiddOps<'_, '_> {
@@ -92,17 +89,9 @@ impl LddOps for OxiddOps<'_, '_> {
         Ok(LDDFunction::singleton(self.manager, vector)?)
     }
 
-    fn num_workers(&self) -> usize {
-        self.backend.workers().current_num_threads()
-    }
-
     fn union_cube(&self, set: &LDDFunction, cube: &[Value]) -> Result<LDDFunction, MercError> {
         check_levels(self.manager, cube.len())?;
         Ok(set.union_cube(cube)?)
-    }
-
-    fn on_each_worker(&self, f: &(dyn Fn() + Sync)) {
-        self.backend.workers().broadcast(|_| f());
     }
 
     fn union(&self, a: &LDDFunction, b: &LDDFunction) -> Result<LDDFunction, MercError> {
@@ -192,24 +181,6 @@ impl LddOps for OxiddOps<'_, '_> {
         node_of(self.manager, set)
     }
 
-    fn parallel_any(
-        &self,
-        count: usize,
-        map: &(dyn Fn(usize) -> Result<bool, MercError> + Sync),
-    ) -> Result<bool, MercError> {
-        let workers = self.backend.workers();
-        workers.install(|| parallel_map_reduce(workers, 0..count, &|i| map(i), &|a, b| Ok(a || b)))
-    }
-
-    fn parallel_union(
-        &self,
-        count: usize,
-        map: &(dyn Fn(usize) -> Result<LDDFunction, MercError> + Sync),
-    ) -> Result<LDDFunction, MercError> {
-        let workers = self.backend.workers();
-        workers.install(|| parallel_map_reduce(workers, 0..count, &|i| map(i), &|a, b| self.union(&a, &b)))
-    }
-
     fn supports_saturation(&self) -> bool {
         true
     }
@@ -260,17 +231,9 @@ impl LddOps for LDDManagerRef {
         Ok(self.with_manager_shared(|m| LDDFunction::singleton(m, vector))?)
     }
 
-    fn num_workers(&self) -> usize {
-        self.workers().current_num_threads()
-    }
-
     fn union_cube(&self, set: &LDDFunction, cube: &[Value]) -> Result<LDDFunction, MercError> {
         reserve_levels(self, cube.len());
         Ok(set.union_cube(cube)?)
-    }
-
-    fn on_each_worker(&self, f: &(dyn Fn() + Sync)) {
-        self.workers().broadcast(|_| f());
     }
 
     fn union(&self, a: &LDDFunction, b: &LDDFunction) -> Result<LDDFunction, MercError> {
@@ -341,23 +304,6 @@ impl LddOps for LDDManagerRef {
         set.node()
     }
 
-    // Saturation and the parallel helpers hold the manager for their whole duration anyway.
-    fn parallel_any(
-        &self,
-        count: usize,
-        map: &(dyn Fn(usize) -> Result<bool, MercError> + Sync),
-    ) -> Result<bool, MercError> {
-        self.with_ops(|ops| ops.parallel_any(count, map))
-    }
-
-    fn parallel_union(
-        &self,
-        count: usize,
-        map: &(dyn Fn(usize) -> Result<LDDFunction, MercError> + Sync),
-    ) -> Result<LDDFunction, MercError> {
-        self.with_ops(|ops| ops.parallel_union(count, map))
-    }
-
     fn supports_saturation(&self) -> bool {
         true
     }
@@ -375,6 +321,11 @@ impl LddOps for LDDManagerRef {
 
 impl LddBackend for LDDManagerRef {
     type LenCache = LddLenCache;
+    type Pool = oxidd_core::util::Workers;
+
+    fn pool(&self) -> &oxidd_core::util::Workers {
+        self.workers()
+    }
 
     fn len_cached(&self, set: &LDDFunction, cache: &mut LddLenCache) -> SatCount {
         ldd_len(set, cache)
@@ -385,7 +336,7 @@ impl LddBackend for LDDManagerRef {
     }
 
     fn with_ops<R: Send>(&self, f: impl FnOnce(&dyn LddOps<Ldd = LDDFunction>) -> R + Send) -> R {
-        self.with_manager_shared(|manager| f(&OxiddOps { manager, backend: self }))
+        self.with_manager_shared(|manager| f(&OxiddOps { manager }))
     }
 
     fn log_statistics(&self) {

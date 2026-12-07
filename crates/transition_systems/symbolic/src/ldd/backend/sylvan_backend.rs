@@ -3,6 +3,7 @@ use merc_sylvan::Sylvan;
 use merc_sylvan::SylvanConfig;
 use merc_utilities::MercError;
 
+use crate::ForkJoinPool;
 use crate::SatCount;
 
 use super::BackendRelationMeta;
@@ -109,6 +110,16 @@ impl LddOps for SylvanBackend {
 
 impl LddBackend for SylvanBackend {
     type LenCache = ();
+    type Pool = Sylvan;
+
+    fn pool(&self) -> &Sylvan {
+        &self.sylvan
+    }
+
+    fn with_ops<R: Send>(&self, f: impl FnOnce(&dyn LddOps<Ldd = Ldd>) -> R + Send) -> R {
+        // One entry into Lace for all the operations of `f`, which are then direct calls on a worker.
+        self.sylvan.enter(|| f(self))
+    }
 
     fn len_cached(&self, set: &Ldd, _cache: &mut ()) -> SatCount {
         // Sylvan counts in a double, which is exact up to 2^53.
@@ -118,5 +129,25 @@ impl LddBackend for SylvanBackend {
         } else {
             SatCount::Approximate(count)
         }
+    }
+}
+
+/// The Lace workers of Sylvan: a `join` spawns a Lace task, and inside [`ForkJoinPool::install`] every operation is a
+/// direct call on a worker.
+impl ForkJoinPool for Sylvan {
+    fn num_threads(&self) -> usize {
+        self.workers().max(1)
+    }
+
+    fn install<R: Send>(&self, f: impl FnOnce() -> R + Send) -> R {
+        self.enter(f)
+    }
+
+    fn join<RA: Send, RB: Send>(&self, a: impl FnOnce() -> RA + Send, b: impl FnOnce() -> RB + Send) -> (RA, RB) {
+        Sylvan::join(self, a, b)
+    }
+
+    fn broadcast(&self, f: &(dyn Fn() + Sync)) {
+        self.on_each_worker(f)
     }
 }

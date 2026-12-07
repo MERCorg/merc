@@ -18,6 +18,7 @@ use crate::LddOps;
 use crate::SatCount;
 use crate::SymbolicLPS;
 use crate::TransitionGroup;
+use crate::parallel_map_reduce;
 
 use super::ExplorationStrategy;
 use super::Explored;
@@ -168,7 +169,7 @@ fn step_with_ops<B: LddBackend, T: GroupLearner<B> + Sync>(
     let detect_deadlocks = options.detect_deadlocks;
 
     if !fixpoint && !chaining && !detect_deadlocks {
-        return step_parallel_groups(ops, order.len(), relations, todo, timing);
+        return step_parallel_groups(ops, storage, order.len(), relations, todo, timing);
     }
 
     // Potential deadlocks start as the whole frontier; a state is removed as soon as a group is found
@@ -279,10 +280,11 @@ fn chaining_order<B: LddBackend, G: TransitionGroup<B>>(groups: &[G]) -> Vec<usi
 
 /// A breadth-first step that applies the groups in parallel. Every group reads the same `todo`, so
 /// all groups learn at the same time, each in parallel itself, and then the relational products of
-/// all groups and their unions run as a balanced tree of `join`s
-/// ([`LddOps::parallel_union`]).
+/// all groups and their unions run as a balanced tree of `join`s on the workers of the backend
+/// ([`parallel_map_reduce`]).
 fn step_parallel_groups<B: LddBackend, T: GroupLearner<B> + Sync>(
     ops: &dyn LddOps<Ldd = B::Ldd>,
+    storage: &B,
     num_groups: usize,
     relations: &LearnedRelations<'_, B, T>,
     todo: &B::Ldd,
@@ -296,15 +298,23 @@ fn step_parallel_groups<B: LddBackend, T: GroupLearner<B> + Sync>(
 
     if relations.is_learning() {
         timing.measure("pg_learn", || {
-            ops.parallel_any(num_groups, &|i| relations.learn(ops, i, todo))
+            parallel_map_reduce(
+                storage.pool(),
+                0..num_groups,
+                &|i| relations.learn(ops, i, todo),
+                &|a, b| Ok(a || b),
+            )
         })?;
     }
 
     // The relational products of all groups and their union, as a balanced tree.
     let todo1 = timing.measure("pg_relprod_union", || {
-        ops.parallel_union(num_groups, &|i| {
-            ops.relational_successors(todo, &relations.relation(i), relations.meta(i))
-        })
+        parallel_map_reduce(
+            storage.pool(),
+            0..num_groups,
+            &|i| ops.relational_successors(todo, &relations.relation(i), relations.meta(i)),
+            &|a, b| ops.union(&a, &b),
+        )
     })?;
 
     Ok((todo1, empty))

@@ -89,6 +89,7 @@ pub use ldd::read_sylvan;
 pub use ldd::read_symbolic_lts;
 pub use ldd::write_symbolic_lts;
 pub use mince_variable_order::reorder;
+pub use parallel::ForkJoinPool;
 pub use parallel::parallel_map_reduce;
 pub use summand_grouping::ReadWritePattern;
 pub use summand_grouping::SummandGrouping;
