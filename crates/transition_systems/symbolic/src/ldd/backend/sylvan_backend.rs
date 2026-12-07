@@ -3,8 +3,11 @@ use merc_sylvan::Sylvan;
 use merc_sylvan::SylvanConfig;
 use merc_utilities::MercError;
 
+use crate::SatCount;
+
 use super::BackendRelationMeta;
 use super::LddBackend;
+use super::LddOps;
 use super::Value;
 
 /// The [`LddBackend`] that uses the multi-core library Sylvan, through the safe interface of `merc_sylvan`.
@@ -25,7 +28,7 @@ impl SylvanBackend {
     }
 }
 
-impl LddBackend for SylvanBackend {
+impl LddOps for SylvanBackend {
     type Ldd = Ldd;
 
     fn empty_set(&self) -> Ldd {
@@ -69,6 +72,15 @@ impl LddBackend for SylvanBackend {
         })
     }
 
+    fn labeled_relation_meta(&self, read: &[usize], write: &[usize]) -> Result<BackendRelationMeta<Ldd>, MercError> {
+        let (meta, read_positions, write_positions) = self.sylvan.labeled_relation_meta(read, write);
+        Ok(BackendRelationMeta {
+            meta,
+            read_positions,
+            write_positions,
+        })
+    }
+
     fn relational_successors(&self, set: &Ldd, relation: &Ldd, meta: &Ldd) -> Result<Ldd, MercError> {
         Ok(set.relational_successors(relation, meta))
     }
@@ -89,8 +101,22 @@ impl LddBackend for SylvanBackend {
         set.node()
     }
 
-    fn for_each_vector<F: FnMut(&[Value])>(&self, set: &Ldd, callback: F) {
+    fn for_each_vector(&self, set: &Ldd, callback: &mut dyn FnMut(&[Value])) {
         // Sylvan can enumerate directly, which avoids referencing every node on the way.
         set.for_each_vector(callback);
+    }
+}
+
+impl LddBackend for SylvanBackend {
+    type LenCache = ();
+
+    fn len_cached(&self, set: &Ldd, _cache: &mut ()) -> SatCount {
+        // Sylvan counts in a double, which is exact up to 2^53.
+        let count = set.len();
+        if count < (1u64 << 53) as f64 {
+            SatCount::Exact(count as u128)
+        } else {
+            SatCount::Approximate(count)
+        }
     }
 }

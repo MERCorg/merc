@@ -132,6 +132,7 @@ struct ExplorationLps {
 }
 
 impl SymbolicLPS for ExplorationLps {
+    type Backend = crate::OxiddBackend;
     type Group = SummandGroup;
     type Learner<'a>
         = crate::NoLearner

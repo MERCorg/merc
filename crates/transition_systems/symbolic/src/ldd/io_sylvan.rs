@@ -87,6 +87,7 @@ impl SylvanLts {
 }
 
 impl SymbolicLPS for SylvanLts {
+    type Backend = crate::OxiddBackend;
     type Group = SylvanTransitionGroup;
     type Learner<'a>
         = crate::NoLearner

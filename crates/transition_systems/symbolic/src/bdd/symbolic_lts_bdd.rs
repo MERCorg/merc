@@ -21,6 +21,7 @@ use merc_data::DataExpression;
 use merc_utilities::MercError;
 use oxidd::ldd::LDDFunction;
 
+use crate::OxiddBackend;
 use crate::SummandGroup;
 use crate::SymbolicLTS;
 use crate::SymbolicLts;
@@ -76,7 +77,7 @@ impl<L: TransitionLabel> SymbolicLtsBdd<L> {
     ///
     /// Fails if `manager_bdd` already holds variables, since a BDD manager can only hold the
     /// variables for a single symbolic LTS.
-    pub fn from_symbolic_lts<LS: SymbolicLTS<Label = L>>(
+    pub fn from_symbolic_lts<LS: SymbolicLTS<Label = L, Backend = OxiddBackend>>(
         manager: &LDDManagerRef,
         manager_bdd: &BDDManagerRef,
         lts: &LS,

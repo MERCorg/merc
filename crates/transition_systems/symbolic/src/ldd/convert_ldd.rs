@@ -14,6 +14,7 @@ use merc_lts::StateIndex;
 use merc_utilities::MercError;
 
 use crate::LddLenCache;
+use crate::OxiddBackend;
 use crate::SymbolicLTS;
 use crate::TransitionGroup;
 use crate::height;
@@ -33,7 +34,7 @@ use crate::ldd_len;
 /// is then the single default label provided by the caller.
 pub fn convert_symbolic_lts<B, L>(manager: &LDDManagerRef, output: &mut B, lts: &L) -> Result<B::LTS, MercError>
 where
-    L: SymbolicLTS,
+    L: SymbolicLTS<Backend = OxiddBackend>,
     B: LtsBuilder<L::Label>,
 {
     // Compute for every read and write index its position in the transition vector.
