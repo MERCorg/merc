@@ -6,8 +6,13 @@ license.workspace = true
 rust-version.workspace = true
 autobenches = false
 
+[features]
+# Also benchmark saturation on the Sylvan backend.
+sylvan = ["merc_symbolic/sylvan", "dep:merc_sylvan"]
+
 [dependencies]
 merc_symbolic.workspace = true
+merc_sylvan = { workspace = true, optional = true }
 merc_utilities.workspace = true
 oxidd.workspace = true
 

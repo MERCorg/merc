@@ -30,8 +30,8 @@ impl Default for SylvanConfig {
         Self {
             workers: 0,
             memory_cap: 1 << 30,
-            table_ratio: 1,
-            initial_ratio: 5,
+            table_ratio: 0,
+            initial_ratio: 3,
         }
     }
 }

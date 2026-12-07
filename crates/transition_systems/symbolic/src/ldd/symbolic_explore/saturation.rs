@@ -2,6 +2,7 @@ use std::ops::ControlFlow;
 use std::sync::atomic::AtomicBool;
 use std::sync::atomic::Ordering;
 use std::time::Duration;
+use std::time::Instant;
 
 use log::info;
 use parking_lot::Mutex;
@@ -75,110 +76,81 @@ where
         .filter(|group| !event_groups.iter().any(|event| event.group == *group))
         .collect();
 
-    // The largest set of states that saturation has built so far: its node at the first level, which
-    // saturation reports every time a round of firing grows it, see `saturation_pass`. A pass can take
-    // long, so a thread of its own reports its size once per second.
-    let root: Mutex<Option<LddOf<L::Backend>>> = Mutex::new(None);
-    let done = AtomicBool::new(false);
+    // A pass can take long, so the growing set of states that saturation reports is counted once per second.
+    let reporter = ProgressReporter::new(storage);
 
-    std::thread::scope(|scope| {
-        let reporter = scope.spawn(|| {
-            // Counting is incremental: the cache keeps the counts of the nodes that did not change.
-            let mut len_cache = <<L::Backend as LddBackend>::LenCache>::default();
-            loop {
-                std::thread::park_timeout(Duration::from_secs(1));
-                if done.load(Ordering::Relaxed) {
-                    break;
+    timing.measure("reachability", || {
+        let mut states = lts.initial_state().clone();
+        let mut pass = 0;
+        let mut complete = true;
+        let mut len_cache = <<L::Backend as LddBackend>::LenCache>::default();
+
+        loop {
+            // Such a group projects every state onto the empty vector, so with the cached domain it
+            // learns at most once. The manager is acquired once for the whole pass.
+            pass += 1;
+            let (next, grew) = storage.with_ops(|ops| -> Result<_, MercError> {
+                let mut grew = false;
+                for &group in &without_event {
+                    grew |= relations.learn(ops, group, &states)?;
                 }
-                // Release the lock before counting: counting can wait for the backend, whose workers
-                // take the lock to report progress (a guard in the `if let` would live through the body).
-                let current = root.lock().clone();
-                if let Some(root) = current {
-                    info!(
-                        "explored at least {} state(s)",
-                        storage.len_cached(&root, &mut len_cache)
-                    );
-                }
-            }
-        });
+                let (next, grew_saturating) =
+                    saturation_pass(ops, relations, &events, &event_groups, &states, &reporter)?;
+                Ok((next, grew || grew_saturating))
+            })?;
 
-        let result = timing.measure("reachability", || {
-            let mut states = lts.initial_state().clone();
-            let mut pass = 0;
-            let mut complete = true;
-            let mut len_cache = <<L::Backend as LddBackend>::LenCache>::default();
-
-            loop {
-                // Such a group projects every state onto the empty vector, so with the cached domain it
-                // learns at most once. The manager is acquired once for the whole pass.
-                pass += 1;
-                let (next, grew) = storage.with_ops(|ops| -> Result<_, MercError> {
-                    let mut grew = false;
-                    for &group in &without_event {
-                        grew |= relations.learn(ops, group, &states)?;
-                    }
-                    let (next, grew_saturating) =
-                        saturation_pass(ops, relations, &events, &event_groups, &states, &root)?;
-                    Ok((next, grew || grew_saturating))
-                })?;
-
-                let changed = next != states;
-                states = next;
-                if !changed && !grew && pass > 1 {
-                    break;
-                }
-
-                if progress.is_due() {
-                    progress.print((pass, storage.len_cached(&states, &mut len_cache)));
-                }
-
-                storage.log_statistics();
-
-                if on_iteration(pass, &states).is_break() {
-                    // Whether `states` is closed is only known after a pass that learns nothing.
-                    complete = false;
-                    break;
-                }
+            let changed = next != states;
+            states = next;
+            if !changed && !grew && pass > 1 {
+                break;
             }
 
-            info!("saturation finished after {pass} pass(es)");
+            if progress.is_due() {
+                progress.print((pass, storage.len_cached(&states, &mut len_cache)));
+            }
 
-            let deadlocks = if !options.detect_deadlocks {
-                None
-            } else if !complete {
-                // The relations only cover the states that were learned from so far, so every state
-                // that was not would show up as a deadlock. Nothing is reported instead.
-                Some(storage.empty_set())
-            } else {
-                // The last pass learned at every group's top position for all reachable states, so the
-                // relations are complete for them.
-                info!("checking for deadlocks");
-                let num_groups = lts.transition_groups().len();
-                Some(storage.with_ops(|ops| -> Result<_, MercError> {
-                    let mut candidates = states.clone();
-                    for group in 0..num_groups {
-                        candidates = remove_states_with_successor(
-                            ops,
-                            &states,
-                            &relations.relation(group),
-                            relations.meta(group),
-                            &candidates,
-                        )?;
-                    }
-                    Ok(candidates)
-                })?)
-            };
+            storage.log_statistics();
 
-            Ok(Explored {
-                states,
-                deadlocks,
-                complete,
-            })
-        });
+            if on_iteration(pass, &states).is_break() {
+                // Whether `states` is closed is only known after a pass that learns nothing.
+                complete = false;
+                break;
+            }
+        }
 
-        done.store(true, Ordering::Relaxed);
-        reporter.thread().unpark();
-        result
+        info!("saturation finished after {pass} pass(es)");
+
+        let deadlocks = if !options.detect_deadlocks {
+            None
+        } else if !complete {
+            // The relations only cover the states that were learned from so far, so every state
+            // that was not would show up as a deadlock. Nothing is reported instead.
+            Some(storage.empty_set())
+        } else {
+            // The last pass learned at every group's top position for all reachable states, so the
+            // relations are complete for them.
+            info!("checking for deadlocks");
+            let num_groups = lts.transition_groups().len();
+            Some(storage.with_ops(|ops| -> Result<_, MercError> {
+                let mut candidates = states.clone();
+                for group in 0..num_groups {
+                    candidates = remove_states_with_successor(
+                        ops,
+                        &states,
+                        &relations.relation(group),
+                        relations.meta(group),
+                        &candidates,
+                    )?;
+                }
+                Ok(candidates)
+            })?)
+        };
+
+        Ok(Explored {
+            states,
+            deadlocks,
+            complete,
+        })
     })
 }
 
@@ -189,7 +161,7 @@ fn saturation_pass<B: LddBackend, T: GroupLearner<B> + Sync>(
     events: &[SaturationEvent<B::Ldd>],
     event_groups: &[EventGroup<B>],
     states: &B::Ldd,
-    root: &Mutex<Option<B::Ldd>>,
+    reporter: &ProgressReporter<'_, B>,
 ) -> Result<(B::Ldd, bool), MercError> {
     // Saturation asks for the relations from every worker of the backend.
     let on_the_fly = OnTheFly {
@@ -203,9 +175,46 @@ fn saturation_pass<B: LddBackend, T: GroupLearner<B> + Sync>(
         states,
         events,
         &|event, set| on_the_fly.relation_for(event, set),
-        Some(&|set| *root.lock() = Some(set.clone())),
+        Some(&|set| reporter.report(set)),
     )?;
     Ok((result, on_the_fly.grew.into_inner()))
+}
+
+/// Logs the size of the set of states that saturation has built so far, at most once per second.
+///
+/// Saturation reports that set, its node at the first level, every time a round of firing grows it, from any
+/// worker of the backend. The set is counted right there, on the worker: from any other thread, an operation of
+/// Sylvan waits until the whole pass is done.
+struct ProgressReporter<'a, B: LddBackend> {
+    storage: &'a B,
+
+    /// When the size was last logged, and the counts of the nodes of the sets so far, which makes counting a
+    /// grown set incremental.
+    state: Mutex<(Instant, B::LenCache)>,
+}
+
+impl<'a, B: LddBackend> ProgressReporter<'a, B> {
+    fn new(storage: &'a B) -> Self {
+        Self {
+            storage,
+            state: Mutex::new((Instant::now(), B::LenCache::default())),
+        }
+    }
+
+    /// Logs the size of `set` when the last report is at least a second ago.
+    fn report(&self, set: &B::Ldd) {
+        // Never wait for the lock: counting can run other saturation work on this thread, which reports again, and
+        // another worker that is counting already reports.
+        let Some(mut state) = self.state.try_lock() else {
+            return;
+        };
+        if state.0.elapsed() < Duration::from_secs(1) {
+            return;
+        }
+        let (_, cache) = &mut *state;
+        info!("explored at least {} state(s)", self.storage.len_cached(set, cache));
+        state.0 = Instant::now();
+    }
 }
 
 /// The group of a saturation event, and what it learns with.
