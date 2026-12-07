@@ -243,9 +243,15 @@ pub struct PbesSrfSummand {
     /// Existential summation variables of the summand.
     summation_variables: ATermList<DataVariable>,
 
-    /// Pre-built assignment list `params := target_args(summation_vars, params)`
-    /// passed verbatim to the enumerator.
+    /// Pre-built assignment list `param := target_arg` passed verbatim to the
+    /// enumerator, for the written parameters only (in parameter order), so
+    /// that only their values are rewritten and interned per solution.
     write_assignments: ATermList<ATerm>,
+
+    /// The state positions (`1 + k` for parameter `k`) of the assignments in
+    /// `write_assignments`, in the same order; the enumerated values are
+    /// matched to them positionally.
+    write_parameter_positions: Vec<usize>,
 
     /// Handle to the enclosing LPS's value interning, used to intern enumerated
     /// next-state values from any worker thread.
@@ -254,9 +260,6 @@ pub struct PbesSrfSummand {
     /// Cached tau multi-action term; protected once at construction instead of
     /// on every summand enumeration.
     tau: ATerm,
-
-    /// Number of data parameters, used to size the next-state buffer.
-    num_params: usize,
 
     /// Positions in the state vector that fully determine this summand's
     /// enumeration result; position 0 (equation index) is always included.
@@ -364,8 +367,8 @@ impl PbesSrfLps {
                     .ok_or_else(|| MercError::from(format!("Unknown target equation: {target_eq_name}")))?;
 
                 let target_args: ATerm = target_pvi.arguments().protect().into();
-                let assignments_term = make_data_assignment_list(&eq_param_term, &target_args);
-                let write_assignments: ATermList<ATerm> = ATermList::new(assignments_term);
+                let all_assignments: ATermList<ATerm> =
+                    ATermList::new(make_data_assignment_list(&eq_param_term, &target_args));
 
                 // Collect free variables from the condition.
                 let condition_de: DataExpression = srf_summand.condition().into();
@@ -418,6 +421,22 @@ impl PbesSrfLps {
                     }
                 }
 
+                // Only the assignments of the written parameters go to the
+                // enumerator: after unification every summand assigns the whole
+                // parameter vector, and rewriting and interning the identity
+                // arguments for every solution dominates learning otherwise.
+                let write_parameter_positions: Vec<usize> =
+                    write_positions.iter().copied().filter(|&position| position != 0).collect();
+                let write_assignments = ATermList::from_double_iter(
+                    all_assignments
+                        .iter()
+                        .enumerate()
+                        .filter(|(k, _)| write_parameter_positions.binary_search(&(k + 1)).is_ok())
+                        .map(|(_, assignment)| assignment)
+                        .collect::<Vec<_>>()
+                        .into_iter(),
+                );
+
                 equation_summands[eq_idx].push(summands.len());
                 summands.push(PbesSrfSummand {
                     equation_index: eq_idx,
@@ -425,9 +444,9 @@ impl PbesSrfLps {
                     condition: srf_summand.condition().into(),
                     summation_variables: srf_summand.parameters(),
                     write_assignments,
+                    write_parameter_positions,
                     mapping: value_mapping.handle(),
                     tau: tau.clone(),
-                    num_params,
                     read_positions,
                     write_positions,
                 });
@@ -605,10 +624,9 @@ impl PbesSrfSummand {
         &self.condition
     }
 
-    /// The assignment list `params := target_args`, containing only the
-    /// parameters this summand actually changes: `make_data_assignment_list`
-    /// filters out identity assignments, so a parameter absent here is passed
-    /// through unchanged.
+    /// The assignment list `param := target_arg`, containing only the
+    /// parameters this summand actually changes: identity assignments are left
+    /// out, so a parameter absent here is passed through unchanged.
     pub fn write_assignments(&self) -> &ATermList<ATerm> {
         &self.write_assignments
     }
@@ -667,17 +685,20 @@ impl Summand for PbesSrfSummand {
 
                 debug_assert_eq!(
                     next_values.len(),
-                    self.num_params,
-                    "Enumerated values must match number of parameters"
+                    self.write_parameter_positions.len(),
+                    "Enumerated values must match the written parameters"
                 );
 
+                // Every parameter that is not written keeps its source value.
+                next_state_buf.clear();
+                next_state_buf.extend_from_slice(state);
                 next_state_buf[0] = self.target_equation_index;
-                for (i, &ptr) in next_values.iter().enumerate() {
+                for (&position, &ptr) in self.write_parameter_positions.iter().zip(next_values) {
                     // SAFETY: the term is interned into `self.mapping`, a
                     // `Protected` container that keeps every interned term live
                     // through GC marking for as long as the mapping exists.
                     let (idx, _) = self.mapping.insert(unsafe { DataExpressionRef::from_address(ptr) });
-                    next_state_buf[1 + i] = idx;
+                    next_state_buf[position] = idx;
                 }
 
                 // The PBES has no actions; we pass a placeholder unit label.
