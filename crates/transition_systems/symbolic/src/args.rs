@@ -20,15 +20,34 @@ pub use cli::*;
 mod cli {
     use std::ops::ControlFlow;
 
-    use oxidd::ldd::LDDFunction;
-
     use merc_utilities::MercError;
 
     use crate::ExplorationStrategy;
     use crate::KaHyParArgs;
+    use crate::LddBackend;
     use crate::Order;
     use crate::VariableOrder;
     use crate::parse_order;
+
+    /// The decision diagram library that explores the state space symbolically.
+    #[derive(clap::ValueEnum, Clone, Copy, Debug, Default, PartialEq, Eq)]
+    pub enum BackendKind {
+        /// OxiDD.
+        #[default]
+        Oxidd,
+        /// Sylvan, which needs a build with the `sylvan` feature.
+        Sylvan,
+    }
+
+    /// Code that runs on the LDD backend of `--backend`, see [`OxiddArgs::with_backend`]. A trait, since a closure
+    /// cannot be generic over the backend type.
+    pub trait WithBackend {
+        /// The result of [`WithBackend::run`].
+        type Output;
+
+        /// Runs with the LDD backend `storage`.
+        fn run<L: LddBackend>(self, storage: &L) -> Result<Self::Output, MercError>;
+    }
 
     /// The default memory limit of a decision diagram manager, in gigabytes.
     const DEFAULT_MEMORY_GIB: f64 = 3.0;
@@ -39,6 +58,10 @@ mod cli {
         /// Number of worker threads, for the decision diagram manager and for explicit exploration.
         #[arg(long = "threads", alias = "oxidd-workers", global = true, default_value_t = 1)]
         threads: u32,
+
+        /// The decision diagram library to use for symbolic exploration.
+        #[arg(long = "backend", global = true, value_enum, default_value_t = BackendKind::Oxidd)]
+        backend: BackendKind,
 
         /// Approximate memory limit of the decision diagram manager in gigabytes, split between the
         /// node table and the apply cache. This is only an estimate based on the entry sizes, not a
@@ -59,6 +82,36 @@ mod cli {
         /// The number of worker threads given by `--threads`.
         pub fn threads(&self) -> usize {
             self.threads.max(1) as usize
+        }
+
+        /// Runs `code` with the LDD backend of `--backend`, initialised from these arguments.
+        ///
+        /// With Sylvan the backend is a handle to the one Sylvan instance of the process, which stops when the handle
+        /// is dropped at the end of this call, also when `code` panics.
+        pub fn with_backend<C: WithBackend>(&self, code: C) -> Result<C::Output, MercError> {
+            match self.backend {
+                BackendKind::Oxidd => code.run(&self.init_ldd_manager()),
+                #[cfg(feature = "sylvan")]
+                BackendKind::Sylvan => code.run(&crate::SylvanBackend::new(&merc_sylvan::SylvanConfig {
+                    workers: self.threads.max(1),
+                    memory_cap: (self.memory_gib.max(0.0) * GIB) as usize,
+                    ..Default::default()
+                })),
+                #[cfg(not(feature = "sylvan"))]
+                BackendKind::Sylvan => Err(
+                    "This build does not include Sylvan, rebuild with `--features sylvan` to use --backend sylvan"
+                        .into(),
+                ),
+            }
+        }
+
+        /// Initializes an oxidd LDD manager for `command`, which does not run on the other backends yet, and fails
+        /// when `--backend` selects another one.
+        pub fn init_oxidd_only_ldd_manager(&self, command: &str) -> Result<oxidd::ldd::LDDManagerRef, MercError> {
+            if self.backend != BackendKind::Oxidd {
+                return Err(format!("{command} only supports --backend oxidd").into());
+            }
+            Ok(self.init_ldd_manager())
         }
 
         /// Initializes an oxidd BDD manager based on these arguments.
@@ -168,7 +221,7 @@ mod cli {
         /// Returns an `on_iteration` callback for [`crate::reachability_with_callback`] that stops
         /// the exploration once `--max-iterations` iterations have completed. Whether it stopped
         /// before the fixpoint is reported by [`crate::ReachabilityResult::complete`].
-        pub fn on_iteration(&self) -> impl FnMut(usize, &LDDFunction) -> ControlFlow<()> + use<> {
+        pub fn on_iteration<S: ?Sized>(&self) -> impl FnMut(usize, &S) -> ControlFlow<()> + use<S> {
             let max_iterations = self.max_iterations;
             move |iteration, _states| match max_iterations {
                 Some(max) if iteration >= max as usize => ControlFlow::Break(()),

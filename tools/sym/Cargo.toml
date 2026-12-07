@@ -8,6 +8,8 @@ rust-version.workspace = true
 [features]
 # Enable additional metrics.
 metrics = ["merc_symbolic/metrics"]
+# Allow `--backend sylvan`.
+sylvan = ["merc_symbolic/sylvan"]
 
 [dependencies]
 merc_io.workspace = true

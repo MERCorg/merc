@@ -106,7 +106,11 @@ impl LddOps for SylvanBackend {
     }
 
     fn node_count(&self, set: &Ldd) -> usize {
-        set.node_count()
+        // Sylvan only counts the inner nodes, and every inner node reaches both terminals.
+        match set.node() {
+            None => 1,
+            Some(_) => set.node_count() + 2,
+        }
     }
 
     fn make_node(&self, _level: usize, value: Value, down: &Ldd, right: &Ldd) -> Result<Ldd, MercError> {

@@ -1,8 +1,6 @@
 use std::ops::ControlFlow;
 
 use log::debug;
-use oxidd::ldd::LDDFunction;
-use oxidd::ldd::LDDManagerRef;
 
 use mcrl2::ATerm as Mcrl2ATerm;
 use mcrl2::DataRewriter;
@@ -12,6 +10,8 @@ use merc_data::DataExpression;
 use merc_data::DataVariable;
 use merc_lts::LtsAction;
 use merc_lts::LtsMultiAction;
+use merc_symbolic::LddBackend;
+use merc_symbolic::OxiddBackend;
 use merc_symbolic::ReachabilityOptions;
 use merc_symbolic::ReachabilityResult;
 use merc_symbolic::SummandGroup;
@@ -43,18 +43,20 @@ use crate::explore_explicit::ExplicitLinearProcessSpecification;
 /// discovered along the way. Use [`explore_lps_symbolic_to_sym`] to keep those
 /// and write a real symbolic LTS.
 ///
+/// `storage` is the decision diagram library that explores, see [`LddBackend`].
+///
 /// `on_iteration` is called after every iteration of the exploration with the number of iterations that
 /// have completed and the states found so far, and stops the exploration early by returning
 /// [`ControlFlow::Break`], see [`merc_symbolic::reachability_with_callback`].
-pub fn explore_lps_symbolic<F: FnMut(usize, &LDDFunction) -> ControlFlow<()>>(
-    storage: &LDDManagerRef,
+pub fn explore_lps_symbolic<B: LddBackend, F: FnMut(usize, &B::Ldd) -> ControlFlow<()>>(
+    storage: &B,
     lps: LinearProcessSpecification,
     rewriter: DataRewriter,
     encoding: &SymbolicLpsOptions,
     options: &ReachabilityOptions,
     timing: &Timing,
     on_iteration: F,
-) -> Result<ReachabilityResult, MercError> {
+) -> Result<ReachabilityResult<B>, MercError> {
     let lps = ExplicitLinearProcessSpecification::new(lps, rewriter)?;
     let symbolic = SymbolicLps::with_options(storage, lps, encoding)?;
     debug!("{symbolic:?}");
@@ -76,15 +78,15 @@ pub fn explore_lps_symbolic<F: FnMut(usize, &LDDFunction) -> ControlFlow<()>>(
 /// `on_iteration` is called after every iteration of the exploration with the number of iterations that
 /// have completed and the states found so far, and stops the exploration early by returning
 /// [`ControlFlow::Break`], see [`merc_symbolic::reachability_with_callback`].
-pub fn explore_lps_symbolic_to_sym<F: FnMut(usize, &LDDFunction) -> ControlFlow<()>>(
-    storage: &LDDManagerRef,
+pub fn explore_lps_symbolic_to_sym<B: LddBackend, F: FnMut(usize, &B::Ldd) -> ControlFlow<()>>(
+    storage: &B,
     lps: LinearProcessSpecification,
     rewriter: DataRewriter,
     encoding: &SymbolicLpsOptions,
     options: &ReachabilityOptions,
     timing: &Timing,
     on_iteration: F,
-) -> Result<ExploredSymbolicLts, MercError> {
+) -> Result<ExploredSymbolicLts<B>, MercError> {
     let lps = ExplicitLinearProcessSpecification::new(lps, rewriter)?;
     let symbolic = SymbolicLps::with_options(storage, lps, encoding)?;
     debug!("{symbolic:?}");
@@ -172,12 +174,12 @@ pub fn explore_lps_symbolic_to_sym<F: FnMut(usize, &LDDFunction) -> ControlFlow<
 }
 
 /// The result of [`explore_lps_symbolic_to_sym`].
-pub struct ExploredSymbolicLts {
+pub struct ExploredSymbolicLts<B: LddBackend = OxiddBackend> {
     /// The explored symbolic LTS.
-    pub lts: SymbolicLts<LtsMultiAction<LtsAction>>,
+    pub lts: SymbolicLts<LtsMultiAction<LtsAction>, B>,
 
     /// The deadlock states, when they were requested.
-    pub deadlocks: Option<LDDFunction>,
+    pub deadlocks: Option<B::Ldd>,
 
     /// Whether the fixpoint was reached, see [`ReachabilityResult::complete`].
     pub complete: bool,

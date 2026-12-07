@@ -35,6 +35,8 @@ pub(crate) use random_vector_set::*;
 pub use args::BDD_CACHE_CAPACITY;
 pub use args::BDD_NODE_CAPACITY;
 #[cfg(feature = "clap")]
+pub use args::BackendKind;
+#[cfg(feature = "clap")]
 pub use args::ExplorationArgs;
 pub use args::LDD_CACHE_CAPACITY;
 pub use args::LDD_NODE_CAPACITY;
@@ -44,6 +46,8 @@ pub use args::MaxIterationsArgs;
 pub use args::OxiddArgs;
 #[cfg(feature = "clap")]
 pub use args::ReorderArgs;
+#[cfg(feature = "clap")]
+pub use args::WithBackend;
 pub use bdd::CubeIterAll;
 pub use bdd::FormatConfig;
 pub use bdd::FormatConfigSet;

@@ -18,7 +18,7 @@ use merc_lts::guess_lts_format_from_extension;
 use merc_lts::write_bcg;
 use merc_symbolic::ExplorationArgs;
 use merc_symbolic::KaHyParArgs;
-use merc_symbolic::LddLenCache;
+use merc_symbolic::LddBackend;
 use merc_symbolic::MaxIterationsArgs;
 use merc_symbolic::OxiddArgs;
 use merc_symbolic::ReachabilityOptions;
@@ -27,11 +27,11 @@ use merc_symbolic::SymFormat;
 use merc_symbolic::SymbolicLPS;
 use merc_symbolic::SymbolicLTS;
 use merc_symbolic::SymbolicLtsBdd;
+use merc_symbolic::WithBackend;
 use merc_symbolic::approx_satcount;
 use merc_symbolic::convert_symbolic_lts;
 use merc_symbolic::convert_symbolic_lts_bdd;
 use merc_symbolic::guess_format_from_extension;
-use merc_symbolic::ldd_len;
 use merc_symbolic::parse_compacted_dependency_graph;
 use merc_symbolic::quotient_symbolic;
 use merc_symbolic::reachability_bdd;
@@ -50,8 +50,6 @@ use merc_unsafety::print_allocator_metrics;
 use merc_utilities::MercError;
 use merc_utilities::Timing;
 use oxidd::BooleanFunction;
-use oxidd::Function;
-use oxidd::ldd::LDDFunction;
 use which::which_in;
 
 /// A command line tool for symbolic labelled transition systems
@@ -235,24 +233,61 @@ fn main() -> ExitCode {
 }
 
 fn handle_command(cli: &Cli, timing: &Timing) -> Result<(), MercError> {
-    if let Some(command) = &cli.commands {
-        match command {
-            Commands::Info(args) => handle_info(cli, args, timing)?,
-            Commands::Reachability(args) => handle_reachability(cli, args, timing)?,
-            Commands::ReachabilityBdd(args) => handle_reachability_bdd(cli, args, timing)?,
-            Commands::Reorder(args) => handle_reorder(args, timing)?,
-            Commands::Convert(args) => handle_convert(cli, args, timing)?,
-            Commands::Reduce(args) => handle_reduce(cli, args, timing)?,
-        }
+    match &cli.commands {
+        Some(Commands::Info(args)) => cli.oxidd.with_backend(Info { args, timing }),
+        Some(Commands::Reachability(args)) => cli.oxidd.with_backend(Reachability { args, timing }),
+        Some(Commands::ReachabilityBdd(args)) => handle_reachability_bdd(cli, args, timing),
+        Some(Commands::Reorder(args)) => handle_reorder(args, timing),
+        Some(Commands::Convert(args)) => cli.oxidd.with_backend(Convert { args, timing }),
+        Some(Commands::Reduce(args)) => handle_reduce(cli, args, timing),
+        None => Ok(()),
     }
-
-    Ok(())
 }
 
 /// Reads the given symbolic LTS and prints information about it.
-fn handle_info(cli: &Cli, args: &InfoArgs, timing: &Timing) -> Result<(), MercError> {
-    let storage = cli.oxidd.init_ldd_manager();
+struct Info<'a> {
+    args: &'a InfoArgs,
+    timing: &'a Timing,
+}
 
+impl WithBackend for Info<'_> {
+    type Output = ();
+
+    fn run<L: LddBackend>(self, storage: &L) -> Result<(), MercError> {
+        handle_info(storage, self.args, self.timing)
+    }
+}
+
+/// Computes the reachable state count of the given symbolic LTS using LDD-based reachability.
+struct Reachability<'a> {
+    args: &'a ReachabilityArgs,
+    timing: &'a Timing,
+}
+
+impl WithBackend for Reachability<'_> {
+    type Output = ();
+
+    fn run<L: LddBackend>(self, storage: &L) -> Result<(), MercError> {
+        handle_reachability(storage, self.args, self.timing)
+    }
+}
+
+/// Converts a symbolic LTS to an explicit LTS.
+struct Convert<'a> {
+    args: &'a ConvertArgs,
+    timing: &'a Timing,
+}
+
+impl WithBackend for Convert<'_> {
+    type Output = ();
+
+    fn run<L: LddBackend>(self, storage: &L) -> Result<(), MercError> {
+        handle_convert(storage, self.args, self.timing)
+    }
+}
+
+/// Reads the given symbolic LTS and prints information about it.
+fn handle_info<L: LddBackend>(storage: &L, args: &InfoArgs, timing: &Timing) -> Result<(), MercError> {
     let format =
         guess_format_from_extension(&args.filename, args.format).ok_or("Cannot determine input symbolic LTS format")?;
 
@@ -261,19 +296,20 @@ fn handle_info(cli: &Cli, args: &InfoArgs, timing: &Timing) -> Result<(), MercEr
     }
 
     let lts = timing.measure("read_symbolic_lts", || {
-        read_symbolic_lts(&storage, File::open(&args.filename)?)
+        read_symbolic_lts(storage, File::open(&args.filename)?)
     })?;
 
-    println!("Number of states: {}", ldd_len(lts.states(), &mut LddLenCache::new()));
+    println!(
+        "Number of states: {}",
+        storage.len_cached(lts.states(), &mut L::LenCache::default())
+    );
     println!("Number of summand groups: {}", lts.transition_groups().len());
 
     Ok(())
 }
 
 /// Computes the reachable state count of the given symbolic LTS using LDD-based reachability.
-fn handle_reachability(cli: &Cli, args: &ReachabilityArgs, timing: &Timing) -> Result<(), MercError> {
-    let storage = cli.oxidd.init_ldd_manager();
-
+fn handle_reachability<L: LddBackend>(storage: &L, args: &ReachabilityArgs, timing: &Timing) -> Result<(), MercError> {
     let format = guess_format_from_extension(&args.filename, args.format).ok_or("Cannot determine input format")?;
 
     let options = ReachabilityOptions {
@@ -293,28 +329,28 @@ fn handle_reachability(cli: &Cli, args: &ReachabilityArgs, timing: &Timing) -> R
                 return Err("Writing output is only supported for the .sym format".into());
             }
 
-            let lts = timing.measure("read_symbolic_lts", || read_sylvan(&storage, &mut file))?;
+            let lts = timing.measure("read_symbolic_lts", || read_sylvan(storage, &mut file))?;
 
             let result = timing.measure("reachability", || {
-                reachability_with_callback(&storage, &lts, &options, timing, on_iteration)
+                reachability_with_callback(storage, &lts, &options, timing, on_iteration)
             })?;
 
-            print_reachable_states(&result.states);
+            print_reachable_states(storage, &result.states);
             result.complete
         }
         SymFormat::Sym => {
-            let mut lts = timing.measure("read_symbolic_lts", || read_symbolic_lts(&storage, &mut file))?;
+            let mut lts = timing.measure("read_symbolic_lts", || read_symbolic_lts(storage, &mut file))?;
 
             let result = timing.measure("reachability", || {
-                reachability_with_callback(&storage, &lts, &options, timing, on_iteration)
+                reachability_with_callback(storage, &lts, &options, timing, on_iteration)
             })?;
 
-            print_reachable_states(&result.states);
+            print_reachable_states(storage, &result.states);
 
             if let Some(output) = &args.output {
                 lts.set_states(result.states);
                 timing.measure("write_symbolic_lts", || {
-                    write_symbolic_lts(&storage, File::create(output)?, &lts)
+                    write_symbolic_lts(storage, File::create(output)?, &lts)
                 })?;
             }
             result.complete
@@ -330,17 +366,20 @@ fn handle_reachability(cli: &Cli, args: &ReachabilityArgs, timing: &Timing) -> R
 ///
 /// The number of nodes is the size of this diagram only (shared nodes and the two terminals are
 /// counted once), and not the total number of nodes in the manager, which also holds garbage.
-fn print_reachable_states(states: &LDDFunction) {
-    println!("LTS has {} states", ldd_len(states, &mut LddLenCache::new()));
+fn print_reachable_states<L: LddBackend>(storage: &L, states: &L::Ldd) {
+    println!(
+        "LTS has {} states",
+        storage.len_cached(states, &mut L::LenCache::default())
+    );
     println!(
         "The reachable states use {} LDD nodes",
-        LargeFormatter(states.node_count())
+        LargeFormatter(storage.node_count(states))
     );
 }
 
 /// Computes the reachable state count of the given symbolic LTS using BDD-based reachability.
 fn handle_reachability_bdd(cli: &Cli, args: &ReachabilityBddArgs, timing: &Timing) -> Result<(), MercError> {
-    let storage = cli.oxidd.init_ldd_manager();
+    let storage = cli.oxidd.init_oxidd_only_ldd_manager("reachability-bdd")?;
 
     let format = guess_format_from_extension(&args.filename, args.format).ok_or("Cannot determine input format")?;
 
@@ -444,9 +483,7 @@ fn handle_reorder(args: &ReorderArgs, _timing: &Timing) -> Result<(), MercError>
 }
 
 /// Converts a symbolic LTS to an explicit LTS.
-fn handle_convert(cli: &Cli, args: &ConvertArgs, _timing: &Timing) -> Result<(), MercError> {
-    let storage = cli.oxidd.init_ldd_manager();
-
+fn handle_convert<L: LddBackend>(storage: &L, args: &ConvertArgs, _timing: &Timing) -> Result<(), MercError> {
     let format =
         guess_format_from_extension(&args.filename, args.format).ok_or("Cannot determine input symbolic LTS format")?;
     if format != SymFormat::Sym {
@@ -456,7 +493,7 @@ fn handle_convert(cli: &Cli, args: &ConvertArgs, _timing: &Timing) -> Result<(),
     let output = &args.output;
 
     let mut file = File::open(&args.filename)?;
-    let lts = read_symbolic_lts(&storage, &mut file)?;
+    let lts = read_symbolic_lts(storage, &mut file)?;
 
     let output_format =
         guess_lts_format_from_extension(output, args.output_format).ok_or("Cannot determine output LTS format")?;
@@ -465,20 +502,20 @@ fn handle_convert(cli: &Cli, args: &ConvertArgs, _timing: &Timing) -> Result<(),
         LtsFormat::Lts => {
             let mut output = File::create(output)?;
             let mut stream = LtsStream::new(&mut output, lts.data_specification())?;
-            convert_symbolic_lts(&storage, &mut stream, &lts)?;
+            convert_symbolic_lts(storage, &mut stream, &lts)?;
         }
         LtsFormat::Aut => {
             let mut output = File::create(output)?;
             let mut stream = AutStream::new(&mut output)?;
-            convert_symbolic_lts(&storage, &mut stream, &lts)?;
+            convert_symbolic_lts(storage, &mut stream, &lts)?;
         }
         LtsFormat::AutMcrl2 => {
             let mut output = File::create(output)?;
             let mut stream = AutStream::new_mcrl2(&mut output)?;
-            convert_symbolic_lts(&storage, &mut stream, &lts)?;
+            convert_symbolic_lts(storage, &mut stream, &lts)?;
         }
         LtsFormat::Bcg => {
-            let explicit_lts = convert_symbolic_lts(&storage, &mut LtsBuilderMem::new(Vec::new(), Vec::new()), &lts)?;
+            let explicit_lts = convert_symbolic_lts(storage, &mut LtsBuilderMem::new(Vec::new(), Vec::new()), &lts)?;
             write_bcg(&explicit_lts, output)?;
         }
     }
@@ -496,7 +533,7 @@ fn handle_reduce(cli: &Cli, args: &ReduceArgs, timing: &Timing) -> Result<(), Me
         return Err("Currently only the .sym format is supported for reduction".into());
     }
 
-    let storage = cli.oxidd.init_ldd_manager();
+    let storage = cli.oxidd.init_oxidd_only_ldd_manager("reduce")?;
     let manager_ref = cli.oxidd.init_bdd_manager();
 
     let mut file = File::open(&args.filename)?;
