@@ -68,7 +68,7 @@ fn learns_in_rounds(strategy: ExplorationStrategy) -> bool {
 }
 
 /// Runs [reachability_with_options] on `lts`.
-fn reach<L: SymbolicLPS>(manager: &LDDManagerRef, lts: &L, options: &ReachabilityOptions) -> ReachabilityResult {
+fn reach<L: SymbolicLPS + Sync>(manager: &LDDManagerRef, lts: &L, options: &ReachabilityOptions) -> ReachabilityResult {
     reachability_with_options(manager, lts, options, &Timing::new()).expect("Reachability should work correctly")
 }
 

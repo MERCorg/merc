@@ -105,7 +105,7 @@ struct Explored {
 ///
 /// Uses the default [ReachabilityOptions]; see [reachability_with_options] for strategies and
 /// deadlock detection. Returns only the reachable states.
-pub fn reachability<L: SymbolicLPS>(
+pub fn reachability<L: SymbolicLPS + Sync>(
     storage: &LDDManagerRef,
     lts: &L,
     timing: &Timing,
@@ -114,7 +114,7 @@ pub fn reachability<L: SymbolicLPS>(
 }
 
 /// Performs reachability analysis using the given initial state, transitions and [ReachabilityOptions].
-pub fn reachability_with_options<L: SymbolicLPS>(
+pub fn reachability_with_options<L: SymbolicLPS + Sync>(
     storage: &LDDManagerRef,
     lts: &L,
     options: &ReachabilityOptions,
@@ -137,7 +137,7 @@ pub fn reachability_with_options<L: SymbolicLPS>(
 ///
 /// The transition relations are learned with the [`SymbolicLPS::group_learner`] of `lts`, if it has
 /// one, and returned in [ReachabilityResult::groups]; the relations of `lts` are not changed.
-pub fn reachability_with_callback<L: SymbolicLPS, F: FnMut(usize, &LDDFunction) -> ControlFlow<()>>(
+pub fn reachability_with_callback<L: SymbolicLPS + Sync, F: FnMut(usize, &LDDFunction) -> ControlFlow<()>>(
     storage: &LDDManagerRef,
     lts: &L,
     options: &ReachabilityOptions,

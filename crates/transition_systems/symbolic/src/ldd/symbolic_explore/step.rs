@@ -46,7 +46,7 @@ pub(super) fn step_reachability<L, T, F>(
     mut on_iteration: F,
 ) -> Result<Explored, MercError>
 where
-    L: SymbolicLPS,
+    L: SymbolicLPS + Sync,
     T: GroupLearner + Sync,
     F: FnMut(usize, &LDDFunction) -> ControlFlow<()>,
 {
@@ -86,7 +86,12 @@ where
                 ldd_len(&todo, &mut len_cache)
             );
 
-            let (todo1, step_deadlocks) = step(storage, lts, relations, &todo, options, timing, &step_progress)?;
+            // The whole step runs on the worker pool: every learning and decision diagram
+            // operation of the step would otherwise be handed to the pool separately, and with
+            // hundreds of transition groups the waiting for those hand-offs dominates.
+            let (todo1, step_deadlocks) = storage
+                .workers()
+                .install(|| step(storage, lts, relations, &todo, options, timing, &step_progress))?;
 
             trace!("todo1 = {}", LddDisplay::new(&todo1));
 
