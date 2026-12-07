@@ -395,7 +395,7 @@ mod tests {
                 .unwrap()
                 .collect();
             let bdd = ldd_to_bdd(manager, &backend, &ldd, &bits_dd, &vars).unwrap();
-            println!("resulting BDD: {}", FormatConfigSet::new(&backend, &bdd));
+            println!("resulting BDD: {}", FormatConfigSet::new(&backend, &bdd, &vars));
             let resulting_ldd = bdd_to_ldd(manager, &backend, &bdd, &vars, &bits).unwrap();
 
             println!("resulting LDD: {}", LddDisplay::new(manager, &resulting_ldd));

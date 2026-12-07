@@ -60,7 +60,7 @@ pub fn refine_bisimulation<L: TransitionLabel, B: BddBackend>(
     // group's a-move against a different group's a-move, so T_a must be the union
     // (OR) of every group's extended relation for that label, not split per group.
     let mut split_groups = Vec::new();
-    for cube in CubeIterAll::with_variables(m, &all_actions_bdd, lts.action_variables()) {
+    for cube in CubeIterAll::new(m, &all_actions_bdd, lts.action_variables()) {
         // Every cube is a single action.
         let cube = cube?;
         let label_bdd = bdd_from_cube(manager_ref, &action_vars, &cube)?;

@@ -15,7 +15,6 @@ use merc_lts::LtsFormat;
 use merc_lts::guess_lts_format_from_extension;
 use merc_lts::read_aut;
 use merc_lts::write_aut;
-use merc_symbolic::bits_to_bdd;
 use merc_vpg::Projected;
 use merc_vpg::ProjectedLts;
 use merc_vpg::Solver;
@@ -24,6 +23,7 @@ use merc_vpg::solve_priority_promotion;
 use merc_vpg::verify_solution;
 use oxidd::BooleanFunction;
 
+use merc_symbolic::BddOps;
 use merc_symbolic::CubeIterAll;
 use merc_symbolic::FormatConfig;
 use merc_syntax::UntypedStateFrmSpec;
@@ -349,9 +349,9 @@ fn handle_solve(cli: &Cli, args: &SolveArgs, timing: &mut Timing) -> Result<(), 
             } else {
                 let solutions = solve_variability_zielonka(&game, args.vpg_solver, false)?;
                 for (index, w) in solutions.iter().enumerate() {
-                    for entry in CubeIterAll::new(&manager_ref, game.configuration()) {
+                    for entry in CubeIterAll::new(&manager_ref, game.configuration(), game.variables()) {
                         let config = entry?;
-                        let config_function = bits_to_bdd(&manager_ref, game.variables(), &config)?;
+                        let config_function = manager_ref.cube(game.variables(), &config)?;
 
                         // `and` can fail to allocate, so compute the filtered vertices up front
                         // (propagating the error with `?`) rather than inside the `.filter`

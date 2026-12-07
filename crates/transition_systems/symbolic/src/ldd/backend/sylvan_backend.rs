@@ -1,6 +1,3 @@
-use std::sync::Arc;
-use std::sync::atomic::AtomicU32;
-
 use merc_sylvan::Ldd;
 use merc_sylvan::Sylvan;
 use merc_sylvan::SylvanConfig;
@@ -21,14 +18,13 @@ use super::Value;
 ///
 /// Sylvan keeps one global node table, so every [`SylvanBackend`] in a process shares the sets.
 ///
-/// It is also a [`BddBackend`](crate::BddBackend), whose BDDs live in the same Sylvan instance. Sylvan has no
-/// variable objects, so every backend (and its clones) numbers the BDD variables it adds on its own.
+/// It is also a [`BddBackend`](crate::BddBackend), whose BDDs live in the same Sylvan instance. The BDD variables
+/// are numbered process wide, see [`Sylvan::add_bdd_vars`], so a BDD means the same in every backend, and the
+/// variables of a backend are the ranges that [`BddBackend::add_vars`](crate::BddBackend::add_vars) returned, not
+/// `0..num_vars()`.
 #[derive(Clone, Debug)]
 pub struct SylvanBackend {
     pub(crate) sylvan: Sylvan,
-
-    /// The number of BDD variables that were added.
-    pub(crate) bdd_vars: Arc<AtomicU32>,
 }
 
 impl SylvanBackend {
@@ -37,7 +33,6 @@ impl SylvanBackend {
     pub fn new(config: &SylvanConfig) -> Self {
         Self {
             sylvan: Sylvan::initialise(config),
-            bdd_vars: Arc::new(AtomicU32::new(0)),
         }
     }
 }

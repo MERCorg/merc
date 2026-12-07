@@ -10,7 +10,9 @@ use crate::OxiddBddBackend;
 ///
 /// The returned cubes contain don't care values (OptBool::None) for variables
 /// that can be either true or false without affecting the satisfaction of the
-/// BDD. They are indexed by variable, over all variables of the backend.
+/// BDD. They are indexed like `variables`, which must contain the support of the
+/// BDD: a variable outside of it is assigned by the cube, but not returned, so
+/// cubes that differ only there are returned as equal bits.
 ///
 /// The iterator owns its operations `ops`; pass a reference to borrow them.
 pub struct CubeIter<O: BddOps = OxiddBddBackend> {
@@ -19,15 +21,19 @@ pub struct CubeIter<O: BddOps = OxiddBddBackend> {
     /// The part of the BDD that has not been returned yet.
     bdd: O::Bdd,
 
-    /// All variables of the backend.
+    /// The variables that the returned bits assign.
     variables: Vec<VarNo>,
+
+    /// All variables of the backend, which [`BddOps::pick_cube`] assigns.
+    all_variables: Vec<VarNo>,
 }
 
 impl<O: BddOps> CubeIter<O> {
-    /// Creates a new cube iterator for the given BDD.
-    pub fn new(ops: O, bdd: &O::Bdd) -> Self {
+    /// Creates a new cube iterator for the given BDD, over `variables`.
+    pub fn new(ops: O, bdd: &O::Bdd, variables: &[VarNo]) -> Self {
         Self {
-            variables: (0..ops.num_vars()).collect(),
+            all_variables: (0..ops.num_vars()).collect(),
+            variables: variables.to_vec(),
             bdd: bdd.clone(),
             ops,
         }
@@ -40,9 +46,9 @@ impl<O: BddOps> Iterator for CubeIter<O> {
     fn next(&mut self) -> Option<Self::Item> {
         let bits = self.ops.pick_cube(&self.bdd)?;
         let result = (|| {
-            let cube = self.ops.cube(&self.variables, &bits)?;
+            let cube = self.ops.cube(&self.all_variables, &bits)?;
             self.bdd = self.ops.diff(&self.bdd, &cube)?;
-            Ok((bits, cube))
+            Ok((project_bits(&bits, &self.variables), cube))
         })();
         Some(result)
     }
@@ -54,15 +60,13 @@ impl<O: BddOps> Iterator for CubeIter<O> {
 /// # Details
 ///
 /// For the universe BDD, the `CubeIter` yields only one cube with all don't
-/// cares, while this iterator yields all possible cubes. When
-/// `variable_indices` is provided, returned assignments are projected to only
-/// those variables.
+/// cares, while this iterator yields all possible cubes. The assignments are
+/// indexed like `variables`.
 ///
-/// Note that with `variable_indices` set, there can be multiple (identical)
-/// cubes returned if the original cube has relevant outside of the projected
-/// variables. This can be avoided by first restricting the input BDD to only
-/// the desired `variable_indices`.
-pub struct CubeIterAll<'a, O: BddOps = OxiddBddBackend> {
+/// Note that there can be multiple (identical) assignments returned if the BDD
+/// depends on variables outside of `variables`. This can be avoided by first
+/// quantifying the other variables.
+pub struct CubeIterAll<O: BddOps = OxiddBddBackend> {
     /// Iterator over the cubes with don't cares.
     iter: CubeIter<O>,
 
@@ -71,42 +75,21 @@ pub struct CubeIterAll<'a, O: BddOps = OxiddBddBackend> {
 
     /// The cube that is currently being iterated over.
     current_cube: Vec<OptBool>,
-
-    /// Optional set of variable indices to project the output onto.
-    variable_indices: Option<&'a [VarNo]>,
 }
 
-impl<'a, O: BddOps> CubeIterAll<'a, O> {
-    /// Creates a new cube iterator that defers initialization to the first `next` call.
-    pub fn new(ops: O, bdd: &O::Bdd) -> Self {
+impl<O: BddOps> CubeIterAll<O> {
+    /// Creates a new cube iterator over `variables`, that defers initialization to the first `next` call.
+    pub fn new(ops: O, bdd: &O::Bdd, variables: &[VarNo]) -> Self {
         Self {
-            iter: CubeIter::new(ops, bdd),
+            iter: CubeIter::new(ops, bdd, variables),
             cube: None,
             current_cube: Vec::new(),
-            variable_indices: None,
         }
     }
 
-    /// Creates a new cube iterator that returns assignments only for the given variable indices.
-    pub fn with_variables(ops: O, bdd: &O::Bdd, variable_indices: &'a [VarNo]) -> Self {
-        Self {
-            iter: CubeIter::new(ops, bdd),
-            cube: None,
-            current_cube: Vec::new(),
-            variable_indices: Some(variable_indices),
-        }
-    }
-
-    /// Initialize the `current` cube: project onto the selected variables (if requested)
-    /// and replace the remaining don't cares with false to form the first assignment.
+    /// Initialize the `current` cube: replace the don't cares with false to form the first assignment.
     fn initialize_cube(&mut self) {
-        if let Some(cube) = &mut self.cube {
-            // Project to the selected variable indices first, so the concretized assignment
-            // below is over the projected space and never contains a don't care.
-            if let Some(indices) = &self.variable_indices {
-                *cube = project_bits(cube, indices);
-            }
-
+        if let Some(cube) = &self.cube {
             self.current_cube = cube
                 .iter()
                 .map(|element| {
@@ -121,7 +104,7 @@ impl<'a, O: BddOps> CubeIterAll<'a, O> {
     }
 }
 
-impl<O: BddOps> Iterator for CubeIterAll<'_, O> {
+impl<O: BddOps> Iterator for CubeIterAll<O> {
     type Item = Result<Vec<OptBool>, MercError>;
 
     fn next(&mut self) -> Option<Self::Item> {
@@ -226,6 +209,7 @@ mod tests {
     use itertools::Itertools;
 
     use merc_utilities::random_test;
+    use oxidd::VarNo;
     use oxidd::util::OptBool;
 
     use crate::BddBackend;
@@ -242,20 +226,20 @@ mod tests {
         test_random_cube_iter => check_random_cube_iter,
     );
 
-    /// Returns a backend with five variables, and their functions.
-    fn with_vars<B: BddBackend>(new_backend: fn() -> B) -> (B, Vec<B::Bdd>) {
+    /// Returns a backend with five variables, their numbers and their functions.
+    fn with_vars<B: BddBackend>(new_backend: fn() -> B) -> (B, Vec<VarNo>, Vec<B::Bdd>) {
         let backend = new_backend();
-        let variables = backend
+        let numbers: Vec<VarNo> = backend
             .add_vars((0..5).map(|i| format!("x{i}")).collect())
             .unwrap()
-            .map(|var| backend.var(var).unwrap())
             .collect();
-        (backend, variables)
+        let variables = numbers.iter().map(|&var| backend.var(var).unwrap()).collect();
+        (backend, numbers, variables)
     }
 
     fn check_random_cube_iter_all<L: LddBackend, B: BddBackend>(_ldd: &L, new_backend: fn() -> B) {
         random_test(100, |rng| {
-            let (backend, variables) = with_vars(new_backend);
+            let (backend, numbers, variables) = with_vars(new_backend);
             let set = random_bitvectors(rng, 5, 20);
             println!("Set: {:?}", set.iter().format_with(", ", |v, f| f(&FormatConfig(v))));
 
@@ -263,7 +247,7 @@ mod tests {
 
             // Check that the cube iterator yields all the expected cubes
             let mut seen = HashSet::new();
-            for bits in CubeIterAll::new(&backend, &bdd) {
+            for bits in CubeIterAll::new(&backend, &bdd, &numbers) {
                 let bits = bits.expect("Failed to iterate cubes");
 
                 println!("Cube: {}", FormatConfig(&bits));
@@ -276,7 +260,7 @@ mod tests {
                 );
             }
 
-            let cubes: Vec<Vec<OptBool>> = CubeIterAll::new(&backend, &bdd)
+            let cubes: Vec<Vec<OptBool>> = CubeIterAll::new(&backend, &bdd, &numbers)
                 .collect::<Result<Vec<_>, _>>()
                 .expect("Failed to iterate cubes");
             for cube in &set {
@@ -288,7 +272,7 @@ mod tests {
 
     fn check_random_cube_iter<L: LddBackend, B: BddBackend>(_ldd: &L, new_backend: fn() -> B) {
         random_test(100, |rng| {
-            let (backend, variables) = with_vars(new_backend);
+            let (backend, numbers, variables) = with_vars(new_backend);
             let set = random_bitvectors(rng, 5, 20);
             println!("Set: {:?}", set.iter().format_with(", ", |v, f| f(&FormatConfig(v))));
 
@@ -297,7 +281,7 @@ mod tests {
             // Check that it does not yield duplicates, and that the cubes cover the function.
             let mut seen = HashSet::new();
             let mut covered = backend.f();
-            for cube in CubeIter::new(&backend, &bdd) {
+            for cube in CubeIter::new(&backend, &bdd, &numbers) {
                 let (bits, cube) = cube.expect("Failed to iterate cubes");
                 println!("Cube: {}", FormatConfig(&bits));
 

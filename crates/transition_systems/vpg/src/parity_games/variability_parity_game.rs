@@ -10,6 +10,7 @@ use merc_symbolic::BddBackend;
 use merc_symbolic::FormatConfigSet;
 use merc_symbolic::OxiddBddBackend;
 use merc_utilities::MercError;
+use oxidd::VarNo;
 
 use crate::Edge;
 use crate::PG;
@@ -39,8 +40,9 @@ pub struct VariabilityParityGame<B: BddBackend = OxiddBddBackend> {
     /// The overall configurations for the variability parity game.
     configuration: B::Bdd,
 
-    /// The variables used in the configuration BDD.
-    variables: Vec<B::Bdd>,
+    /// The variables of the configurations, in the order of their bits in a configuration, see
+    /// [`BddBackend::add_vars`].
+    variables: Vec<VarNo>,
 
     /// Every edge has an associated BDD function representing the configurations
     /// in which the edge is enabled.
@@ -58,7 +60,7 @@ impl<B: BddBackend> VariabilityParityGame<B> {
         owner: PlayerVec,
         priority: ByteCompressedVec<Priority>,
         configuration: B::Bdd,
-        variables: Vec<B::Bdd>,
+        variables: Vec<VarNo>,
         mut edges: F,
     ) -> Self
     where
@@ -136,7 +138,7 @@ impl<B: BddBackend> VariabilityParityGame<B> {
         backend: B,
         parity_game: ParityGame,
         configuration: B::Bdd,
-        variables: Vec<B::Bdd>,
+        variables: Vec<VarNo>,
         edges_configuration: Vec<B::Bdd>,
     ) -> Self {
         let result = Self {
@@ -193,8 +195,8 @@ impl<B: BddBackend> VariabilityParityGame<B> {
         &self.configuration
     }
 
-    /// Returns the variables used in the configuration BDD.
-    pub fn variables(&self) -> &Vec<B::Bdd> {
+    /// Returns the variables of the configurations, in the order of their bits in a configuration.
+    pub fn variables(&self) -> &Vec<VarNo> {
         &self.variables
     }
 
@@ -265,7 +267,7 @@ impl<B: BddBackend> fmt::Display for VariabilityParityGame<B> {
         writeln!(
             f,
             "Configuration BDD: {}",
-            FormatConfigSet::new(&self.backend, self.configuration())
+            FormatConfigSet::new(&self.backend, self.configuration(), &self.variables)
         )?;
 
         for v in self.iter_vertices() {
@@ -282,7 +284,12 @@ impl<B: BddBackend> fmt::Display for VariabilityParityGame<B> {
                 if !first {
                     write!(f, ", ")?;
                 }
-                write!(f, "(v{}, {})", edge.to(), FormatConfigSet::new(&self.backend, edge.label()))?;
+                write!(
+                    f,
+                    "(v{}, {})",
+                    edge.to(),
+                    FormatConfigSet::new(&self.backend, edge.label(), &self.variables)
+                )?;
                 first = false;
             }
 

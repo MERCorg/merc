@@ -21,10 +21,12 @@ use merc_lts::read_aut;
 use merc_symbolic::BddBackend;
 use merc_symbolic::FormatConfigSet;
 use merc_symbolic::OxiddBddBackend;
+use merc_symbolic::support;
 use merc_syntax::DataExpr;
 use merc_syntax::DataExprKind;
 use merc_syntax::MultiAction;
 use merc_utilities::MercError;
+use oxidd::VarNo;
 
 /// Reads a .aut file as feature transition system by using the associated
 /// feature diagram.
@@ -66,7 +68,10 @@ pub fn read_fts<B: BddBackend, R: Read>(
         if let Some(action) = action.actions.first() {
             if let Some(arg) = action.args.first() {
                 let expr = data_expr_to_bdd(backend, &features, arg)?;
-                debug!("Feature label {}", FormatConfigSet::new(backend, &expr));
+                debug!(
+                    "Feature label {}",
+                    FormatConfigSet::new(backend, &expr, &support(backend, &expr))
+                );
                 feature_labels.push(expr);
             } else {
                 feature_labels.push(backend.t());
@@ -142,9 +147,8 @@ pub struct FeatureDiagram<B: BddBackend = OxiddBddBackend> {
     /// The feature names in the order they are defined in the input.
     feature_names: Vec<String>,
 
-    /// The BDD variables of the features in the order of `feature_names`, which is also the order of their variable
-    /// numbers.
-    variables: Vec<B::Bdd>,
+    /// The variables of the features in the order of `feature_names`, which is also the order of their numbers.
+    variables: Vec<VarNo>,
 
     /// Stores the set of products as a BDD function.
     configuration: B::Bdd,
@@ -157,27 +161,21 @@ impl<B: BddBackend> FeatureDiagram<B> {
     ///
     /// The first line is a list of variable names, separated by commas. The
     /// second line is the initial configuration, represented as a data
-    /// expression. This function will initialize the BDD manager with the
-    /// variables read from the first line, and assumes that the manager has no
-    /// variables yet defined.
+    /// expression. This function adds the variables read from the first line
+    /// to the BDD manager.
     pub fn from_reader<R: Read>(backend: &B, input: R) -> Result<Self, MercError> {
-        debug_assert_eq!(
-            backend.num_vars(),
-            0,
-            "A BDD manager can only hold the variables for a single feature diagram"
-        );
-
         let input = BufReader::new(input);
         let mut line_iter = input.lines();
         let first_line = line_iter.next().ok_or("Expected variable names line")??;
 
         let variable_names: Vec<String> = first_line.split(',').map(|s| s.trim().to_string()).collect();
-        let variables = backend
-            .add_vars(variable_names.clone())?
-            .map(|var| backend.var(var))
+        let variables: Vec<VarNo> = backend.add_vars(variable_names.clone())?.collect();
+        let functions = variables
+            .iter()
+            .map(|&var| backend.var(var))
             .collect::<Result<Vec<_>, _>>()?;
 
-        let features = HashMap::from_iter(variable_names.iter().cloned().zip(variables.iter().cloned()));
+        let features = HashMap::from_iter(variable_names.iter().cloned().zip(functions));
 
         let second_line = line_iter.next().ok_or("Expected initial configuration line")??;
         let initial_configuration = data_expr_to_bdd(backend, &features, &DataExpr::parse(&second_line)?)?;
@@ -200,9 +198,9 @@ impl<B: BddBackend> FeatureDiagram<B> {
         &self.features
     }
 
-    /// Returns the BDD variables of the features, in the order of [`Self::feature_names`], which is the order of
-    /// their variable numbers: the order of the bits of a cube.
-    pub fn variables(&self) -> &[B::Bdd] {
+    /// Returns the variables of the features, in the order of [`Self::feature_names`], which is the order of their
+    /// numbers: the order of the bits of a cube.
+    pub fn variables(&self) -> &[VarNo] {
         &self.variables
     }
 
@@ -328,7 +326,11 @@ impl<L: TransitionLabel, B: BddBackend> fmt::Debug for FeaturedLabel<L, B> {
             f,
             "{:?} [{}]",
             self.label,
-            FormatConfigSet::new(&self.backend, &self.feature_expr)
+            FormatConfigSet::new(
+                &self.backend,
+                &self.feature_expr,
+                &support(&self.backend, &self.feature_expr)
+            )
         )
     }
 }

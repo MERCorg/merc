@@ -1,7 +1,7 @@
 use std::ops::Range;
-use std::sync::atomic::Ordering;
 
 use merc_sylvan::Bdd;
+use merc_sylvan::MAX_BDD_VARS;
 use oxidd::LevelNo;
 use oxidd::VarNo;
 
@@ -99,7 +99,7 @@ impl BddOps for SylvanBackend {
     }
 
     fn num_vars(&self) -> VarNo {
-        self.bdd_vars.load(Ordering::Relaxed)
+        self.sylvan.bdd_var_count()
     }
 }
 
@@ -119,8 +119,13 @@ impl BddBackend for SylvanBackend {
 
     fn add_vars(&self, names: Vec<String>) -> Result<Range<VarNo>, MercError> {
         let count = VarNo::try_from(names.len())?;
-        let start = self.bdd_vars.fetch_add(count, Ordering::Relaxed);
-        Ok(start..start + count)
+        self.sylvan.add_bdd_vars(count).ok_or_else(|| {
+            format!(
+                "Sylvan supports at most {MAX_BDD_VARS} BDD variables, {} are in use",
+                self.sylvan.bdd_var_count()
+            )
+            .into()
+        })
     }
 
     fn with_bdd_ops<R: Send, F: FnOnce(&dyn BddOps<Bdd = Bdd>) -> R + Send>(&self, f: F) -> R {

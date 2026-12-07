@@ -13,6 +13,8 @@ use merc_symbolic::BddBackend;
 use merc_symbolic::random_bdd;
 #[cfg(test)]
 use merc_utilities::MercError;
+#[cfg(test)]
+use oxidd::VarNo;
 
 #[cfg(test)]
 use crate::PG;
@@ -65,15 +67,13 @@ pub(crate) fn random_variability_parity_game<B: BddBackend, R: Rng>(
 ) -> Result<VariabilityParityGame<B>, MercError> {
     let pg = random_parity_game(rng, make_total, num_of_vertices, num_of_priorities, outdegree);
 
-    // The projections enumerate the configurations over all variables of the backend.
-    if backend.num_vars() != 0 {
-        return Err("BDD manager must not contain any variables yet".into());
-    }
-
     // Create random feature variables.
-    let variables = backend
+    let numbers: Vec<VarNo> = backend
         .add_vars((0..number_of_variables).map(|i| format!("f{i}")).collect())?
-        .map(|var| backend.var(var))
+        .collect();
+    let variables = numbers
+        .iter()
+        .map(|&var| backend.var(var))
         .collect::<Result<Vec<_>, _>>()?;
 
     // The overall configuration is a random set of configurations.
@@ -85,7 +85,7 @@ pub(crate) fn random_variability_parity_game<B: BddBackend, R: Rng>(
         edges_configuration.push(random_bdd(backend, rng, &variables, 10)?);
     }
 
-    let result = VariabilityParityGame::new(backend.clone(), pg, configuration, variables, edges_configuration);
+    let result = VariabilityParityGame::new(backend.clone(), pg, configuration, numbers, edges_configuration);
 
     if make_total {
         make_vpg_total(&result)

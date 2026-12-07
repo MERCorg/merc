@@ -86,7 +86,9 @@ pub trait BddOps: Sync {
     /// Returns the variable at `level` in the current variable order.
     fn level_to_var(&self, level: LevelNo) -> VarNo;
 
-    /// Returns the number of variables.
+    /// Returns the number of variables, which is one more than the largest variable. A backend can share its
+    /// variables with other backends, so algorithms use the variables that [`BddBackend::add_vars`] returned to them
+    /// rather than `0..num_vars()`.
     fn num_vars(&self) -> VarNo;
 
     /// Returns `f` restricted to the assignment of the cube `cube`, a conjunction of literals: the cofactor
@@ -284,7 +286,8 @@ pub trait BddBackend: BddOps + Clone + Send {
     fn sat_count(&self, f: &Self::Bdd, vars: &[VarNo], cache: &mut Self::SatCountCache) -> SatCount;
 
     /// Adds a variable for every name, after all existing variables, and returns their numbers. The names are
-    /// only used for visualisation.
+    /// only used for visualisation. The numbers need not start at zero, since a backend can share its variables
+    /// with other backends.
     fn add_vars(&self, names: Vec<String>) -> Result<Range<VarNo>, MercError>;
 
     /// Changes the variable order to `order`, a permutation of the variables listed from the top level.

@@ -133,7 +133,7 @@ where
 
     // All states have been explored, so add them to the discovered set immediately.
     let mut discovered: IndexedSet<Vec<OptBool>, FxBuildHasher> = IndexedSet::new();
-    for cube in CubeIterAll::with_variables(manager_ref, lts.states(), &state_variables) {
+    for cube in CubeIterAll::new(manager_ref, lts.states(), &state_variables) {
         let cube = cube?;
 
         let (_, inserted) = discovered.insert(cube);
@@ -160,7 +160,7 @@ where
     // Avoid reallocations.
     let mut target = vec![OptBool::False; state_variables.len()];
 
-    for (index, cube) in CubeIterAll::with_variables(manager_ref, lts.states(), &state_variables).enumerate() {
+    for (index, cube) in CubeIterAll::new(manager_ref, lts.states(), &state_variables).enumerate() {
         let cube = cube?;
 
         // Find the index of this state, it was already added before.
@@ -177,7 +177,7 @@ where
             let restriction = build_state_restriction(manager_ref, &read_var_positions[group_index], &cube)?;
             let relation = manager_ref.restrict(group.relation(), &restriction)?;
 
-            for transition in CubeIterAll::with_variables(manager_ref, &relation, &enum_variables[group_index]) {
+            for transition in CubeIterAll::new(manager_ref, &relation, &enum_variables[group_index]) {
                 let transition = transition?;
 
                 // Apply the transition writes to the state vector.
@@ -225,7 +225,7 @@ where
     }
 
     // Find the initial state.
-    let mut initial_state = CubeIterAll::with_variables(manager_ref, lts.initial_state(), &state_variables);
+    let mut initial_state = CubeIterAll::new(manager_ref, lts.initial_state(), &state_variables);
     let initial_state = initial_state.next().ok_or("Symbolic LTS has no initial state")??;
 
     let initial_state_index = discovered

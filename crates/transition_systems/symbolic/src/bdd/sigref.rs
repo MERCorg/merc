@@ -797,7 +797,7 @@ impl<O: BddOps + ?Sized> fmt::Display for PartitionDisplay<'_, O> {
 
         // We ignore the output cube, so just pass no variables.
         let mut first = true;
-        for cube in CubeIterAll::with_variables(self.ops, self.signature, self.variables) {
+        for cube in CubeIterAll::new(self.ops, self.signature, self.variables) {
             let cube = cube.map_err(|_| fmt::Error)?;
 
             debug_assert_eq!(
@@ -837,7 +837,7 @@ impl<O: BddOps + ?Sized> fmt::Display for SignatureDisplay<'_, O> {
 
         // We ignore the output cube, so just pass no variables.
         let mut first = true;
-        for cube in CubeIterAll::with_variables(self.ops, self.signature, self.variables) {
+        for cube in CubeIterAll::new(self.ops, self.signature, self.variables) {
             let cube = cube.map_err(|_| fmt::Error)?;
 
             debug_assert_eq!(

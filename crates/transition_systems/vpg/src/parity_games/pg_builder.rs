@@ -5,6 +5,7 @@ use merc_collections::CompressedEntry;
 use merc_collections::DedupOutcome;
 use merc_collections::dedup_by_bucket;
 use merc_symbolic::BddBackend;
+use oxidd::VarNo;
 
 use crate::ParityGame;
 use crate::Player;
@@ -319,7 +320,7 @@ impl<B: BddBackend> VariabilityParityGameBuilder<B> {
         mut self,
         backend: &B,
         configuration: B::Bdd,
-        variables: Vec<B::Bdd>,
+        variables: Vec<VarNo>,
         remove_duplicates: bool,
     ) -> VariabilityParityGame<B> {
         if remove_duplicates {
@@ -431,6 +432,7 @@ mod tests {
     use merc_symbolic::BddBackend;
     use merc_symbolic::random_bdd;
     use merc_utilities::random_test;
+    use oxidd::VarNo;
 
     use crate::PG;
     use crate::ParityGameBuilder;
@@ -474,11 +476,11 @@ mod tests {
 
     fn check_random_variability_remove_duplicates<B: BddBackend>(new_backend: fn() -> B) {
         let backend = &new_backend();
-        let variables: Vec<B::Bdd> = backend
+        let numbers: Vec<VarNo> = backend
             .add_vars(vec!["a".into(), "b".into(), "c".into()])
             .unwrap()
-            .map(|var| backend.var(var).unwrap())
             .collect();
+        let variables: Vec<B::Bdd> = numbers.iter().map(|&var| backend.var(var).unwrap()).collect();
 
         random_test(20, |rng| {
             let num_of_vertices = rng.random_range(1..15);
@@ -496,7 +498,7 @@ mod tests {
             }
 
             let configuration = random_bdd(backend, rng, &variables, 5).unwrap();
-            let game = builder.finish(backend, configuration, variables.clone(), true);
+            let game = builder.finish(backend, configuration, numbers.clone(), true);
 
             for vertex in game.iter_vertices() {
                 let targets: Vec<_> = game.outgoing_edges(vertex).map(|e| e.to()).collect();
@@ -526,7 +528,7 @@ mod tests {
         builder.add_edge(VertexIndex::new(0), b.clone(), VertexIndex::new(1));
 
         let expected = backend.or(&a, &b).unwrap();
-        let game = builder.finish(backend, expected.clone(), vec![a, b], true);
+        let game = builder.finish(backend, expected.clone(), vars.collect(), true);
 
         let edges: Vec<_> = game.outgoing_edges(VertexIndex::new(0)).collect();
         assert_eq!(edges.len(), 1, "Duplicate edges should merge into a single edge");

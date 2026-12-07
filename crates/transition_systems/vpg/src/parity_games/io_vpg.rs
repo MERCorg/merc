@@ -14,6 +14,7 @@ use merc_io::TimeProgress;
 use merc_symbolic::BddBackend;
 use merc_symbolic::FormatConfigSet;
 use merc_utilities::MercError;
+use oxidd::VarNo;
 
 use crate::IOError;
 use crate::PG;
@@ -50,7 +51,7 @@ pub fn read_vpg<B: BddBackend, R: Read>(backend: &B, reader: R) -> Result<Variab
         .captures(header)
         .ok_or(IOError::InvalidHeader("header does not match confs <configurations>;"))?
         .extract();
-    let (variables, configurations) = parse_configuration(backend, configurations_txt)?;
+    let (variables, functions, configurations) = parse_configuration(backend, configurations_txt)?;
 
     // Read the parity header
     let header_regex = Regex::new(r#"parity\s+([0-9]+)\s*;"#).expect("Regex compilation should not fail");
@@ -119,7 +120,7 @@ pub fn read_vpg<B: BddBackend, R: Read>(backend: &B, reader: R) -> Result<Variab
                 let successor = VertexIndex::new(index_part.trim().parse()?);
 
                 let edge_configuration = match configuration_part {
-                    Some(configuration) => parse_configuration_set(backend, &variables, configuration.trim())?,
+                    Some(configuration) => parse_configuration_set(backend, &functions, configuration.trim())?,
                     // No configuration specified, use true (all configurations)
                     None => backend.t(),
                 };
@@ -136,21 +137,23 @@ pub fn read_vpg<B: BddBackend, R: Read>(backend: &B, reader: R) -> Result<Variab
 }
 
 /// Parses a configuration set from a string representation into a BDD function, but also creates the necessary variables.
-/// based on the length of the configurations.
-fn parse_configuration<B: BddBackend>(backend: &B, config: &str) -> Result<(Vec<B::Bdd>, B::Bdd), MercError> {
-    // The projections enumerate the configurations over all variables of the backend.
-    if backend.num_vars() != 0 {
-        return Err("BDD manager must not contain any variables yet".into());
-    }
-
+/// based on the length of the configurations. Returns the variables, their functions and the configuration set.
+#[allow(clippy::type_complexity)]
+fn parse_configuration<B: BddBackend>(
+    backend: &B,
+    config: &str,
+) -> Result<(Vec<VarNo>, Vec<B::Bdd>, B::Bdd), MercError> {
     if let Some(first_part) = config.split('+').next() {
-        let variables = backend
+        let variables: Vec<VarNo> = backend
             .add_vars((0..first_part.len()).map(|i| format!("f{i}")).collect())?
-            .map(|var| backend.var(var))
+            .collect();
+        let functions = variables
+            .iter()
+            .map(|&var| backend.var(var))
             .collect::<Result<Vec<_>, _>>()?;
 
-        let configuration = parse_configuration_set(backend, &variables, config)?;
-        return Ok((variables, configuration));
+        let configuration = parse_configuration_set(backend, &functions, config)?;
+        return Ok((variables, functions, configuration));
     };
 
     Err(MercError::from(IOError::InvalidHeader("Empty configuration string")))
@@ -210,7 +213,7 @@ pub fn write_vpg<B: BddBackend, W: Write>(writer: &mut W, game: &VariabilityPari
     writeln!(
         writer,
         "confs {};",
-        FormatConfigSet::new(game.backend(), game.configuration())
+        FormatConfigSet::new(game.backend(), game.configuration(), game.variables())
     )?;
     writeln!(writer, "parity {};", game.num_of_vertices())?;
 
@@ -230,7 +233,7 @@ pub fn write_vpg<B: BddBackend, W: Write>(writer: &mut W, game: &VariabilityPari
                 fmt(&format_args!(
                     "{}|{}",
                     edge.to(),
-                    FormatConfigSet::new(game.backend(), edge.label())
+                    FormatConfigSet::new(game.backend(), edge.label(), game.variables())
                 ))
             })
         )?;
