@@ -38,7 +38,7 @@ impl Default for SylvanConfig {
 
 static INITIALISED: OnceLock<SylvanConfig> = OnceLock::new();
 
-/// A token that proves that Sylvan has been started, which is required to create an [`Ldd`].
+/// A token that proves that Sylvan has been started, which is required to create an [`Ldd`] or a [`Bdd`](crate::Bdd).
 #[derive(Clone, Copy, Debug)]
 pub struct Sylvan {
     _private: (),
@@ -57,6 +57,7 @@ impl Sylvan {
                 ffi::sylvan_set_limits(config.memory_cap, config.table_ratio, config.initial_ratio);
                 ffi::sylvan_init_package();
                 ffi::sylvan_init_ldd();
+                ffi::sylvan_init_mtbdd();
             }
             config.clone()
         });

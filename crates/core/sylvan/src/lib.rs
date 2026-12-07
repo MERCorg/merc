@@ -1,10 +1,13 @@
 #![doc = include_str!("../README.md")]
 
+mod bdd;
 mod lace;
 mod ldd;
 mod saturation;
 mod sylvan;
 
+pub use bdd::Bdd;
+pub use bdd::Var;
 pub use ldd::Ldd;
 pub use ldd::Value;
 pub use saturation::SaturationEvent;
