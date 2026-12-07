@@ -36,13 +36,10 @@ pub fn project_feature_transition_system_iter<'a, L: TransitionLabel>(
         })
         .collect::<Vec<_>>();
 
-    CubeIterAll::new(fd.configuration()).map(move |cube| {
+    CubeIterAll::new(fd.configuration().manager_ref(), fd.configuration()).map(move |cube| {
         let cube = cube?;
 
-        let bdd = match bits_to_bdd(&fd.configuration().manager_ref(), &variables, &cube) {
-            Ok(bdd) => bdd,
-            Err(e) => return Err(MercError::from(e)),
-        };
+        let bdd = bits_to_bdd(&fd.configuration().manager_ref(), &variables, &cube)?;
 
         let lts = timing.measure("project", || -> Result<_, MercError> {
             project_feature_transition_system(fts, &bdd)
@@ -66,7 +63,10 @@ pub fn project_feature_transition_system<L: TransitionLabel>(
 ) -> Result<LabelledTransitionSystem<FeaturedLabel<L>>, MercError> {
     let mut builder = LtsBuilderMem::new(fts.labels().to_vec(), Vec::new());
 
-    debug!("Projecting on feature selection {}", FormatConfigSet(feature_selection));
+    debug!(
+        "Projecting on feature selection {}",
+        FormatConfigSet::from_function(feature_selection)
+    );
 
     let builder_labels = builder.label_indices(fts.labels());
     let labels = fts
