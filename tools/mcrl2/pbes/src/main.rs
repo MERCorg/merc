@@ -17,6 +17,7 @@ use mcrl2::RewriteStrategy;
 use mcrl2::SrfPbes;
 use mcrl2::set_reporting_level;
 use mcrl2::verbosity_to_log_level;
+use merc_symbolic::BddBackend;
 use merc_symbolic::ExplorationArgs;
 use merc_symbolic::LddBackend;
 use merc_symbolic::OxiddArgs;
@@ -700,8 +701,6 @@ fn handle_explore_symbolic(
     let rewriter = DataRewriter::new(&pbes.data_specification(), cli.rewriter)?;
     let srf_pbes = args.symbolic.build_srf(&pbes)?;
 
-    // The backend outlives the rewriter, which is dropped at the end of the exploration: with Sylvan the rewriter
-    // creates static terms of mCRL2 on its workers, which must stop before the process exits.
     cli.oxidd.with_backend(ExploreSymbolic {
         args,
         srf_pbes,
@@ -711,7 +710,7 @@ fn handle_explore_symbolic(
     })
 }
 
-/// Explores a PBES symbolically, and prints the number of states.
+/// Explores a PBES symbolically with the decision diagram library of `--backend`, and prints the number of states.
 struct ExploreSymbolic<'a> {
     args: &'a ExploreSymbolicArgs,
     srf_pbes: SrfPbes,
@@ -723,7 +722,7 @@ struct ExploreSymbolic<'a> {
 impl WithBackend for ExploreSymbolic<'_> {
     type Output = ();
 
-    fn run<L: LddBackend>(self, storage: &L) -> Result<(), MercError> {
+    fn run<L: LddBackend, B: BddBackend>(self, storage: &L, _new_bdd: &dyn Fn() -> B) -> Result<(), MercError> {
         let states = explore_pbes_symbolic(
             storage,
             self.srf_pbes,
@@ -753,46 +752,76 @@ fn handle_solve_symbolic(
     preprocess: bool,
 ) -> Result<(), MercError> {
     let pbes = args.input.read_symbolic(timing, preprocess)?;
-    let storage = cli.oxidd.init_oxidd_only_ldd_manager("solve-symbolic")?;
     let encoding = args.symbolic.encoding()?;
     let srf_pbes = args.symbolic.build_srf(&pbes)?;
     let rewriter = DataRewriter::new(&pbes.data_specification(), cli.rewriter)?;
 
-    let symbolic = timing.measure("instantiation", || {
-        explore_pbes_symbolic_game(
-            &storage,
+    cli.oxidd.with_backend(SolveSymbolic {
+        args,
+        srf_pbes,
+        rewriter,
+        encoding: &encoding,
+        timing,
+    })
+}
+
+/// Explores a PBES into a symbolic parity game with the decision diagram library of `--backend`, and solves it.
+struct SolveSymbolic<'a> {
+    args: &'a SolveSymbolicArgs,
+    srf_pbes: SrfPbes,
+    rewriter: DataRewriter,
+    encoding: &'a SymbolicLpsOptions,
+    timing: &'a Timing,
+}
+
+impl WithBackend for SolveSymbolic<'_> {
+    type Output = ();
+
+    fn run<L: LddBackend, B: BddBackend>(self, storage: &L, _new_bdd: &dyn Fn() -> B) -> Result<(), MercError> {
+        let SolveSymbolic {
+            args,
             srf_pbes,
             rewriter,
-            &encoding,
-            args.symbolic.exploration.strategy,
-            args.symbolic.cached,
-            args.verify_solution,
+            encoding,
             timing,
-        )
-    })?;
+        } = self;
 
-    if let Some(output) = &args.output {
-        let (game, _) = convert_symbolic_parity_game(&storage, &symbolic.game, &symbolic.vertices)?;
-        let mut output_file = File::create(output)?;
-        write_pg(&mut output_file, &game)?;
-        info!("Parity game written to '{}'", output.display());
-    }
-
-    let epg = ExtendedParityGame::new(symbolic.game, symbolic.initial_vertex, symbolic.sinks);
-
-    // Verifying needs the full winning partition, not just the initial vertex's winner, so it
-    // disables the early termination plain solving relies on for speed.
-    let (winner, solution) = timing.measure("solve", || solve_symbolic_zielonka(&epg, !args.verify_solution))?;
-
-    if args.verify_solution {
-        timing.measure("verify", || {
-            verify_symbolic_strategy(&epg.game, &epg.initial_vertex, &solution)
+        let symbolic = timing.measure("instantiation", || {
+            explore_pbes_symbolic_game(
+                storage,
+                srf_pbes,
+                rewriter,
+                encoding,
+                args.symbolic.exploration.strategy,
+                args.symbolic.cached,
+                args.verify_solution,
+                timing,
+            )
         })?;
+
+        if let Some(output) = &args.output {
+            let (game, _) = convert_symbolic_parity_game(storage, &symbolic.game, &symbolic.vertices)?;
+            let mut output_file = File::create(output)?;
+            write_pg(&mut output_file, &game)?;
+            info!("Parity game written to '{}'", output.display());
+        }
+
+        let epg = ExtendedParityGame::new(symbolic.game, symbolic.initial_vertex, symbolic.sinks);
+
+        // Verifying needs the full winning partition, not just the initial vertex's winner, so it
+        // disables the early termination plain solving relies on for speed.
+        let (winner, solution) = timing.measure("solve", || solve_symbolic_zielonka(&epg, !args.verify_solution))?;
+
+        if args.verify_solution {
+            timing.measure("verify", || {
+                verify_symbolic_strategy(&epg.game, &epg.initial_vertex, &solution)
+            })?;
+        }
+
+        println!("{}", winner.solution());
+
+        Ok(())
     }
-
-    println!("{}", winner.solution());
-
-    Ok(())
 }
 
 /// Parse permutation strings in mapping `[0->1,...]` or cycle `(0 1)` notation.

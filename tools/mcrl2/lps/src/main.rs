@@ -16,6 +16,7 @@ use merc_lts::LtsFormat;
 use merc_lts::LtsStream;
 use merc_lts::MutexLtsBuilder;
 use merc_lts::guess_lts_output_format;
+use merc_symbolic::BddBackend;
 use merc_symbolic::ExplorationArgs;
 use merc_symbolic::LddBackend;
 use merc_symbolic::MaxIterationsArgs;
@@ -260,10 +261,6 @@ fn handle_explore_symbolic(
         order: args.reorder.variable_order()?,
     };
 
-    // Dropping the backend at the end of `with_backend` stops Sylvan and joins its workers, also when the exploration
-    // panics. This must happen before the process exits: the jitty rewriter creates function-local static terms of
-    // mCRL2 on the workers, which mCRL2 only hands over to the main thread when a worker thread exits, and their
-    // destructors at process exit run on the main thread.
     let complete = cli.oxidd.with_backend(ExploreSymbolic {
         args,
         lps,
@@ -278,7 +275,7 @@ fn handle_explore_symbolic(
     Ok(())
 }
 
-/// Explores an LPS symbolically, prints the number of states and deadlocks, writes the symbolic LTS to `--output`
+/// Explores an LPS symbolically with the decision diagram library of `--backend`, prints the number of states and deadlocks, writes the symbolic LTS to `--output`
 /// when given, and returns whether the exploration was complete.
 struct ExploreSymbolic<'a> {
     args: &'a ExploreArgs,
@@ -292,7 +289,7 @@ struct ExploreSymbolic<'a> {
 impl WithBackend for ExploreSymbolic<'_> {
     type Output = bool;
 
-    fn run<L: LddBackend>(self, storage: &L) -> Result<bool, MercError> {
+    fn run<L: LddBackend, B: BddBackend>(self, storage: &L, _new_bdd: &dyn Fn() -> B) -> Result<bool, MercError> {
         let ExploreSymbolic {
             args,
             lps,
