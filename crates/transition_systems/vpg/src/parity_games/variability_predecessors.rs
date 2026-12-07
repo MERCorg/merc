@@ -1,30 +1,25 @@
 //! Authors: Maurice Laveaux and Sjef van Loo
 
-use oxidd::BooleanFunction;
-use oxidd::ManagerRef;
-use oxidd::bdd::BDDFunction;
-use oxidd::bdd::BDDManagerRef;
-
 use merc_collections::ByteCompressedVec;
 use merc_collections::bytevec;
+use merc_symbolic::BddBackend;
 
 use crate::PG;
 use crate::VariabilityParityGame;
 use crate::VertexIndex;
 
 /// Stores the incoming transitions for a given variability parity game.
-pub struct VariabilityPredecessors {
+pub struct VariabilityPredecessors<B: BddBackend> {
     edges_from: ByteCompressedVec<VertexIndex>,
-    edges_configuration: Vec<BDDFunction>,
+    edges_configuration: Vec<B::Bdd>,
     vertex_to_predecessors: ByteCompressedVec<usize>,
 }
 
-impl VariabilityPredecessors {
+impl<B: BddBackend> VariabilityPredecessors<B> {
     /// Creates the predecessors structure for the given parity game.
-    pub fn new(manager_ref: &BDDManagerRef, game: &VariabilityParityGame) -> Self {
+    pub fn new(game: &VariabilityParityGame<B>) -> Self {
         let mut edges_from = bytevec![VertexIndex::new(0); game.num_of_edges()];
-        let mut edges_configuration =
-            manager_ref.with_manager_shared(|manager| vec![BDDFunction::f(manager); game.num_of_edges()]);
+        let mut edges_configuration = vec![game.backend().f(); game.num_of_edges()];
         let mut state2incoming = bytevec![0; game.num_of_vertices()];
 
         // Count the number of incoming transitions for each state
@@ -73,7 +68,7 @@ impl VariabilityPredecessors {
     /// Unlike [`crate::Pred::predecessors`], this also yields the edge
     /// configuration of every incoming edge, so this type intentionally does
     /// not implement the `Pred` trait.
-    pub fn predecessors(&self, state_index: VertexIndex) -> impl Iterator<Item = (VertexIndex, &BDDFunction)> + '_ {
+    pub fn predecessors(&self, state_index: VertexIndex) -> impl Iterator<Item = (VertexIndex, &B::Bdd)> + '_ {
         let start = self.vertex_to_predecessors.index(state_index.value());
         let end = self.vertex_to_predecessors.index(state_index.value() + 1);
         (start..end).map(move |i| (self.edges_from.index(i), &self.edges_configuration[i]))

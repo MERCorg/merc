@@ -1,31 +1,10 @@
-use oxidd::BooleanFunction;
-use oxidd::Function;
 use oxidd::VarNo;
-use oxidd::bdd::BDDFunction;
-use oxidd::util::AllocResult;
 use oxidd::util::OptBool;
-use oxidd::util::Ref;
-use oxidd_core::function::EdgeOfFunc;
-use oxidd_core::function::OwnEdgeOfFunc;
 
 use merc_utilities::MercError;
 
 use crate::BddOps;
 use crate::OxiddBddBackend;
-
-/// Returns the boolean set difference of two BDD functions: lhs \ rhs.
-pub fn minus<O: BddOps + ?Sized>(ops: &O, lhs: &O::Bdd, rhs: &O::Bdd) -> Result<O::Bdd, MercError> {
-    ops.diff(lhs, rhs)
-}
-
-/// Variant of [minus] that works on the edges of OxiDD.
-pub fn minus_edge<'id>(
-    manager: &<BDDFunction as Function>::Manager<'id>,
-    lhs: Ref<'_, EdgeOfFunc<'id, BDDFunction>>,
-    rhs: Ref<'_, EdgeOfFunc<'id, BDDFunction>>,
-) -> AllocResult<OwnEdgeOfFunc<'id, BDDFunction>> {
-    BDDFunction::imp_strict_edge(manager, rhs, lhs)
-}
 
 /// Iterator over all cubes (satisfying assignments) in a BDD.
 ///

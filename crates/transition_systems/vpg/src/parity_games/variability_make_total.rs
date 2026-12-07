@@ -1,10 +1,5 @@
+use merc_symbolic::BddBackend;
 use merc_utilities::MercError;
-use oxidd::BooleanFunction;
-use oxidd::ManagerRef;
-use oxidd::bdd::BDDFunction;
-use oxidd::bdd::BDDManagerRef;
-
-use merc_symbolic::minus;
 
 use crate::PG;
 use crate::Player;
@@ -14,12 +9,10 @@ use crate::VariabilityParityGameBuilder;
 use crate::VertexIndex;
 
 /// Makes the given variability parity game total by adding edges to true/false nodes as needed.
-pub fn make_vpg_total(
-    manager_ref: &BDDManagerRef,
-    vpg: &VariabilityParityGame,
-) -> Result<VariabilityParityGame, MercError> {
-    // The universe for totality is the game's overall configuration, not global true.
-    let universe = manager_ref.with_manager_shared(|manager| BDDFunction::t(manager));
+pub fn make_vpg_total<B: BddBackend>(vpg: &VariabilityParityGame<B>) -> Result<VariabilityParityGame<B>, MercError> {
+    let backend = vpg.backend();
+    // The universe for totality is global true, so the result is total for every configuration.
+    let universe = backend.t();
 
     let mut builder = VariabilityParityGameBuilder::with_capacity(
         vpg.initial_vertex(),
@@ -35,18 +28,17 @@ pub fn make_vpg_total(
     let mut false_node = None;
 
     for vertex in vpg.iter_vertices() {
-        let mut all_outgoing = manager_ref.with_manager_shared(|manager| BDDFunction::f(manager));
+        let mut all_outgoing = backend.f();
         for edge in vpg.outgoing_edges(vertex) {
             // Add the original edge.
             builder.add_edge(vertex, edge.label().clone(), edge.to());
 
             // Keep track of the overall outgoing configuration.
-            all_outgoing = all_outgoing.or(edge.label())?;
+            all_outgoing = backend.or(&all_outgoing, edge.label())?;
         }
 
         // Missing configurations are those in the universe not covered by any outgoing edge.
-        let missing = minus(manager_ref, &universe, &all_outgoing)?;
-        if missing.satisfiable() {
+        if !backend.is_true(&all_outgoing) {
             if vpg.owner(vertex) == Player::Odd {
                 // Odd player deadlock: add edge to true node for the remaining configurations.
                 let node = if let Some(node) = true_node {
@@ -81,5 +73,5 @@ pub fn make_vpg_total(
         builder.add_edge(node, universe.clone(), node);
     }
 
-    Ok(builder.finish(manager_ref, vpg.configuration().clone(), vpg.variables().clone(), false))
+    Ok(builder.finish(backend, vpg.configuration().clone(), vpg.variables().clone(), false))
 }

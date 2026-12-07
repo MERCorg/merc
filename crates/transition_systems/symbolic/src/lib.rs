@@ -58,8 +58,6 @@ pub use bdd::OxiddBddBackend;
 pub use bdd::SymbolicLtsBdd;
 pub use bdd::bits_to_bdd;
 pub use bdd::convert_symbolic_lts_bdd;
-pub use bdd::minus;
-pub use bdd::minus_edge;
 pub use bdd::quotient_symbolic;
 pub use bdd::random_bdd;
 pub use bdd::reachability_bdd;

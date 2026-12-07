@@ -1,13 +1,10 @@
 #![forbid(unsafe_code)]
 
-use oxidd::BooleanFunction;
-use oxidd::bdd::BDDFunction;
-use oxidd::bdd::BDDManagerRef;
-
 use merc_collections::ByteCompressedVec;
 use merc_collections::CompressedEntry;
 use merc_collections::DedupOutcome;
 use merc_collections::dedup_by_bucket;
+use merc_symbolic::BddBackend;
 
 use crate::ParityGame;
 use crate::Player;
@@ -241,14 +238,14 @@ impl ParityGameBuilder {
 ///
 /// Vertex indices are stored in a pair of [`ByteCompressedVec`] columns, like
 /// [`ParityGameBuilder`]; the BDD configuration per edge stays a plain `Vec`
-/// since a [`BDDFunction`] handle isn't a fixed-width integer [`CompressedEntry`]
+/// since a BDD handle isn't a fixed-width integer [`CompressedEntry`]
 /// can compress, and deduplication needs to call its BDD-level `or` anyway.
-pub struct VariabilityParityGameBuilder {
+pub struct VariabilityParityGameBuilder<B: BddBackend> {
     /// The source vertex of every edge.
     edges_from: ByteCompressedVec<VertexIndex>,
 
     /// The configuration under which every edge is enabled.
-    edges_configuration: Vec<BDDFunction>,
+    edges_configuration: Vec<B::Bdd>,
 
     /// The target vertex of every edge.
     edges_to: ByteCompressedVec<VertexIndex>,
@@ -266,7 +263,7 @@ pub struct VariabilityParityGameBuilder {
     num_of_vertices: usize,
 }
 
-impl VariabilityParityGameBuilder {
+impl<B: BddBackend> VariabilityParityGameBuilder<B> {
     /// Initializes a new empty builder with the given initial vertex.
     #[allow(dead_code)]
     pub fn new(initial_vertex: VertexIndex) -> Self {
@@ -297,7 +294,7 @@ impl VariabilityParityGameBuilder {
     }
 
     /// Adds an edge to the builder with its configuration.
-    pub fn add_edge(&mut self, from: VertexIndex, configuration: oxidd::bdd::BDDFunction, to: VertexIndex) {
+    pub fn add_edge(&mut self, from: VertexIndex, configuration: B::Bdd, to: VertexIndex) {
         self.edges_from.push(from);
         self.edges_configuration.push(configuration);
         self.edges_to.push(to);
@@ -320,13 +317,13 @@ impl VariabilityParityGameBuilder {
     /// Consumes the builder and returns the constructed variability parity game.
     pub fn finish(
         mut self,
-        manager_ref: &BDDManagerRef,
-        configuration: BDDFunction,
-        variables: Vec<BDDFunction>,
+        backend: &B,
+        configuration: B::Bdd,
+        variables: Vec<B::Bdd>,
         remove_duplicates: bool,
-    ) -> VariabilityParityGame {
+    ) -> VariabilityParityGame<B> {
         if remove_duplicates {
-            self.remove_duplicates();
+            self.remove_duplicates(backend);
         }
 
         self.ensure_vertex_capacity(self.num_of_vertices);
@@ -343,7 +340,7 @@ impl VariabilityParityGameBuilder {
             ..
         } = self;
         VariabilityParityGame::from_edges(
-            manager_ref,
+            backend,
             initial_vertex,
             owners,
             priorities,
@@ -372,7 +369,7 @@ impl VariabilityParityGameBuilder {
     /// Removes duplicate edges in place, merging the configurations of edges that
     /// become duplicates (same `from`/`to`) via BDD `or`, via
     /// [`merc_collections::dedup_by_bucket`]'s merge mode (see its docs).
-    fn remove_duplicates(&mut self) {
+    fn remove_duplicates(&mut self, backend: &B) {
         let num_vertices = self.num_of_vertices;
         let num_edges = self.edges_from.len();
 
@@ -382,14 +379,14 @@ impl VariabilityParityGameBuilder {
 
         // `on_entry` gets the edge's original index, so its configuration can be
         // taken straight out of this by index.
-        let mut configurations: Vec<Option<BDDFunction>> = std::mem::take(&mut self.edges_configuration)
+        let mut configurations: Vec<Option<B::Bdd>> = std::mem::take(&mut self.edges_configuration)
             .into_iter()
             .map(Some)
             .collect();
 
         let mut new_edges_from = ByteCompressedVec::with_capacity(num_edges, num_vertices.bytes_required());
         let mut new_edges_to = ByteCompressedVec::with_capacity(num_edges, num_vertices.bytes_required());
-        let mut new_configuration: Vec<BDDFunction> = Vec::with_capacity(num_edges);
+        let mut new_configuration: Vec<B::Bdd> = Vec::with_capacity(num_edges);
 
         dedup_by_bucket(
             num_vertices,
@@ -408,9 +405,9 @@ impl VariabilityParityGameBuilder {
                         new_configuration.push(configuration);
                     }
                     DedupOutcome::Duplicate { position } => {
-                        new_configuration[position] = new_configuration[position]
-                            .or(&configuration)
-                            .expect("Duplicate edges should have compatible BDD managers");
+                        new_configuration[position] = backend
+                            .or(&new_configuration[position], &configuration)
+                            .expect("the disjunction of two configurations should fit in the BDD table");
                     }
                 }
             },
@@ -429,14 +426,9 @@ impl VariabilityParityGameBuilder {
 #[cfg(test)]
 mod tests {
     use itertools::Itertools;
-    use oxidd::BooleanFunction;
-    use oxidd::Manager;
-    use oxidd::ManagerRef;
-    use oxidd::bdd::BDDFunction;
     use rand::RngExt;
 
-    use merc_symbolic::BDD_CACHE_CAPACITY;
-    use merc_symbolic::BDD_NODE_CAPACITY;
+    use merc_symbolic::BddBackend;
     use merc_symbolic::random_bdd;
     use merc_utilities::random_test;
 
@@ -446,6 +438,7 @@ mod tests {
     use crate::Priority;
     use crate::VariabilityParityGameBuilder;
     use crate::VertexIndex;
+    use crate::test_backends::bdd_backend_tests;
 
     #[test]
     #[cfg_attr(miri, ignore)] // bitvec is incompatible with miri.
@@ -474,19 +467,20 @@ mod tests {
         });
     }
 
-    #[test]
-    #[cfg_attr(miri, ignore)] // oxidd is incompatible with miri.
-    fn test_random_variability_remove_duplicates() {
-        random_test(20, |rng| {
-            let manager_ref = oxidd::bdd::new_manager(BDD_NODE_CAPACITY, BDD_CACHE_CAPACITY, 1);
-            let variables: Vec<BDDFunction> = manager_ref.with_manager_exclusive(|manager| {
-                manager
-                    .add_vars(3)
-                    .map(|i| BDDFunction::var(manager, i))
-                    .collect::<Result<Vec<_>, _>>()
-                    .unwrap()
-            });
+    bdd_backend_tests!(
+        test_random_variability_remove_duplicates => check_random_variability_remove_duplicates,
+        test_variability_remove_duplicates_merges_configurations => check_variability_remove_duplicates_merges_configurations,
+    );
 
+    fn check_random_variability_remove_duplicates<B: BddBackend>(new_backend: fn() -> B) {
+        let backend = &new_backend();
+        let variables: Vec<B::Bdd> = backend
+            .add_vars(vec!["a".into(), "b".into(), "c".into()])
+            .unwrap()
+            .map(|var| backend.var(var).unwrap())
+            .collect();
+
+        random_test(20, |rng| {
             let num_of_vertices = rng.random_range(1..15);
             let mut builder = VariabilityParityGameBuilder::with_capacity(VertexIndex::new(0), 0);
             for v in 0..num_of_vertices {
@@ -496,13 +490,13 @@ mod tests {
             for v in 0..num_of_vertices {
                 for _ in 0..rng.random_range(0..10) {
                     let to = VertexIndex::new(rng.random_range(0..num_of_vertices));
-                    let configuration = random_bdd(&manager_ref, rng, &variables, 5).unwrap();
+                    let configuration = random_bdd(backend, rng, &variables, 5).unwrap();
                     builder.add_edge(VertexIndex::new(v), configuration, to);
                 }
             }
 
-            let configuration = random_bdd(&manager_ref, rng, &variables, 5).unwrap();
-            let game = builder.finish(&manager_ref, configuration, variables, true);
+            let configuration = random_bdd(backend, rng, &variables, 5).unwrap();
+            let game = builder.finish(backend, configuration, variables.clone(), true);
 
             for vertex in game.iter_vertices() {
                 let targets: Vec<_> = game.outgoing_edges(vertex).map(|e| e.to()).collect();
@@ -516,18 +510,11 @@ mod tests {
 
     /// Deterministic check that duplicate edges are actually *merged* (BDD `or`),
     /// not just deduplicated down to an arbitrary survivor.
-    #[test]
-    #[cfg_attr(miri, ignore)] // oxidd is incompatible with miri.
-    fn test_variability_remove_duplicates_merges_configurations() {
-        let manager_ref = oxidd::bdd::new_manager(BDD_NODE_CAPACITY, BDD_CACHE_CAPACITY, 1);
-        let (a, b) = manager_ref.with_manager_exclusive(|manager| {
-            let vars = manager
-                .add_vars(2)
-                .map(|i| BDDFunction::var(manager, i))
-                .collect::<Result<Vec<_>, _>>()
-                .unwrap();
-            (vars[0].clone(), vars[1].clone())
-        });
+    fn check_variability_remove_duplicates_merges_configurations<B: BddBackend>(new_backend: fn() -> B) {
+        let backend = &new_backend();
+        let vars = backend.add_vars(vec!["a".into(), "b".into()]).unwrap();
+        let a = backend.var(vars.start).unwrap();
+        let b = backend.var(vars.start + 1).unwrap();
 
         let mut builder = VariabilityParityGameBuilder::with_capacity(VertexIndex::new(0), 2);
         builder.add_vertex(VertexIndex::new(0), Player::Even, Priority::new(0));
@@ -538,13 +525,13 @@ mod tests {
         builder.add_edge(VertexIndex::new(0), a.clone(), VertexIndex::new(1));
         builder.add_edge(VertexIndex::new(0), b.clone(), VertexIndex::new(1));
 
-        let expected = a.or(&b).unwrap();
-        let game = builder.finish(&manager_ref, expected.clone(), vec![a, b], true);
+        let expected = backend.or(&a, &b).unwrap();
+        let game = builder.finish(backend, expected.clone(), vec![a, b], true);
 
         let edges: Vec<_> = game.outgoing_edges(VertexIndex::new(0)).collect();
         assert_eq!(edges.len(), 1, "Duplicate edges should merge into a single edge");
         assert_eq!(edges[0].to(), VertexIndex::new(1));
-        // `BDDFunction` doesn't implement `Debug`, so a plain equality check.
+        // A BDD need not implement `Debug`, so a plain equality check.
         assert!(
             *edges[0].label() == expected,
             "Merged configuration should be the disjunction of the originals"
