@@ -102,6 +102,14 @@ impl LddOps for SylvanBackend {
         set.node()
     }
 
+    fn node_count(&self, set: &Ldd) -> usize {
+        set.node_count()
+    }
+
+    fn make_node(&self, _level: usize, value: Value, down: &Ldd, right: &Ldd) -> Result<Ldd, MercError> {
+        Ok(self.sylvan.make_node(value, down, right))
+    }
+
     fn for_each_vector(&self, set: &Ldd, callback: &mut dyn FnMut(&[Value])) {
         // Sylvan can enumerate directly, which avoids referencing every node on the way.
         set.for_each_vector(callback);
@@ -116,7 +124,7 @@ impl LddBackend for SylvanBackend {
         &self.sylvan
     }
 
-    fn with_ops<R: Send>(&self, f: impl FnOnce(&dyn LddOps<Ldd = Ldd>) -> R + Send) -> R {
+    fn with_ops<R: Send, F: FnOnce(&dyn LddOps<Ldd = Ldd>) -> R + Send>(&self, f: F) -> R {
         // One entry into Lace for all the operations of `f`, which are then direct calls on a worker.
         self.sylvan.enter(|| f(self))
     }
@@ -139,11 +147,17 @@ impl ForkJoinPool for Sylvan {
         self.workers().max(1)
     }
 
-    fn install<R: Send>(&self, f: impl FnOnce() -> R + Send) -> R {
+    fn install<R: Send, F: FnOnce() -> R + Send>(&self, f: F) -> R {
         self.enter(f)
     }
 
-    fn join<RA: Send, RB: Send>(&self, a: impl FnOnce() -> RA + Send, b: impl FnOnce() -> RB + Send) -> (RA, RB) {
+    fn join<RA, RB, A, B>(&self, a: A, b: B) -> (RA, RB)
+    where
+        RA: Send,
+        RB: Send,
+        A: FnOnce() -> RA + Send,
+        B: FnOnce() -> RB + Send,
+    {
         Sylvan::join(self, a, b)
     }
 

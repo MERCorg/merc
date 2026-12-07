@@ -19,6 +19,8 @@ mod wes_variable_order;
 mod random_symbolic_lts;
 #[cfg(test)]
 mod random_vector_set;
+#[cfg(test)]
+mod test_backends;
 
 pub(crate) use bdd::*;
 pub(crate) use dependency_graph::*;
@@ -109,8 +111,6 @@ pub use util::LddLenCache;
 pub use util::SatCount;
 pub use util::SatCountCache;
 pub use util::approx_satcount;
-pub use util::element_of;
-pub use util::height;
 pub use util::ldd_len;
 pub use variable_order::Order;
 pub use variable_order::VariableOrder;

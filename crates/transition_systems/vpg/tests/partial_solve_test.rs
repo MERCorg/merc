@@ -9,6 +9,7 @@ use merc_utilities::random_test;
 
 use merc_symbolic::LDD_CACHE_CAPACITY;
 use merc_symbolic::LDD_NODE_CAPACITY;
+use merc_symbolic::LddOps;
 use merc_vpg::AttractorProgress;
 use merc_vpg::ExtendedParityGame;
 use merc_vpg::PG;
@@ -204,7 +205,7 @@ fn test_cycle_detectors_are_sound() {
                     assert_eq!(winner, expected_winner(*v), "forced: vertex {v}, mode={label}");
                 }
                 for player in [Player::Even, Player::Odd] {
-                    if merc_symbolic::element_of(&manager, &cubes[*v], &fatal[player.to_index()]) {
+                    if manager.contains(&fatal[player.to_index()], &cubes[*v]) {
                         assert_eq!(player, expected_winner(*v), "fatal: vertex {v}, mode={label}");
                     }
                 }
@@ -237,7 +238,7 @@ fn test_partial_solving_is_sound_with_incomplete_vertices() {
         // even though `symbolic` actually has all of them already. Every accelerator must stay
         // sound against the real game regardless.
         let incomplete_cubes: Vec<_> = cubes.iter().filter(|_| rng.random_bool(0.3)).collect();
-        let incomplete = merc_symbolic::from_iter(&manager, incomplete_cubes.into_iter());
+        let incomplete = merc_symbolic::from_iter(&manager, incomplete_cubes.into_iter()).unwrap();
 
         let epg = ExtendedParityGame::new(symbolic, initial, empty_sinks);
         let expected_winner = |v: usize| {
@@ -319,7 +320,7 @@ fn test_partial_solving_is_sound_with_incomplete_vertices() {
                 assert_eq!(winner, expected_winner(*v), "detect_forced_cycles: vertex {v}");
             }
             for player in [Player::Even, Player::Odd] {
-                if merc_symbolic::element_of(&manager, &cubes[*v], &fatal_safe[player.to_index()]) {
+                if manager.contains(&fatal_safe[player.to_index()], &cubes[*v]) {
                     assert_eq!(player, expected_winner(*v), "detect_fatal_attractors: vertex {v}");
                 }
             }
@@ -564,7 +565,7 @@ fn test_detect_fatal_attractors_finds_the_fixture_cycle() {
 
     for v in [0usize, 1] {
         assert!(
-            merc_symbolic::element_of(&manager, &cubes[v], &winning[Player::Even.to_index()]),
+            manager.contains(&winning[Player::Even.to_index()], &cubes[v]),
             "vertex {v} must be won by Even via the fatal attractor {{0, 1}}"
         );
     }

@@ -21,6 +21,7 @@ use crate::SatCount;
 use crate::ldd::LddManager;
 use crate::ldd_len;
 use crate::node_of;
+use crate::relevel;
 
 use super::BackendRelationMeta;
 use super::LddBackend;
@@ -181,6 +182,32 @@ impl LddOps for OxiddOps<'_, '_> {
         node_of(self.manager, set)
     }
 
+    fn make_node(
+        &self,
+        level: usize,
+        value: Value,
+        down: &LDDFunction,
+        right: &LDDFunction,
+    ) -> Result<LDDFunction, MercError> {
+        // OxiDD's `make_node` does not apply the reduction rule.
+        if self.is_empty(down) {
+            return Ok(right.clone());
+        }
+        check_levels(self.manager, level + 1)?;
+        Ok(LDDFunction::make_node(
+            self.manager,
+            level as LevelNo,
+            value,
+            down,
+            right,
+        )?)
+    }
+
+    fn relevel(&self, set: &LDDFunction, level: usize) -> Result<LDDFunction, MercError> {
+        check_levels(self.manager, level + self.height(set))?;
+        Ok(relevel(self.manager, set, level as LevelNo)?)
+    }
+
     fn supports_saturation(&self) -> bool {
         true
     }
@@ -300,8 +327,28 @@ impl LddOps for LDDManagerRef {
         set.len::<F64, FxBuildHasher>(&mut SatCountCache::default()).0
     }
 
+    fn node_count(&self, set: &LDDFunction) -> usize {
+        set.node_count()
+    }
+
     fn node(&self, set: &LDDFunction) -> Option<(Value, LDDFunction, LDDFunction)> {
         set.node()
+    }
+
+    fn make_node(
+        &self,
+        level: usize,
+        value: Value,
+        down: &LDDFunction,
+        right: &LDDFunction,
+    ) -> Result<LDDFunction, MercError> {
+        reserve_levels(self, level + 1);
+        self.with_ops(|ops| ops.make_node(level, value, down, right))
+    }
+
+    fn relevel(&self, set: &LDDFunction, level: usize) -> Result<LDDFunction, MercError> {
+        reserve_levels(self, level + self.height(set));
+        self.with_ops(|ops| ops.relevel(set, level))
     }
 
     fn supports_saturation(&self) -> bool {
@@ -335,7 +382,7 @@ impl LddBackend for LDDManagerRef {
         reserve_levels(self, levels);
     }
 
-    fn with_ops<R: Send>(&self, f: impl FnOnce(&dyn LddOps<Ldd = LDDFunction>) -> R + Send) -> R {
+    fn with_ops<R: Send, F: FnOnce(&dyn LddOps<Ldd = LDDFunction>) -> R + Send>(&self, f: F) -> R {
         self.with_manager_shared(|manager| f(&OxiddOps { manager }))
     }
 

@@ -9,16 +9,16 @@ use rand::rngs::StdRng;
 use merc_utilities::random_test;
 
 use crate::ExplorationStrategy;
-use crate::LDD_CACHE_CAPACITY;
-use crate::LDD_NODE_CAPACITY;
 use crate::LddBackend;
 use crate::LddOps;
 use crate::NoLearner;
-use crate::OxiddBackend;
 use crate::ReachabilityOptions;
 use crate::SymbolicLPS;
 use crate::TransitionGroup;
 use crate::reachability_with_options;
+use crate::test_backends::oxidd_backend;
+#[cfg(feature = "sylvan")]
+use crate::test_backends::sylvan_backend;
 use merc_utilities::Timing;
 
 use super::Value;
@@ -27,20 +27,6 @@ type Model = BTreeSet<Vec<Value>>;
 
 const LENGTH: usize = 4;
 const VALUES: Value = 3;
-
-fn oxidd_backend() -> OxiddBackend {
-    oxidd::ldd::new_manager(LDD_NODE_CAPACITY, LDD_CACHE_CAPACITY, 1)
-}
-
-#[cfg(feature = "sylvan")]
-fn sylvan_backend() -> crate::SylvanBackend {
-    // Sylvan is started once per process, so all tests share the table; keep it small.
-    crate::SylvanBackend::new(&merc_sylvan::SylvanConfig {
-        workers: 2,
-        memory_cap: 256 << 20,
-        ..Default::default()
-    })
-}
 
 fn random_vector(rng: &mut StdRng, length: usize) -> Vec<Value> {
     (0..length).map(|_| rng.random_range(0..VALUES)).collect()

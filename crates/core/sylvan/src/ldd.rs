@@ -2,6 +2,7 @@ use sylvan_sys as ffi;
 
 use crate::lace::run;
 use crate::lace::run_value;
+use crate::lace::with_references;
 
 /// The value type of a single position of an LDD vector.
 pub type Value = u32;
@@ -15,7 +16,7 @@ pub(crate) const LDD_TRUE: ffi::MDD = 1;
 /// Equal sets are equal nodes, so [`PartialEq`] and [`Hash`] are constant time.
 #[derive(Debug, Hash, PartialEq, Eq)]
 pub struct Ldd {
-    id: ffi::MDD,
+    pub(crate) id: ffi::MDD,
 }
 
 impl Ldd {
@@ -23,9 +24,10 @@ impl Ldd {
     ///
     /// Must be called on a Lace worker if `id` was just computed, see the safety section of the crate documentation.
     pub(crate) fn new(id: ffi::MDD) -> Ldd {
-        // SAFETY: `id` is a valid node, `lddmc_ref` only touches the reference table.
+        // SAFETY: `id` is a valid node, and `with_references` excludes garbage collection while the reference table
+        // changes.
         Ldd {
-            id: unsafe { ffi::lddmc_ref(id) },
+            id: with_references(|| unsafe { ffi::lddmc_ref(id) }),
         }
     }
 
@@ -137,8 +139,9 @@ impl Clone for Ldd {
 
 impl Drop for Ldd {
     fn drop(&mut self) {
-        // SAFETY: Every `Ldd` owns exactly one reference.
-        unsafe { ffi::lddmc_deref(self.id) }
+        // SAFETY: Every `Ldd` owns exactly one reference, and `with_references` excludes garbage collection while the
+        // reference table changes.
+        with_references(|| unsafe { ffi::lddmc_deref(self.id) })
     }
 }
 

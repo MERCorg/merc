@@ -27,9 +27,9 @@
 //!   [`LddOps::Ldd`] type, an owned and reference counted handle.
 //! - Operations return a `Result` because OxiDD reports an exhausted node table as an error.
 //!   Sylvan aborts instead, so for it they are always `Ok`.
-//! - Not everything is abstracted yet. Algorithms that build nodes (the file formats,
-//!   [`merge`](crate::merge)) have to know the level of a node in OxiDD but not in Sylvan, and stay on
-//!   the OxiDD types for now.
+//! - Algorithms that build nodes (the file formats, [`merge`](crate::merge)) use [`LddOps::make_node`]. OxiDD
+//!   stores the nodes per level, so there they pass the level of the node and move a reused sub-diagram to its new
+//!   level with [`LddOps::relevel`]; Sylvan ignores both.
 
 use std::hash::Hash;
 
@@ -165,12 +165,85 @@ pub trait LddOps: Sync {
     /// Returns the number of vectors in `set`, as an approximation for large sets.
     fn len(&self, set: &Self::Ldd) -> f64;
 
+    /// Returns the number of nodes of the diagram of `set`: its inner nodes and the terminals that it reaches, each
+    /// shared node counted once.
+    fn node_count(&self, set: &Self::Ldd) -> usize {
+        let mut visited = std::collections::HashSet::new();
+        let mut stack = vec![set.clone()];
+        while let Some(current) = stack.pop() {
+            if let Some((_, down, right)) = self.node(&current)
+                && !visited.contains(&current)
+            {
+                stack.push(down);
+                stack.push(right);
+            }
+            visited.insert(current);
+        }
+        visited.len()
+    }
+
     /// Returns `(value, down, right)` of the root node of `set`, or `None` for the empty set and the empty
     /// vector.
     ///
     /// The `down` set holds the suffixes of vectors that start with `value`, and `right` the vectors that start
     /// with a larger value. Together this is enough to traverse a set, see [`LddOps::for_each_vector`].
     fn node(&self, set: &Self::Ldd) -> Option<(Value, Self::Ldd, Self::Ldd)>;
+
+    /// Returns the set whose root is the node `(value, down, right)`: the vectors `value · d` for every `d` in
+    /// `down`, and the vectors of `right`, which must all start with a larger value. When `down` is empty this is
+    /// `right`, so the result is always reduced.
+    ///
+    /// `level` is the position of the node in the vectors. OxiDD stores the nodes per level, so there `down` must
+    /// reside at `level + 1` and `right` at `level`, see [`LddOps::relevel`]; Sylvan ignores it. Fails in a
+    /// [`LddBackend::with_ops`] context if the level was not reserved.
+    fn make_node(
+        &self,
+        level: usize,
+        value: Value,
+        down: &Self::Ldd,
+        right: &Self::Ldd,
+    ) -> Result<Self::Ldd, MercError>;
+
+    /// Returns `set` such that its root resides at position `level`, for [`LddOps::make_node`]. The sets that the
+    /// operations return reside at position 0, and the children of a node at position `l` reside at `l + 1` (down)
+    /// and `l` (right). The default returns `set`, which is right for backends whose nodes do not depend on their
+    /// position.
+    fn relevel(&self, set: &Self::Ldd, _level: usize) -> Result<Self::Ldd, MercError> {
+        Ok(set.clone())
+    }
+
+    /// Returns the length of the vectors in `set`, or 0 for the empty set.
+    fn height(&self, set: &Self::Ldd) -> usize {
+        // All right siblings have the same height, so only the down chain counts.
+        let mut height = 0;
+        let mut current = set.clone();
+        while let Some((_, down, _)) = self.node(&current) {
+            height += 1;
+            current = down;
+        }
+        height
+    }
+
+    /// Returns true iff `set` contains `vector`.
+    fn contains(&self, set: &Self::Ldd, vector: &[Value]) -> bool {
+        let mut current = set.clone();
+        let mut rest = vector;
+        loop {
+            match (self.node(&current), rest.split_first()) {
+                // A terminal: the empty vector is in it iff it is not the empty set.
+                (None, None) => return !self.is_empty(&current),
+                (None, Some(_)) | (Some(_), None) => return false,
+                (Some((value, down, right)), Some((&first, tail))) => match value.cmp(&first) {
+                    std::cmp::Ordering::Less => current = right,
+                    std::cmp::Ordering::Equal => {
+                        current = down;
+                        rest = tail;
+                    }
+                    std::cmp::Ordering::Greater => return false,
+                },
+            }
+        }
+    }
 
     /// Calls `callback` for every vector in `set`, in lexicographic order.
     fn for_each_vector(&self, set: &Self::Ldd, callback: &mut dyn FnMut(&[Value])) {
@@ -269,7 +342,7 @@ pub trait LddBackend: LddOps + Clone + Send {
     /// operation, see the [module documentation](self#locking). The default passes the backend itself.
     ///
     /// Do not take exclusive access to the backend, or call [`LddBackend::reserve_levels`], inside `f`.
-    fn with_ops<R: Send>(&self, f: impl FnOnce(&dyn LddOps<Ldd = Self::Ldd>) -> R + Send) -> R {
+    fn with_ops<R: Send, F: FnOnce(&dyn LddOps<Ldd = Self::Ldd>) -> R + Send>(&self, f: F) -> R {
         f(self)
     }
 

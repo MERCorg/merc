@@ -1,4 +1,3 @@
-use std::cmp::Ordering;
 #[cfg(test)]
 use std::collections::HashSet;
 use std::fmt;
@@ -17,8 +16,6 @@ use oxidd::VarNo;
 use oxidd::bdd::BDDFunction;
 use oxidd::bdd::BDDManagerRef;
 use oxidd::ldd::LDDFunction;
-use oxidd::ldd::LDDManagerRef;
-use oxidd::ldd::Value;
 use oxidd::util::OutOfMemory;
 use oxidd::util::Ref;
 use oxidd::util::SatCountCache as OxiddSatCountCache;
@@ -26,7 +23,6 @@ use oxidd_core::function::EdgeOfFunc;
 use oxidd_core::function::OwnEdgeOfFunc;
 use oxidd_core::util::EdgeDropGuard;
 use oxidd_core::util::num::F64;
-use oxidd_rules_ldd::LDDTerminal;
 use rustc_hash::FxBuildHasher;
 use rustc_hash::FxHashMap;
 
@@ -470,55 +466,6 @@ pub(crate) fn reduce<'id>(
         &mut manager.level(level),
         <<BDDFunction as Function>::Manager<'id> as Manager>::InnerNode::new(level, [t, e], ()),
     )
-}
-
-/// Returns the height of the LDD tree.
-pub fn height(manager: &LDDManagerRef, ldd: &LDDFunction) -> usize {
-    manager.with_manager_shared(|manager| height_edge(manager, ldd.as_edge(manager)))
-}
-
-/// The edge variant of [height].
-pub fn height_edge<'id>(
-    manager: &<LDDFunction as Function>::Manager<'id>,
-    ldd: Ref<EdgeOfFunc<'id, LDDFunction>>,
-) -> usize {
-    match manager.get_node(ldd) {
-        Node::Terminal(_) => 0,
-        Node::Inner(node) => {
-            // All right siblings share the same height, so only the down chain
-            // contributes to the height of the LDD.
-            let (down, _right) = collect_children(node);
-            1 + height_edge(manager, down)
-        }
-    }
-}
-
-/// Returns true iff the set contains the vector.
-pub fn element_of(manager: &LDDManagerRef, vector: &[Value], ldd: &LDDFunction) -> bool {
-    manager.with_manager_shared(|manager| element_of_edge(manager, vector, ldd.as_edge(manager)))
-}
-
-fn element_of_edge<'id>(
-    manager: &<LDDFunction as Function>::Manager<'id>,
-    vector: &[Value],
-    ldd: Ref<EdgeOfFunc<'id, LDDFunction>>,
-) -> bool {
-    match manager.get_node(ldd) {
-        Node::Terminal(LDDTerminal::True) => vector.is_empty(),
-        Node::Terminal(LDDTerminal::Empty) => false,
-        Node::Inner(node) => {
-            let value = *node.value();
-            let (down, right) = collect_children(node);
-            match vector.first() {
-                None => false,
-                Some(&first) => match value.cmp(&first) {
-                    Ordering::Less => element_of_edge(manager, vector, right),
-                    Ordering::Equal => element_of_edge(manager, &vector[1..], down),
-                    Ordering::Greater => false,
-                },
-            }
-        }
-    }
 }
 
 #[cfg(test)]
