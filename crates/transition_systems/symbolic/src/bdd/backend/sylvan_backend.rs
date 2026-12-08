@@ -57,6 +57,22 @@ impl BddOps for SylvanBackend {
         Ok(i.ite(t, e))
     }
 
+    fn and3(&self, a: &Bdd, b: &Bdd, c: &Bdd) -> Result<Bdd, MercError> {
+        Ok(a.and3(b, c))
+    }
+
+    fn and_imp(&self, a: &Bdd, b: &Bdd, c: &Bdd) -> Result<Bdd, MercError> {
+        Ok(a.and_imp(b, c))
+    }
+
+    fn intersects(&self, a: &Bdd, b: &Bdd) -> Result<bool, MercError> {
+        Ok(a.intersects(b))
+    }
+
+    fn is_subset(&self, a: &Bdd, b: &Bdd) -> Result<bool, MercError> {
+        Ok(a.is_subset(b))
+    }
+
     fn exists(&self, f: &Bdd, vars: &Bdd) -> Result<Bdd, MercError> {
         Ok(f.exists(vars))
     }

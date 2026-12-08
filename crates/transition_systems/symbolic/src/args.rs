@@ -55,6 +55,22 @@ mod cli {
         ) -> Result<Self::Output, MercError>;
     }
 
+    /// Code that runs on the BDD backend of `--backend` only, see [`OxiddArgs::with_bdd_backend`], so that no LDD
+    /// manager is created for it.
+    pub trait WithBddBackend {
+        /// The result of [`WithBddBackend::run`].
+        type Output;
+
+        /// Runs with `new_bdd`, which returns a BDD backend without variables, created on demand since a BDD manager
+        /// of OxiDD allocates its tables up front.
+        fn run<B: BddBackend>(self, new_bdd: &dyn Fn() -> B) -> Result<Self::Output, MercError>;
+    }
+
+    /// The error for `--backend sylvan` in a build without Sylvan.
+    #[cfg(not(feature = "sylvan"))]
+    const NO_SYLVAN: &str =
+        "This build does not include Sylvan, rebuild with `--features sylvan` to use --backend sylvan";
+
     /// The default memory limit of a decision diagram manager, in gigabytes.
     const DEFAULT_MEMORY_GIB: f64 = 3.0;
 
@@ -99,20 +115,38 @@ mod cli {
                 BackendKind::Oxidd => code.run(&self.init_ldd_manager(), &|| self.init_bdd_manager()),
                 #[cfg(feature = "sylvan")]
                 BackendKind::Sylvan => {
-                    let config = merc_sylvan::SylvanConfig {
-                        workers: self.threads.max(1),
-                        memory_cap: (self.memory_gib.max(0.0) * GIB) as usize,
-                        ..Default::default()
-                    };
+                    let config = self.sylvan_config();
                     code.run(&crate::SylvanBackend::new(&config), &|| {
                         crate::SylvanBackend::new(&config)
                     })
                 }
                 #[cfg(not(feature = "sylvan"))]
-                BackendKind::Sylvan => Err(
-                    "This build does not include Sylvan, rebuild with `--features sylvan` to use --backend sylvan"
-                        .into(),
-                ),
+                BackendKind::Sylvan => Err(NO_SYLVAN.into()),
+            }
+        }
+
+        /// Runs `code` with the BDD backend of `--backend`, initialised from these arguments, see
+        /// [`OxiddArgs::with_backend`].
+        pub fn with_bdd_backend<C: WithBddBackend>(&self, code: C) -> Result<C::Output, MercError> {
+            match self.backend {
+                BackendKind::Oxidd => code.run(&|| self.init_bdd_manager()),
+                #[cfg(feature = "sylvan")]
+                BackendKind::Sylvan => {
+                    let config = self.sylvan_config();
+                    code.run(&|| crate::SylvanBackend::new(&config))
+                }
+                #[cfg(not(feature = "sylvan"))]
+                BackendKind::Sylvan => Err(NO_SYLVAN.into()),
+            }
+        }
+
+        /// The configuration of Sylvan given by these arguments.
+        #[cfg(feature = "sylvan")]
+        fn sylvan_config(&self) -> merc_sylvan::SylvanConfig {
+            merc_sylvan::SylvanConfig {
+                workers: self.threads.max(1),
+                memory_cap: (self.memory_gib.max(0.0) * GIB) as usize,
+                ..Default::default()
             }
         }
 

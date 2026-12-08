@@ -171,6 +171,41 @@ impl Bdd {
         run(|| unsafe { ffi::sylvan_diff(self.id, other.id) })
     }
 
+    /// Returns `self ∧ b ∧ c`. The intermediate `self ∧ b` is protected on the stack of the worker, which is
+    /// cheaper than the reference table that a [`Bdd`] uses.
+    pub fn and3(&self, b: &Bdd, c: &Bdd) -> Bdd {
+        // SAFETY: All operands are protected, and the intermediate by the stack of the worker while it is used.
+        run(|| unsafe {
+            let ab = ffi::mtbdd_refs_push(ffi::sylvan_and(self.id, b.id));
+            let result = ffi::sylvan_and(ab, c.id);
+            ffi::mtbdd_refs_pop(1);
+            result
+        })
+    }
+
+    /// Returns `self ∧ (b ⟹ c)`, protecting the intermediate as [`Bdd::and3`] does.
+    pub fn and_imp(&self, b: &Bdd, c: &Bdd) -> Bdd {
+        // SAFETY: See `and3`. Negation does not allocate.
+        run(|| unsafe {
+            let b_and_not_c = ffi::mtbdd_refs_push(ffi::sylvan_diff(b.id, c.id));
+            let result = ffi::sylvan_diff(self.id, b_and_not_c);
+            ffi::mtbdd_refs_pop(1);
+            result
+        })
+    }
+
+    /// Returns true iff `self ∧ other` is satisfiable, without protecting the conjunction.
+    pub fn intersects(&self, other: &Bdd) -> bool {
+        // SAFETY: Both operands are protected; the result is only compared, never used as a node.
+        run_value(|| unsafe { ffi::sylvan_and(self.id, other.id) } != ffi::sylvan_false)
+    }
+
+    /// Returns true iff `self ∧ ¬other` is unsatisfiable, without protecting the difference.
+    pub fn is_subset(&self, other: &Bdd) -> bool {
+        // SAFETY: See `intersects`.
+        run_value(|| unsafe { ffi::sylvan_diff(self.id, other.id) } == ffi::sylvan_false)
+    }
+
     /// Returns `if self then then_case else else_case`.
     pub fn ite(&self, then_case: &Bdd, else_case: &Bdd) -> Bdd {
         // SAFETY: All operands are protected.

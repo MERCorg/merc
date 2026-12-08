@@ -48,6 +48,8 @@ pub use args::OxiddArgs;
 pub use args::ReorderArgs;
 #[cfg(feature = "clap")]
 pub use args::WithBackend;
+#[cfg(feature = "clap")]
+pub use args::WithBddBackend;
 pub use bdd::BddBackend;
 pub use bdd::BddOf;
 pub use bdd::BddOps;

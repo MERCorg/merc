@@ -14,10 +14,12 @@ doc = false
 [features]
 # If we enable measurements also the oxidd measurements are enabled.
 merc_metrics = ["oxidd/statistics"]
+# Allow `--backend sylvan`.
+sylvan = ["merc_symbolic/sylvan", "merc_vpg/sylvan"]
 
 [dependencies]
 merc_lts = { workspace = true, features = ["clap"] }
-merc_symbolic.workspace = true
+merc_symbolic = { workspace = true, features = ["clap"] }
 merc_syntax.workspace = true
 merc_tools.workspace = true
 merc_unsafety.workspace = true
