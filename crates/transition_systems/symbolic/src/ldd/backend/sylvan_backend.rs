@@ -52,6 +52,14 @@ impl LddOps for SylvanBackend {
         Ok(self.sylvan.singleton(vector))
     }
 
+    fn union_cube(&self, set: &Ldd, cube: &[Value]) -> Result<Ldd, MercError> {
+        Ok(set.union_cubes(cube, cube.len()))
+    }
+
+    fn union_cubes(&self, set: &Ldd, vectors: &[Value], length: usize) -> Result<Ldd, MercError> {
+        Ok(set.union_cubes(vectors, length))
+    }
+
     fn union(&self, a: &Ldd, b: &Ldd) -> Result<Ldd, MercError> {
         Ok(a.union(b))
     }
