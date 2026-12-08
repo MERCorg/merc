@@ -77,6 +77,17 @@ pub trait LddOps: Sync {
         self.union(set, &self.singleton(cube)?)
     }
 
+    /// Returns the union of `set` and the vectors in `vectors`, which holds vectors of `length` values one after the
+    /// other, see [`LddOps::union_cube`]. Backends whose intermediate results are expensive to protect add them in
+    /// one operation.
+    fn union_cubes(&self, set: &Self::Ldd, vectors: &[Value], length: usize) -> Result<Self::Ldd, MercError> {
+        let mut result = set.clone();
+        for vector in vectors.chunks_exact(length.max(1)) {
+            result = self.union_cube(&result, vector)?;
+        }
+        Ok(result)
+    }
+
     /// Returns the meta LDD that [`LddOps::project`] uses to keep exactly the positions `keep`.
     fn projection_meta(&self, keep: &[usize]) -> Result<Self::Ldd, MercError>;
 

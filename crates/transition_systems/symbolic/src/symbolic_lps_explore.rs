@@ -396,13 +396,6 @@ impl<B: LddBackend> SymbolicLpsGroup<B> {
     }
 }
 
-/// The relation vectors that were enumerated, all of the same length, in one flat buffer.
-#[derive(Default)]
-struct Cubes {
-    flat: Vec<Value>,
-    count: usize,
-}
-
 /// Enumerates the successors of one projected `short_state`, and appends the relation vector of
 /// every transition to `cubes`.
 ///
@@ -415,7 +408,7 @@ fn enumerate_state<L: LPS, B: LddBackend>(
     scratch: &mut LearnScratch<L>,
     enumerate: &mut <L::Summand as Summand>::Context,
     interning: &Interning<L>,
-    cubes: &mut Cubes,
+    cubes: &mut Vec<Value>,
     short_state: &[Value],
 ) -> Result<(), MercError> {
     debug_assert_eq!(
@@ -467,8 +460,7 @@ fn enumerate_state<L: LPS, B: LddBackend>(
                 interleaved[action_position] = *label_index as Value;
             }
 
-            cubes.flat.extend_from_slice(interleaved);
-            cubes.count += 1;
+            cubes.extend_from_slice(interleaved);
             Ok(())
         })?;
     }
@@ -544,7 +536,7 @@ where
         let learn_task = |task: usize| {
             let range = task * count / tasks..(task + 1) * count / tasks;
 
-            let mut cubes = Cubes::default();
+            let mut cubes = Vec::new();
             self.contexts.local.with(
                 || lps.create_context(),
                 |context| {
@@ -557,11 +549,7 @@ where
                 },
             )?;
 
-            let mut relation = ops.empty_set();
-            for cube in 0..cubes.count {
-                relation = ops.union_cube(&relation, &cubes.flat[cube * vector_len..(cube + 1) * vector_len])?;
-            }
-            Ok(relation)
+            ops.union_cubes(&ops.empty_set(), &cubes, vector_len)
         };
         parallel_map_reduce(pool, 0..tasks, &learn_task, &|a, b| ops.union(&a, &b))
     }

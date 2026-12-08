@@ -52,6 +52,44 @@ impl Ldd {
         run(|| unsafe { ffi::lddmc_minus(self.id, other.id) })
     }
 
+    /// Returns the union of `self` and the vectors in `vectors`, which holds vectors of `length` values one after the
+    /// other.
+    ///
+    /// The vectors are added in one operation, whose intermediate sets are only protected on the stack of the Lace
+    /// worker. Adding them one by one would protect every intermediate set with an [`Ldd`], whose reference is an
+    /// entry in Sylvan's reference table that all workers share.
+    ///
+    /// # Panics
+    ///
+    /// Panics when the length of `vectors` is not a multiple of `length`.
+    pub fn union_cubes(&self, vectors: &[Value], length: usize) -> Ldd {
+        assert!(
+            if length == 0 {
+                vectors.is_empty()
+            } else {
+                vectors.len().is_multiple_of(length)
+            },
+            "{} values do not form vectors of length {length}",
+            vectors.len()
+        );
+        let set = self.id;
+        run(move || {
+            let mut result = set;
+            // SAFETY: `result` stays on the stack of this worker until it is popped, so the set it refers to is
+            // protected from garbage collection while the vectors are added, and `self` protects `set` before that.
+            // `lddmc_union_cube` only reads its values, despite its mutable pointer, and `vectors` holds `length`
+            // values from every chunk on.
+            unsafe {
+                ffi::lddmc_refs_pushptr(&result);
+                for vector in vectors.chunks_exact(length.max(1)) {
+                    result = ffi::lddmc_union_cube(result, vector.as_ptr().cast_mut(), length);
+                }
+                ffi::lddmc_refs_popptr(1);
+            }
+            result
+        })
+    }
+
     /// Projects the vectors onto the positions kept by `meta`, see [`Sylvan::projection_meta`](crate::Sylvan::projection_meta).
     pub fn project(&self, meta: &Ldd) -> Ldd {
         // SAFETY: See `union`.
@@ -230,6 +268,29 @@ mod tests {
         }
 
         assert_eq!(vectors(&kept), expected);
+    }
+
+    /// Adding vectors in bulk gives the same set as adding them one by one, also when garbage is collected while the
+    /// vectors are added.
+    #[test]
+    #[cfg_attr(miri, ignore)]
+    fn test_union_cubes() {
+        let sylvan = sylvan();
+        let start = sylvan.singleton(&[0, 0, 0]);
+        assert!(start.union_cubes(&[], 3) == start);
+
+        for round in 0..10u32 {
+            let flat: Vec<Value> = (0..5_000u32).flat_map(|i| [i % 17, i ^ round, i]).collect();
+            let bulk = start.union_cubes(&flat, 3);
+            // One by one inside `enter`, since every operation from outside Lace is a task of its own.
+            let expected = sylvan.enter(|| {
+                flat.as_chunks::<3>()
+                    .0
+                    .iter()
+                    .fold(start.clone(), |set, vector| set.union(&sylvan.singleton(vector)))
+            });
+            assert!(bulk == expected, "round {round} differs");
+        }
     }
 
     /// Operations inside `enter` are direct calls on a worker, also nested and from several outside threads.
