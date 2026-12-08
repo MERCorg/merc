@@ -219,6 +219,9 @@ impl MachineWordOp {
         if self == Self::ShiftRight {
             let bit = as_bool(&args.next()?)?;
             let n = as_word(&args.next()?)?;
+            if args.next().is_some() {
+                return None;
+            }
             return Some(machine_number(mw::shift_right(bit, n)));
         }
 
@@ -227,7 +230,8 @@ impl MachineWordOp {
         let mut words = [0u64; 5];
         let mut len = 0;
         for arg in args {
-            words[len] = as_word(&arg)?;
+            // No operation takes more arguments than the buffer holds.
+            *words.get_mut(len)? = as_word(&arg)?;
             len += 1;
         }
 
@@ -519,6 +523,24 @@ mod tests {
         // @add_word declared with only one argument does not match the binary arm.
         assert_eq!(
             try_evaluate_machine_word(&apply(MachineWordOp::AddWord, &[word(3)])),
+            None
+        );
+    }
+
+    #[test]
+    fn test_extra_arguments_are_ignored() {
+        // @shift_right must not drop the arguments beyond its two.
+        assert_eq!(
+            try_evaluate_machine_word(&apply(
+                MachineWordOp::ShiftRight,
+                &[symbol("false"), word(0b100), word(0)]
+            )),
+            None
+        );
+
+        // More word arguments than any operation takes must not panic.
+        assert_eq!(
+            try_evaluate_machine_word(&apply(MachineWordOp::AddWord, &vec![word(0); 6])),
             None
         );
     }
