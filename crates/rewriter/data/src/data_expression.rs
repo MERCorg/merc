@@ -231,8 +231,7 @@ mod inner {
                 term: ATerm::with_args(
                     ds.data_function_symbol_no_index.deref(),
                     &[Into::<ATerm>::into(name.into()), SortExpression::unknown_sort().into()],
-                )
-                .protect(),
+                ),
             })
         }
 
@@ -243,7 +242,7 @@ mod inner {
                 let t = name.into();
                 let args: &[ATermRef<'_>] = &[t.copy().into(), sort.into()];
                 DataFunctionSymbol {
-                    term: ATerm::with_args(ds.data_function_symbol_no_index.deref(), args).protect(),
+                    term: ATerm::with_args(ds.data_function_symbol_no_index.deref(), args),
                 }
             })
         }
@@ -299,7 +298,7 @@ mod inner {
                 let args: &[ATerm] = &[t.into(), SortExpression::unknown_sort().into()];
 
                 DataVariable {
-                    term: ATerm::with_args(ds.data_variable.deref(), args).protect(),
+                    term: ATerm::with_args(ds.data_variable.deref(), args),
                 }
             })
         }
@@ -312,7 +311,7 @@ mod inner {
                 let args: &[ATermRef<'_>] = &[t.copy().into(), sort.into()];
 
                 DataVariable {
-                    term: ATerm::with_args(ds.data_variable.deref(), args).protect(),
+                    term: ATerm::with_args(ds.data_variable.deref(), args),
                 }
             })
         }
@@ -476,7 +475,7 @@ mod inner {
                 let variables: ATermList<DataVariable> = ATermList::from_double_iter(variables.iter().cloned());
                 let args: [ATerm; 4] = [variables.into(), condition.into(), lhs.into(), rhs.into()];
                 DataEquation {
-                    term: ATerm::with_args(ds.data_equation_symbol.deref(), &args).protect(),
+                    term: ATerm::with_args(ds.data_equation_symbol.deref(), &args),
                 }
             })
         }
@@ -536,11 +535,11 @@ mod inner {
                     super::BinderType::BagComp => ds.data_bag_comprehension_symbol.deref(),
                 };
                 let empty: &[ATerm] = &[];
-                let binder_term: ATerm = ATerm::with_args(binder_sym, empty).protect();
+                let binder_term: ATerm = ATerm::with_args(binder_sym, empty);
                 let vars: ATermList<DataVariable> = ATermList::from_double_iter(variables.iter().cloned());
                 let args: [ATerm; 3] = [binder_term, vars.into(), body.into()];
                 DataAbstraction {
-                    term: ATerm::with_args(ds.data_binder_symbol.deref(), &args).protect(),
+                    term: ATerm::with_args(ds.data_binder_symbol.deref(), &args),
                 }
             })
         }
@@ -581,7 +580,7 @@ mod inner {
             DATA_SYMBOLS.with_borrow(|ds| {
                 let args: [ATerm; 2] = [variable.into(), expr.into()];
                 DataWhrDecl {
-                    term: ATerm::with_args(ds.data_whr_decl_symbol.deref(), &args).protect(),
+                    term: ATerm::with_args(ds.data_whr_decl_symbol.deref(), &args),
                 }
             })
         }
@@ -617,7 +616,7 @@ mod inner {
                 let list: ATermList<DataWhrDecl> = ATermList::from_double_iter(assignments.iter().cloned());
                 let args: [ATerm; 2] = [body.into(), list.into()];
                 DataWhereClause {
-                    term: ATerm::with_args(ds.data_where_clause.deref(), &args).protect(),
+                    term: ATerm::with_args(ds.data_where_clause.deref(), &args),
                 }
             })
         }
