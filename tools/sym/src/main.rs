@@ -21,9 +21,9 @@ use merc_symbolic::ExplorationArgs;
 use merc_symbolic::KaHyParArgs;
 use merc_symbolic::LddBackend;
 use merc_symbolic::MaxIterationsArgs;
-use merc_symbolic::OxiddArgs;
 use merc_symbolic::ReachabilityOptions;
 use merc_symbolic::SymFormat;
+use merc_symbolic::SymbolicArgs;
 use merc_symbolic::SymbolicLPS;
 use merc_symbolic::SymbolicLTS;
 use merc_symbolic::SymbolicLtsBdd;
@@ -64,7 +64,7 @@ struct Cli {
     commands: Option<Commands>,
 
     #[command(flatten)]
-    oxidd: OxiddArgs,
+    oxidd: SymbolicArgs,
 
     #[arg(long, global = true)]
     timings: bool,

@@ -20,9 +20,9 @@ use mcrl2::verbosity_to_log_level;
 use merc_symbolic::BddBackend;
 use merc_symbolic::ExplorationArgs;
 use merc_symbolic::LddBackend;
-use merc_symbolic::OxiddArgs;
 use merc_symbolic::ReorderArgs;
 use merc_symbolic::SummandGrouping;
+use merc_symbolic::SymbolicArgs;
 use merc_symbolic::SymbolicLpsOptions;
 use merc_symbolic::WithBackend;
 use merc_tools::VerbosityFlag;
@@ -105,7 +105,7 @@ struct Cli {
     rewriter: RewriteStrategy,
 
     #[command(flatten)]
-    oxidd: OxiddArgs,
+    symbolic: SymbolicArgs,
 
     #[command(subcommand)]
     commands: Option<Commands>,
@@ -400,7 +400,7 @@ struct SolveExplicitArgs {
 
 fn main() -> ExitCode {
     let mut cli = Cli::parse();
-    let threads = cli.oxidd.threads();
+    let threads = cli.symbolic.threads();
     match &mut cli.commands {
         Some(Commands::Explore(args)) => args.explore.threads = threads,
         Some(Commands::Solve(args)) => args.explore.threads = threads,
@@ -701,7 +701,7 @@ fn handle_explore_symbolic(
     let rewriter = DataRewriter::new(&pbes.data_specification(), cli.rewriter)?;
     let srf_pbes = args.symbolic.build_srf(&pbes)?;
 
-    cli.oxidd.with_backend(ExploreSymbolic {
+    cli.symbolic.with_backend(ExploreSymbolic {
         args,
         srf_pbes,
         rewriter,
@@ -756,7 +756,7 @@ fn handle_solve_symbolic(
     let srf_pbes = args.symbolic.build_srf(&pbes)?;
     let rewriter = DataRewriter::new(&pbes.data_specification(), cli.rewriter)?;
 
-    cli.oxidd.with_backend(SolveSymbolic {
+    cli.symbolic.with_backend(SolveSymbolic {
         args,
         srf_pbes,
         rewriter,

@@ -20,10 +20,10 @@ use merc_symbolic::BddBackend;
 use merc_symbolic::ExplorationArgs;
 use merc_symbolic::LddBackend;
 use merc_symbolic::MaxIterationsArgs;
-use merc_symbolic::OxiddArgs;
 use merc_symbolic::ReachabilityOptions;
 use merc_symbolic::ReorderArgs;
 use merc_symbolic::SummandGrouping;
+use merc_symbolic::SymbolicArgs;
 use merc_symbolic::SymbolicLTS;
 use merc_symbolic::SymbolicLpsOptions;
 use merc_symbolic::WithBackend;
@@ -75,7 +75,7 @@ struct Cli {
     rewriter: RewriteStrategy,
 
     #[command(flatten)]
-    oxidd: OxiddArgs,
+    symbolic: SymbolicArgs,
 
     #[command(subcommand)]
     commands: Option<Commands>,
@@ -198,7 +198,7 @@ struct ExploreExplicitArgs {
 
 fn main() -> ExitCode {
     let mut cli = Cli::parse();
-    let threads = cli.oxidd.threads();
+    let threads = cli.symbolic.threads();
     if let Some(Commands::Explore(args)) = &mut cli.commands {
         args.threads = threads;
     }
@@ -261,7 +261,7 @@ fn handle_explore_symbolic(
         order: args.reorder.variable_order()?,
     };
 
-    let complete = cli.oxidd.with_backend(ExploreSymbolic {
+    let complete = cli.symbolic.with_backend(ExploreSymbolic {
         args,
         lps,
         rewriter,

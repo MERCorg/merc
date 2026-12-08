@@ -16,7 +16,7 @@ use merc_lts::guess_lts_format_from_extension;
 use merc_lts::read_aut;
 use merc_lts::write_aut;
 use merc_symbolic::BddBackend;
-use merc_symbolic::OxiddArgs;
+use merc_symbolic::SymbolicArgs;
 use merc_symbolic::WithBddBackend;
 use merc_vpg::Projected;
 use merc_vpg::ProjectedLts;
@@ -72,7 +72,7 @@ struct Cli {
     timings: bool,
 
     #[command(flatten)]
-    oxidd: OxiddArgs,
+    symbolic: SymbolicArgs,
 
     #[command(subcommand)]
     commands: Option<Commands>,
@@ -246,7 +246,7 @@ fn handle_command(cli: &Cli, timing: &mut Timing) -> Result<(), MercError> {
     match &cli.commands {
         // Translating a plain transition system builds no decision diagram.
         Some(Commands::Translate(args)) => handle_translate(args),
-        Some(command) => cli.oxidd.with_bdd_backend(RunCommand { command, timing }),
+        Some(command) => cli.symbolic.with_bdd_backend(RunCommand { command, timing }),
         None => Ok(()),
     }
 }
