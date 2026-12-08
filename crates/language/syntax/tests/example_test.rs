@@ -15,7 +15,7 @@ use merc_utilities::test_logger;
 
 /// Bump this whenever the stored snapshot format changes (e.g. the pretty-printer output
 /// changes) to force every snapshot in `tests/snapshot` to be regenerated.
-const SNAPSHOT_VERSION: u32 = 3;
+const SNAPSHOT_VERSION: u32 = 4;
 
 /// Asserts that the printed form reparses and prints identically. This catches
 /// grammar / printer mismatches on real specifications.

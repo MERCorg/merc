@@ -232,6 +232,15 @@ fn test_parse_regular_expression() {
     }
 }
 
+/// The condition of a process ends after the `end` that matches its outer `whr`, not after the
+/// first `end`.
+#[test]
+#[cfg_attr(miri, ignore)] // pest calls into psm, which miri does not support.
+fn test_parse_condition_with_nested_where_clauses() {
+    UntypedProcessSpecification::parse("act a; init b whr b = c whr c = true end end -> a;")
+        .expect("a condition with nested where clauses should parse");
+}
+
 #[test]
 #[cfg_attr(miri, ignore)] // pest calls into psm, which miri does not support.
 fn test_parse_procexpr() {

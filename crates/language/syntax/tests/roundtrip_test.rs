@@ -302,8 +302,9 @@ fn random_pbes_print_parse_fixpoint() {
     });
 }
 
-/// Printing a data expression writes only the parentheses that its grouping requires, and
-/// parsing the printed text gives back the same expression.
+/// Pretty printing a data expression writes only the parentheses that its grouping requires, and
+/// parsing the printed text gives back the same expression, as it does for the fully
+/// parenthesised [Display](std::fmt::Display).
 #[test_case("a + b * c", "a + b * c" ; "precedence")]
 #[test_case("(a + b) * c", "(a + b) * c" ; "weaker operand")]
 #[test_case("a - (b - c)", "a - (b - c)" ; "left associative")]
@@ -322,6 +323,10 @@ fn random_pbes_print_parse_fixpoint() {
 #[cfg_attr(miri, ignore)] // pest calls into psm, which miri does not support.
 fn data_expression_minimal_parentheses(input: &str, printed: &str) {
     let expr = DataExpr::parse(input).expect("the input should parse");
-    assert_eq!(expr.to_string(), printed);
+    assert_eq!(expr.pretty().to_string(), printed);
     assert_eq!(DataExpr::parse(printed).expect("the printed form should parse"), expr);
+    assert_eq!(
+        DataExpr::parse(&expr.to_string()).expect("the displayed form should parse"),
+        expr
+    );
 }

@@ -112,7 +112,9 @@ impl ATermStreamable for Mcrl2DataSpecification {
     }
 }
 
-impl fmt::Display for Mcrl2DataSpecification {
+/// Prints the lowered terms of every section. The `merc_lowering` crate displays a data
+/// specification as specification text instead.
+impl fmt::Debug for Mcrl2DataSpecification {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         if !self.sorts().is_empty() {
             writeln!(f, "sort")?;
