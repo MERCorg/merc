@@ -240,15 +240,7 @@ fn function_update(
 /// once with no `SourceMap` involved (see `crate::parse_template_bare`), so
 /// without this its spans would render against nothing.
 ///
-/// Only equations are returned; the `map` signatures are dropped after
-/// substitution, deliberately. Unlike a container operation (`in`, `count`,
-/// …), `==`/`<`/`if` are looked up purely as the pooled scheme at lowering
-/// time too — `mcrl2_lowering`'s builtin-name arm builds the concrete
-/// `DataFunctionSymbol` directly from a use site's already-resolved sort, with
-/// no matching `map` declaration required anywhere in the generated system
-/// content — so a monomorphic `map ==: List(Nat) # List(Nat) -> Bool;` per
-/// instantiated sort would be pure, unbounded bloat on `system` for no
-/// consumer.
+/// Returns the mappings and the equations.
 pub(crate) fn comparison_operator_equations(
     sources: &mut SourceMap,
     sort: &SortExpression,
@@ -259,8 +251,7 @@ pub(crate) fn comparison_operator_equations(
         BUILTIN_SCHEME_TEMPLATE_TEXT,
         &BUILTIN_SCHEME_TEMPLATE,
     );
-    let mut generated = replace_sort(&template, "S", sort);
-    generated.map_declarations.clear();
+    let generated = replace_sort(&template, "S", sort);
     (generated, (TemplateId::Comparison, vec![sort.clone()]))
 }
 
