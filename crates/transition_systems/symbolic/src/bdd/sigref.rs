@@ -671,7 +671,11 @@ fn check_partition_function_edge<'id>(
     Ok(result)
 }
 
-/// Checks if the given BDD is a cube, i.e., it represents a single bitvector over the given variables.
+/// Checks if the given BDD is a cube, i.e., it represents a single bitvector.
+/// 
+/// Note that we ignore variables, so the function only checks the structure of
+/// the BDD, .e.g, `x` is a cube over the variables `{x, y}` even though it
+/// represents two assignments.
 fn is_bdd_cube_edge<'id>(
     manager: &<BDDFunction as Function>::Manager<'id>,
     bdd: Ref<EdgeOfFunc<'id, BDDFunction>>,
@@ -684,10 +688,14 @@ fn is_bdd_cube_edge<'id>(
         Node::Inner(node) => {
             let (high, low) = collect_children(node);
 
-            let high_is_cube = is_bdd_cube_edge(manager, high)?;
-            let low_is_cube = is_bdd_cube_edge(manager, low)?;
-
-            Ok(high_is_cube ^ low_is_cube) // Exactly one of them should be a cube.
+            // One child must be `false`, the other must be a cube again: a cube has one path to `true`.
+            if matches!(manager.get_node(high), Node::Terminal(BDDTerminal::False)) {
+                is_bdd_cube_edge(manager, low)
+            } else if matches!(manager.get_node(low), Node::Terminal(BDDTerminal::False)) {
+                is_bdd_cube_edge(manager, high)
+            } else {
+                Ok(false)
+            }
         }
     }
 }
@@ -1140,6 +1148,26 @@ mod tests {
         let (_, _, num_of_blocks) =
             sigref_symbolic(&bdd_manager, &lts_bdd, &Timing::new(), false, false, false, false).unwrap();
         assert_eq!(num_of_blocks, 68, "The ABP examples has 68 bisimulation blocks");
+    }
+
+    /// x | y | z is not a cube: its high child at x is `true`, but its low child y | z is not `false`.
+    #[test]
+    #[cfg_attr(miri, ignore)] // Oxidd does not work with miri
+    fn test_is_cube_rejects_disjunction() {
+        let manager_ref = oxidd::bdd::new_manager(BDD_NODE_CAPACITY, BDD_CACHE_CAPACITY, 1);
+        let vars = manager_ref
+            .with_manager_exclusive(|manager| {
+                manager
+                    .add_vars(3)
+                    .map(|v| BDDFunction::var(manager, v))
+                    .collect::<Result<Vec<BDDFunction>, _>>()
+            })
+            .unwrap();
+        let disjunction = vars[0].or(&vars[1]).unwrap().or(&vars[2]).unwrap();
+
+        manager_ref.with_manager_shared(|manager| {
+            assert!(!is_bdd_cube_edge(manager, disjunction.as_edge(manager)).unwrap());
+        });
     }
 
     #[test]
