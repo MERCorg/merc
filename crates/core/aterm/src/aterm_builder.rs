@@ -1,9 +1,11 @@
 #![forbid(unsafe_code)]
 
+use std::cell::RefCell;
 use std::fmt;
 
 use merc_utilities::MercError;
 use merc_utilities::debug_trace;
+use rustc_hash::FxHashMap;
 
 use crate::ATerm;
 use crate::Symb;
@@ -25,32 +27,100 @@ pub struct TermBuilder<I, C> {
 ///     function(subterm) returns:
 ///         None   , in which case subterm is kept and it is recursed into its arguments.
 ///         Some(x), in which case subterm is replaced by x.
+///
+/// The result of every distinct subterm is remembered, so `function` is called once for every
+/// distinct subterm and the work is linear in the number of distinct subterms of `t`, rather than
+/// in the size of the tree it unfolds to. Hence `function` must give the same result for the same
+/// subterm.
+///
+/// Use [apply_with] to reuse the allocations, and the results, over several calls.
 pub fn apply<F>(tp: &ThreadTermPool, t: &ATerm, function: &F) -> ATerm
 where
     F: Fn(&ThreadTermPool, &ATerm) -> Option<ATerm>,
 {
-    let mut builder = TermBuilder::<ATerm, Symbol>::new();
+    apply_with(&mut ApplyContext::new(), tp, t, function)
+}
+
+/// The builder and the remembered results of [apply_with], which keeps them over several calls.
+///
+/// The results belong to the function they were computed with: use a context with one function
+/// only, or [clear](ApplyContext::clear) it before using it with another. The remembered terms
+/// stay alive as long as the context does.
+pub struct ApplyContext {
+    builder: TermBuilder<ATerm, (ATerm, Symbol)>,
+    results: RefCell<FxHashMap<ATerm, ATerm>>,
+}
+
+impl ApplyContext {
+    pub fn new() -> Self {
+        ApplyContext {
+            builder: TermBuilder::new(),
+            results: RefCell::new(FxHashMap::default()),
+        }
+    }
+
+    /// Forgets the remembered results, keeping the allocations.
+    pub fn clear(&mut self) {
+        self.results.get_mut().clear();
+    }
+}
+
+impl Default for ApplyContext {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+/// As [apply], but with the builder and the results of `context`, so that a subterm that an earlier
+/// call with the same context has seen is not transformed again.
+///
+/// # Preconditions
+///
+/// Every earlier call with `context` since it was created or [cleared](ApplyContext::clear) used a
+/// function that gives the same results as `function`.
+pub fn apply_with<F>(context: &mut ApplyContext, tp: &ThreadTermPool, t: &ATerm, function: &F) -> ATerm
+where
+    F: Fn(&ThreadTermPool, &ATerm) -> Option<ATerm>,
+{
+    // The builder evaluates depth first, so a subterm is constructed before its next sibling is
+    // transformed, which finds the result of a repeated sibling here.
+    let ApplyContext { builder, results } = context;
 
     builder
         .evaluate(
             tp,
             t.clone(),
-            |tp, args, t| match function(tp, &t) {
-                Some(result) => Ok(Yield::Term(result)),
-                None if t.get_head_symbol().arity() == 0 => {
-                    // Arity-0 terms can carry data outside their symbol, such
-                    // as ATermInt.
-                    Ok(Yield::Term(t))
+            |tp, args, t| {
+                if let Some(result) = results.borrow().get(&t) {
+                    return Ok(Yield::Term(result.clone()));
                 }
-                None => {
-                    for arg in t.arguments() {
-                        args.push(arg.protect());
-                    }
 
-                    Ok(Yield::Construct(t.get_head_symbol().protect()))
+                match function(tp, &t) {
+                    Some(result) => {
+                        results.borrow_mut().insert(t, result.clone());
+                        Ok(Yield::Term(result))
+                    }
+                    None if t.get_head_symbol().arity() == 0 => {
+                        // Arity-0 terms can carry data outside their symbol, such
+                        // as ATermInt.
+                        results.borrow_mut().insert(t.clone(), t.clone());
+                        Ok(Yield::Term(t))
+                    }
+                    None => {
+                        for arg in t.arguments() {
+                            args.push(arg.protect());
+                        }
+
+                        let symbol = t.get_head_symbol().protect();
+                        Ok(Yield::Construct((t, symbol)))
+                    }
                 }
             },
-            |tp, symbol, args| Ok(tp.create_term_iter(&symbol, args)),
+            |tp, (original, symbol), args| {
+                let result = tp.create_term_iter(&symbol, args);
+                results.borrow_mut().insert(original, result.clone());
+                Ok(result)
+            },
         )
         .expect("The closures never return an error")
 }
