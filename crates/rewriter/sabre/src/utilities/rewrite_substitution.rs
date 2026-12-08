@@ -138,6 +138,78 @@ impl RewriteSubstitution for SliceSubstitution<'_> {
     }
 }
 
+/// A substitution that owns its bindings, kept as two parallel vectors so that it can be borrowed
+/// as a [SliceSubstitution].
+///
+/// Like [SliceSubstitution], a variable that is bound twice maps to its first image.
+#[derive(Clone, Debug, Default)]
+pub struct VecSubstitution {
+    variables: Vec<DataVariable>,
+    values: Vec<DataExpression>,
+}
+
+impl VecSubstitution {
+    /// Binds `variable` to `value`.
+    pub fn push(&mut self, variable: DataVariable, value: DataExpression) {
+        self.variables.push(variable);
+        self.values.push(value);
+    }
+
+    /// The variables in the domain, in the order in which they were bound.
+    pub fn variables(&self) -> &[DataVariable] {
+        &self.variables
+    }
+
+    /// The image of every variable in [Self::variables], at the same index.
+    pub fn values(&self) -> &[DataExpression] {
+        &self.values
+    }
+
+    /// The number of bindings.
+    pub fn len(&self) -> usize {
+        self.variables.len()
+    }
+
+    /// Returns whether there are no bindings.
+    pub fn is_empty(&self) -> bool {
+        self.variables.is_empty()
+    }
+
+    /// The bindings, in the order in which they were bound.
+    pub fn iter(&self) -> impl Iterator<Item = (&DataVariable, &DataExpression)> {
+        self.variables.iter().zip(&self.values)
+    }
+
+    /// Borrows this substitution.
+    pub fn as_slice(&self) -> SliceSubstitution<'_> {
+        SliceSubstitution::new(&self.variables, &self.values)
+    }
+}
+
+impl FromIterator<(DataVariable, DataExpression)> for VecSubstitution {
+    fn from_iter<I: IntoIterator<Item = (DataVariable, DataExpression)>>(iter: I) -> Self {
+        let (variables, values) = iter.into_iter().unzip();
+        VecSubstitution { variables, values }
+    }
+}
+
+impl RewriteSubstitution for VecSubstitution {
+    fn is_empty(&self) -> bool {
+        self.variables.is_empty()
+    }
+
+    fn get<'a>(&'a self, variable: &DataVariableRef<'_>) -> Option<DataExpressionRef<'a>> {
+        self.variables
+            .iter()
+            .position(|v| v.copy() == *variable)
+            .map(|index| self.values[index].copy())
+    }
+
+    fn for_each_binding(&self, f: &mut dyn FnMut(&DataVariableRef<'_>, &DataExpressionRef<'_>)) {
+        self.as_slice().for_each_binding(f)
+    }
+}
+
 /// The substitution `sigma` with the variables of `shadowed` removed from its domain, for
 /// applying `sigma` in the scope of a binder of those variables, where they are not free.
 ///
