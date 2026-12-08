@@ -56,6 +56,7 @@ use merc_sabre::DataRewriter;
 use merc_sabre::RewriteEngine;
 use merc_sabre::RewriteSpecification;
 use merc_sabre::utilities::SliceSubstitution;
+use merc_sabre::utilities::VecSubstitution;
 use merc_unsafety::ConcurrentIndexedSet;
 use merc_utilities::MercError;
 use merc_utilities::ShardedCounter;
@@ -476,7 +477,7 @@ impl ExplicitLinearProcessSpecification {
         };
 
         let values = Arc::new(ValueTable::default());
-        let (constant_variables, constant_values): (Vec<_>, Vec<_>) = lps.constant_assignments().cloned().unzip();
+        let constants = lps.constant_assignments();
         let summands = lps
             .lps()
             .action_summands
@@ -487,7 +488,7 @@ impl ExplicitLinearProcessSpecification {
                     index,
                     summand,
                     &lps.lps().process_parameters,
-                    (&constant_variables, &constant_values),
+                    &constants,
                     values.clone(),
                 )
             })
@@ -581,8 +582,7 @@ pub struct ExplicitContext {
     frame: EnumeratorFrame,
     /// For every summand, the image of its substitution, see [ExplicitSummand::variables].
     images: Vec<Vec<DataExpression>>,
-    constant_variables: Vec<DataVariable>,
-    constant_values: Vec<DataExpression>,
+    constants: VecSubstitution,
     cache: ValueCache,
     labels: HashMap<ATerm, LpsMultiActionLabel>,
     next_state: Vec<usize>,
@@ -591,8 +591,7 @@ pub struct ExplicitContext {
 impl ExplicitContext {
     /// Rewrites `term`, in which at most the constants introduced by preprocessing occur free.
     pub(crate) fn rewrite_closed(&mut self, term: &DataExpression) -> DataExpression {
-        let sigma = SliceSubstitution::new(&self.constant_variables, &self.constant_values);
-        self.rewriter.rewrite_with(term, &sigma)
+        self.rewriter.rewrite_with(term, &self.constants)
     }
 }
 
@@ -621,7 +620,7 @@ impl ExplicitSummand {
         index: usize,
         summand: &ActionSummand,
         parameters: &[DataVariable],
-        (constant_variables, constant_values): (&[DataVariable], &[DataExpression]),
+        constants: &VecSubstitution,
         values: Arc<ValueTable>,
     ) -> Self {
         debug_assert!(
@@ -657,16 +656,16 @@ impl ExplicitSummand {
             (0..variables.len()).filter(|&position| occurs[position]).collect()
         };
         let read_indices = occurring(parameters);
-        let used_constants = occurring(constant_variables);
+        let used_constants = occurring(constants.variables());
 
         let summation_variables = summand.summation_variables.clone();
         let mut variables = summation_variables.clone();
         variables.extend(read_indices.iter().map(|&position| parameters[position].clone()));
-        variables.extend(used_constants.iter().map(|&index| constant_variables[index].clone()));
+        variables.extend(used_constants.iter().map(|&index| constants.variables()[index].clone()));
 
         let placeholder = DataExpression::bool_literal(false);
         let mut image = vec![placeholder; summation_variables.len() + read_indices.len()];
-        image.extend(used_constants.iter().map(|&index| constant_values[index].clone()));
+        image.extend(used_constants.iter().map(|&index| constants.values()[index].clone()));
 
         Self {
             index,
@@ -728,7 +727,7 @@ impl LPS for ExplicitLinearProcessSpecification {
         let data_specification = self.lps.data_specification();
         let specification = RewriteSpecification::from_data_specification(data_specification);
         let plans = Rc::new(EnumerationPlans::build(data_specification));
-        let (constant_variables, constant_values) = self.lps.constant_assignments().cloned().unzip();
+        let constants = self.lps.constant_assignments();
 
         ExplicitContext {
             rewriter: DataRewriter::new(self.lps.rewriter_kind(), &specification),
@@ -738,8 +737,7 @@ impl LPS for ExplicitLinearProcessSpecification {
             ),
             frame: EnumeratorFrame::default(),
             images: self.summands.iter().map(|summand| summand.image.clone()).collect(),
-            constant_variables,
-            constant_values,
+            constants,
             cache: ValueCache::default(),
             labels: HashMap::new(),
             next_state: Vec::new(),

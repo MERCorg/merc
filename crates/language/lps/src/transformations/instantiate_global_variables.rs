@@ -1,9 +1,7 @@
 use log::debug;
-use merc_data::DataExpression;
-use merc_data::DataVariable;
 use merc_data::Mcrl2DataSpecification;
 use merc_sabre::utilities::Shadowed;
-use merc_sabre::utilities::SliceSubstitution;
+use merc_sabre::utilities::VecSubstitution;
 use merc_sabre::utilities::apply_substitution;
 use merc_utilities::MercError;
 
@@ -21,9 +19,9 @@ use crate::transformations::representative_generator::RepresentativeGenerator;
 pub fn instantiate_global_variables(
     mut lps: LinearProcessSpecification,
     data_specification: &Mcrl2DataSpecification,
-) -> Result<(LinearProcessSpecification, Vec<(DataVariable, DataExpression)>), MercError> {
+) -> Result<(LinearProcessSpecification, VecSubstitution), MercError> {
     if lps.global_variables.is_empty() {
-        return Ok((lps, Vec::new()));
+        return Ok((lps, VecSubstitution::default()));
     }
 
     let mut generator = RepresentativeGenerator::new(data_specification);
@@ -41,7 +39,7 @@ pub fn instantiate_global_variables(
     }
 
     let variables = std::mem::take(&mut lps.global_variables);
-    let sigma = SliceSubstitution::new(&variables, &values);
+    let sigma: VecSubstitution = variables.into_iter().zip(values).collect();
 
     // In a summand the process parameters and summation variables bind their names, so a global
     // variable that one of them shadows is not substituted there.
@@ -61,6 +59,5 @@ pub fn instantiate_global_variables(
         *value = apply_substitution(value, &sigma);
     }
 
-    let assignments = variables.iter().cloned().zip(values.iter().cloned()).collect();
-    Ok((lps, assignments))
+    Ok((lps, sigma))
 }
