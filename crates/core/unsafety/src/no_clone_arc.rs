@@ -10,8 +10,9 @@ use std::sync::Arc;
 /// makes a new reference with [`NoCloneArc::share`], which takes `&mut self`. Another thread that
 /// only holds a `&NoCloneArc<T>` gets a `&T` and nothing else, so `T` is never dropped there.
 ///
-/// This is for values that are `Sync` but have to stay on one thread, such as an LPS backed by
-/// mCRL2, and that are shared by several owners which all live on that thread.
+/// This is for values that are `Sync` but whose ownership is affine to one thread: they must be
+/// dropped on the thread that created them, and are shared by several owners which all live on
+/// that thread.
 pub struct NoCloneArc<T: ?Sized> {
     inner: Arc<T>,
 }

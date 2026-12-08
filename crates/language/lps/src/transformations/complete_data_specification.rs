@@ -1,16 +1,19 @@
 use std::collections::HashSet;
 use std::fmt;
+use std::hash::Hash;
 use std::ops::ControlFlow;
 
 use log::debug;
 use log::warn;
 
-use merc_aterm::ATerm;
-use merc_aterm::Term;
+use merc_data::DataExpression;
+use merc_data::DataExpressionKind;
+use merc_data::DataExpressionRef;
 use merc_data::Mcrl2DataSpecification;
 use merc_data::SortExpression;
-use merc_data::is_sort_expression;
+use merc_data::is_data_application;
 use merc_data::is_structured_sort;
+use merc_data::visit_data_expr;
 use merc_lowering::lower_data_specification;
 use merc_lowering::number_encoding;
 use merc_lowering::raise_sort;
@@ -23,6 +26,7 @@ use merc_syntax::UntypedDataSpecification;
 use merc_typecheck::DataSpecification;
 use merc_utilities::MercError;
 use merc_utilities::Span;
+use merc_utilities::Step;
 
 use crate::LinearProcessSpecification;
 
@@ -83,12 +87,14 @@ pub fn complete_data_specification(lps: &LinearProcessSpecification) -> Result<M
     // A system internal sort, such as `@word`, belongs to a number encoding: its operations are
     // generated with the basic sorts when the file uses that encoding, and otherwise come from
     // the file itself.
-    let context_sorts = collect_context_sorts(terms(lps))
+    let expressions = data_expressions(lps);
+    let label_sorts = lps.action_labels.iter().flat_map(|label| label.sorts.iter().cloned());
+    let context_sorts = collect_context_sorts(&expressions, label_sorts)
         .iter()
         .map(raise_sort)
         .filter(|sort| !mentions_system_internal_sort(sort))
         .collect();
-    let encoding = number_encoding(terms(lps));
+    let encoding = number_encoding(expressions);
     let typed = DataSpecification::with_context_sorts(declarations, context_sorts, encoding, &mut SourceMap::new())
         .map_err(|error| format!("The data specification of the LPS cannot be completed: {error}"))?;
     let system = lower_data_specification(&typed);
@@ -115,13 +121,13 @@ fn mentions_system_internal_sort(sort: &SyntaxSortExpression) -> bool {
 /// occur twice in `user` or also in `system`.
 fn merge<T>(kind: &str, user: &[T], system: &[T]) -> Vec<T>
 where
-    T: Clone + Into<ATerm> + fmt::Display,
+    T: Clone + Eq + Hash + fmt::Display,
 {
-    let mut seen: HashSet<ATerm> = HashSet::new();
+    let mut seen: HashSet<&T> = HashSet::new();
     let mut result = Vec::new();
     let mut duplicates = Vec::new();
     for element in user {
-        if seen.insert(element.clone().into()) {
+        if seen.insert(element) {
             result.push(element.clone());
         } else {
             duplicates.push(element.to_string());
@@ -130,10 +136,9 @@ where
 
     let user_defined = seen.clone();
     for element in system {
-        let term: ATerm = element.clone().into();
-        if seen.insert(term.clone()) {
+        if seen.insert(element) {
             result.push(element.clone());
-        } else if user_defined.contains(&term) {
+        } else if user_defined.contains(element) {
             duplicates.push(element.to_string());
         }
     }
@@ -153,72 +158,107 @@ where
     result
 }
 
-/// Every top level term of `lps`, in no particular order.
-fn terms(lps: &LinearProcessSpecification) -> impl Iterator<Item = ATerm> + '_ {
+/// The data expressions of `lps`: its function symbols, its declared variables, the sides of its
+/// equations, and the expressions in its process.
+fn data_expressions(lps: &LinearProcessSpecification) -> Vec<DataExpression> {
     let data = &lps.data_specification;
-    let action_summands = lps.action_summands.iter().flat_map(|summand| {
-        summand
-            .summation_variables
-            .iter()
-            .cloned()
-            .map(ATerm::from)
-            .chain(std::iter::once(summand.condition.clone().into()))
-            .chain(summand.action.time.iter().cloned().map(ATerm::from))
-            .chain(summand.next_state.iter().flatten().cloned().map(ATerm::from))
-            .chain(
-                summand
-                    .action
-                    .actions
-                    .iter()
-                    .flat_map(|action| action.arguments.iter().cloned().map(ATerm::from)),
-            )
-    });
-    let deadlock_summands = lps.deadlock_summands.iter().flat_map(|summand| {
-        summand
-            .summation_variables
-            .iter()
-            .cloned()
-            .map(ATerm::from)
-            .chain(std::iter::once(summand.condition.clone().into()))
-            .chain(summand.time.iter().cloned().map(ATerm::from))
-    });
-
-    data.constructors()
+    let mut expressions: Vec<DataExpression> = data
+        .constructors()
         .iter()
+        .chain(data.mappings())
         .cloned()
-        .map(ATerm::from)
-        .chain(data.mappings().iter().cloned().map(ATerm::from))
-        .chain(data.equations().iter().cloned().map(ATerm::from))
+        .map(DataExpression::from)
+        .collect();
+    let variables = lps
+        .global_variables
+        .iter()
+        .chain(&lps.process_parameters)
         .chain(
-            lps.action_labels
+            lps.action_summands
                 .iter()
-                .flat_map(|label| label.sorts.iter().cloned().map(ATerm::from)),
+                .flat_map(|summand| &summand.summation_variables),
         )
-        .chain(lps.global_variables.iter().cloned().map(ATerm::from))
-        .chain(lps.process_parameters.iter().cloned().map(ATerm::from))
-        .chain(lps.initial_state.iter().cloned().map(ATerm::from))
-        .chain(action_summands)
-        .chain(deadlock_summands)
-}
-
-/// Collects the sorts that occur in `terms`. For an LPS these are mCRL2's "context sorts": those
-/// for which the system defined operations must exist even when no declaration mentions them.
-fn collect_context_sorts<I: IntoIterator<Item = ATerm>>(terms: I) -> Vec<SortExpression> {
-    let mut visited: HashSet<ATerm> = HashSet::new();
-    let mut sorts: Vec<SortExpression> = Vec::new();
-    let mut stack: Vec<ATerm> = terms.into_iter().collect();
-
-    while let Some(term) = stack.pop() {
-        if !visited.insert(term.clone()) {
-            continue;
-        }
-
-        if is_sort_expression(&term) {
-            sorts.push(SortExpression::from(term));
-        } else {
-            stack.extend(term.arguments().map(|argument| argument.protect()));
+        .chain(
+            lps.deadlock_summands
+                .iter()
+                .flat_map(|summand| &summand.summation_variables),
+        );
+    expressions.extend(variables.cloned().map(DataExpression::from));
+    for equation in data.equations() {
+        expressions.extend(equation.variables().iter().map(DataExpression::from));
+        expressions.extend(equation.condition().map(|condition| condition.protect()));
+        expressions.push(equation.lhs().protect());
+        expressions.push(equation.rhs().protect());
+    }
+    expressions.extend(lps.initial_state.iter().cloned());
+    for summand in &lps.action_summands {
+        expressions.push(summand.condition.clone());
+        expressions.extend(summand.action.time.iter().cloned());
+        expressions.extend(summand.next_state.iter().flatten().cloned());
+        for action in &summand.action.actions {
+            expressions.extend(action.arguments.iter().cloned());
         }
     }
+    for summand in &lps.deadlock_summands {
+        expressions.push(summand.condition.clone());
+        expressions.extend(summand.time.iter().cloned());
+    }
+    expressions
+}
 
-    sorts
+/// Collects the sorts of the function symbols and variables in `expressions`, including the
+/// variables that their binders and where clauses declare, together with `sorts`. For an LPS these
+/// are mCRL2's "context sorts": those for which the system defined operations must exist even
+/// when no declaration mentions them.
+fn collect_context_sorts(
+    expressions: &[DataExpression],
+    sorts: impl IntoIterator<Item = SortExpression>,
+) -> Vec<SortExpression> {
+    let mut found: Vec<SortExpression> = Vec::new();
+    let mut seen_sorts: HashSet<SortExpression> = HashSet::new();
+    let mut add = |sort: SortExpression| {
+        if seen_sorts.insert(sort.clone()) {
+            found.push(sort);
+        }
+    };
+    for sort in sorts {
+        add(sort);
+    }
+
+    // The visit does not visit the head of an application, nor the variables that a binder or a
+    // where clause declares, so these are handled here. A head that is not a function symbol or a
+    // variable is visited afterwards.
+    let mut visited: HashSet<DataExpressionRef<'_>> = HashSet::new();
+    let mut pending: Vec<DataExpressionRef<'_>> = expressions.iter().map(|expression| expression.copy()).collect();
+    while let Some(expression) = pending.pop() {
+        let _: Option<()> = visit_data_expr(&expression, (), |expr, context| {
+            if !visited.insert(expr.copy()) {
+                return ControlFlow::Continue(Step::Prune);
+            }
+
+            let head = expr.data_head();
+            match head.kind() {
+                DataExpressionKind::FunctionSymbol(symbol) => add(symbol.sort().protect()),
+                DataExpressionKind::Variable(variable) => add(variable.sort().protect()),
+                _ if is_data_application(expr) => pending.push(head),
+                _ => {}
+            }
+            match expr.kind() {
+                DataExpressionKind::Abstraction(binder) => {
+                    for variable in binder.variables().iter() {
+                        add(variable.sort().protect());
+                    }
+                }
+                DataExpressionKind::WhereClause(clause) => {
+                    for declaration in clause.declarations().iter() {
+                        add(declaration.variable().sort().protect());
+                    }
+                }
+                _ => {}
+            }
+            ControlFlow::Continue(Step::Into(context))
+        });
+    }
+
+    found
 }

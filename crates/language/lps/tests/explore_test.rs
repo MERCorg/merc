@@ -15,11 +15,13 @@ use std::process::Command;
 
 use merc_aterm::ATermString;
 use merc_data::BasicSort;
+use merc_data::DataApplication;
 use merc_data::DataEquation;
 use merc_data::DataExpression;
 use merc_data::DataFunctionSymbol;
 use merc_data::DataVariable;
 use merc_data::Mcrl2DataSpecification;
+use merc_data::SortArrow;
 use merc_data::SortExpression;
 use merc_explore::CachingStrategy;
 use merc_explore::ExplorationStrategy;
@@ -41,6 +43,7 @@ use merc_lps::explore_lps_symbolic;
 use merc_lps::preprocess;
 use merc_lps::read_lps;
 use merc_lps::transformations::AppliedTransformation;
+use merc_lps::transformations::instantiate_global_variables;
 use merc_lps::transformations::resolve_name_clashes;
 use merc_lps::write_lps;
 use merc_lts::LTS;
@@ -373,6 +376,99 @@ fn test_summation_variable_shadows_parameter() {
             (2, 2)
         );
     }
+}
+
+/// `glob d, p, g: Bool; proc P(p: Bool) = sum d: Bool. d -> a . P(p = p); init P(g);`, in which the
+/// summation variable `d` and the parameter `p` shadow the global variables of the same name, so
+/// only `g` in the initial state is instantiated.
+#[test]
+#[cfg_attr(miri, ignore)] // Too slow under miri.
+fn test_instantiating_global_variables_preserves_bound_variables() {
+    let bool_sort = SortExpression::bool();
+    let variable = |name: &str| DataVariable::with_sort(name, bool_sort.copy());
+    let (d, p, g) = (variable("d"), variable("p"), variable("g"));
+    let data_specification = Mcrl2DataSpecification::new(
+        Vec::new(),
+        Vec::new(),
+        vec![
+            DataFunctionSymbol::with_sort("false", bool_sort.copy()),
+            DataFunctionSymbol::with_sort("true", bool_sort.copy()),
+        ],
+        Vec::new(),
+        Vec::new(),
+    );
+
+    let mut lps = single_summand(
+        data_specification.clone(),
+        p.clone(),
+        (vec![d.clone()], d.clone().into(), Some(p.clone().into())),
+        g.clone().into(),
+    );
+    lps.global_variables = vec![d.clone(), p.clone(), g];
+    let summand = lps.action_summands[0].clone();
+
+    let (instantiated, assignments) = instantiate_global_variables(lps, &data_specification).unwrap();
+    assert!(instantiated.global_variables.is_empty());
+    assert_eq!(instantiated.action_summands[0], summand);
+    assert_eq!(instantiated.initial_state, vec![assignments[2].1.clone()]);
+    assert_eq!(
+        explore(TransformedLps::new(&instantiated).unwrap(), false).unwrap(),
+        (1, 1)
+    );
+}
+
+/// In `t(n+1) = f(t(n), t(n))` over `t(0) = f(p, g(c))` only `g(c)` is a closed application, and
+/// there are `n + 2` distinct open applications but `2^(n+1)` in the tree the term unfolds to.
+#[test]
+#[cfg_attr(miri, ignore)] // Too slow under miri.
+fn test_replacing_constants_keeps_shared_terms_shared() {
+    let basic = BasicSort::new("D");
+    let sort: SortExpression = basic.clone().into();
+    let c = DataFunctionSymbol::with_sort("c", sort.copy());
+    let g_sort: SortExpression = SortArrow::new(std::slice::from_ref(&sort), &sort).into();
+    let f_sort: SortExpression = SortArrow::new(&[sort.clone(), sort.clone()], &sort).into();
+    let g = DataFunctionSymbol::with_sort("g", g_sort.copy());
+    let f = DataFunctionSymbol::with_sort("f", f_sort.copy());
+    let p = DataVariable::with_sort("p", sort.copy());
+
+    let depth = 64;
+    let closed: DataExpression = DataApplication::with_args(&g, &[DataExpression::from(c.clone())]).into();
+    let term = |leaf: DataExpression| {
+        let mut t: DataExpression = DataApplication::with_args(&f, &[p.clone().into(), leaf]).into();
+        for _ in 0..depth {
+            t = DataApplication::with_args(&f, &[t.clone(), t]).into();
+        }
+        t
+    };
+
+    let lps = single_summand(
+        Mcrl2DataSpecification::new(
+            vec![basic],
+            Vec::new(),
+            vec![c.clone()],
+            vec![f.clone(), g.clone()],
+            Vec::new(),
+        ),
+        p.clone(),
+        (
+            Vec::new(),
+            DataExpression::bool_literal(true),
+            Some(term(closed.clone())),
+        ),
+        c.into(),
+    );
+    let lps = TransformedLps::new(&lps)
+        .unwrap()
+        .transform(LpsTransformation::ReplaceConstantsByVariables)
+        .unwrap();
+
+    let assignments: Vec<_> = lps.constant_assignments().cloned().collect();
+    assert_eq!(assignments.len(), 1);
+    assert_eq!(assignments[0].1, closed);
+    assert_eq!(
+        lps.lps().action_summands[0].next_state[0],
+        Some(term(assignments[0].0.clone().into()))
+    );
 }
 
 /// `proc P(d: Bool) = sum d: Bool. d -> a . P(); init P(false);`, in which the unassigned parameter

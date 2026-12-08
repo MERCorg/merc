@@ -5,8 +5,8 @@ use merc_data::DataExpression;
 use crate::NaiveRewriter;
 use crate::RewriteEngine;
 use crate::RewriteSpecification;
-use crate::utilities::RewriteSubstitution;
 use crate::SabreRewriter;
+use crate::utilities::RewriteSubstitution;
 
 /// The rewrite engines that can drive the exploration of an LPS.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -22,7 +22,7 @@ pub enum Rewriter {
     Sabre,
 }
 
-/// A rewriter of the selected [RewriterKind].
+/// A rewriter of the selected [Rewriter].
 pub enum DataRewriter {
     Naive(NaiveRewriter),
     Innermost(InnermostRewriter),

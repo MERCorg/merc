@@ -748,7 +748,7 @@ fn add_symbol(function_symbol: DataFunctionSymbol, arity: usize, symbols: &mut H
 fn is_supported_term(t: &DataExpression, binders: bool) -> bool {
     for subterm in t.iter() {
         if is_data_application(&subterm) && !is_data_function_symbol(&subterm.arg(0)) {
-            warn!("{} is higher order", subterm);
+            warn!("{} is higher order", DataExpressionRef::from(subterm.copy()));
             return false;
         }
 
@@ -761,12 +761,15 @@ fn is_supported_term(t: &DataExpression, binders: bool) -> bool {
                     BinderType::Exists | BinderType::Forall
                 ))
         {
-            warn!("{} contains an unsupported binder", subterm);
+            warn!(
+                "{} contains an unsupported binder",
+                DataExpressionRef::from(subterm.copy())
+            );
             return false;
         }
 
         if is_data_where_clause(&subterm) {
-            warn!("{} contains a where clause", subterm);
+            warn!("{} contains a where clause", DataExpressionRef::from(subterm.copy()));
             return false;
         }
     }

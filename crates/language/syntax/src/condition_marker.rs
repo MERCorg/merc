@@ -22,9 +22,21 @@
 
 use std::ops::Range;
 
+use crate::Bound;
 use crate::Keyword;
 use crate::OffsetSpans;
 use crate::PROC_EXPR_KEYWORDS;
+use crate::Quantifier;
+
+// Keyword spellings as constants, so that they can be used as `match` patterns.
+const INIT: &str = Keyword::Init.name();
+const WHR: &str = Keyword::Whr.name();
+const END: &str = Keyword::End.name();
+const LAMBDA: &str = Keyword::Lambda.name();
+const DIST: &str = Keyword::Dist.name();
+const FORALL: &str = Quantifier::Forall.name();
+const EXISTS: &str = Quantifier::Exists.name();
+const SUM: &str = Bound::Sum.name();
 
 /// Private-use codepoint marking the start of a condition without a matching `<>`. Must match
 /// `CondMarker` in the grammar.
@@ -134,7 +146,7 @@ pub fn mark_process_conditions(source: &str) -> Option<(String, Vec<usize>)> {
         let was_operand = operand;
         // `=` only declares a process at the top level; inside brackets it is an assignment.
         operand =
-            (text == "=" && depth == 0) || matches!(text, "," | "+" | "." | "|" | "||" | "||_" | "<<" | "<>" | "init");
+            (text == "=" && depth == 0) || matches!(text, "," | "+" | "." | "|" | "||" | "||_" | "<<" | "<>" | INIT);
         match text {
             "(" | "[" | "{" => {
                 depth += 1;
@@ -228,7 +240,7 @@ fn unit_end(
     loop {
         match text(j) {
             "!" | "-" | "#" => j += 1,
-            "forall" | "exists" | "lambda" => {
+            FORALL | EXISTS | LAMBDA => {
                 // The variables end at the `.` of the binder.
                 j += 1;
                 while j < tokens.len() && text(j) != "." {
@@ -261,11 +273,18 @@ fn unit_end(
     while j < tokens.len() {
         match text(j) {
             "(" | "[" => j = group_end(j)?,
-            "whr" => {
-                while j < tokens.len() && text(j) != "end" {
+            WHR => {
+                // Skip to the matching `end`, past the `whr … end` pairs nested in the assignments.
+                let mut nesting = 1usize;
+                j += 1;
+                while j < tokens.len() && nesting > 0 {
+                    match text(j) {
+                        WHR => nesting += 1,
+                        END => nesting -= 1,
+                        _ => {}
+                    }
                     j += 1;
                 }
-                j += 1;
             }
             _ => break,
         }
@@ -293,7 +312,7 @@ fn match_brackets(source: &str, tokens: &[Range<usize>]) -> (Vec<Option<usize>>,
                     }
                 }
             }
-            "=" | "->" | "<>" | "sum" | "dist" | "|" | "||_" | "<<" | "@" => {
+            "=" | "->" | "<>" | SUM | DIST | "|" | "||_" | "<<" | "@" => {
                 if let Some(&open) = stack.last() {
                     process_like[open] |= &source[tokens[open].clone()] == "(";
                 }
@@ -372,6 +391,6 @@ mod tests {
         let spec = "act a, b, e;\nproc P(x, y: Bool) = x -> y -> a <> b <> e;\ninit P(true, true);";
         let parsed = UntypedProcessSpecification::parse(spec).unwrap();
         let printed = parsed.to_string();
-        assert!(printed.contains("((x) -> (((y) -> (a) <> (b))) <> (e))"), "{printed}");
+        assert!(printed.contains("(x -> ((y -> (a) <> (b))) <> (e))"), "{printed}");
     }
 }
