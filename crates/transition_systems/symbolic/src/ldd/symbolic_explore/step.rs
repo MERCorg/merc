@@ -11,6 +11,7 @@ use merc_io::TimeProgress;
 use merc_utilities::MercError;
 use merc_utilities::Timing;
 
+use crate::ForkJoinPool;
 use crate::GroupLearner;
 use crate::LddBackend;
 use crate::LddOf;
@@ -77,7 +78,12 @@ where
                 storage.len_cached(&todo, &mut len_cache)
             );
 
-            let (todo1, step_deadlocks) = step(storage, lts, relations, &todo, options, timing, &step_progress)?;
+            // The whole step runs on the worker pool: every learning and decision diagram
+            // operation of the step would otherwise be handed to the pool separately, and with
+            // hundreds of transition groups the waiting for those hand-offs dominates.
+            let (todo1, step_deadlocks) = storage
+                .pool()
+                .install(|| step(storage, lts, relations, &todo, options, timing, &step_progress))?;
 
             trace!("todo1 = {}", storage.describe(&todo1));
 
