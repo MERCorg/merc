@@ -1334,7 +1334,6 @@ name = "merc_data"
 version = "4.0.0"
 dependencies = [
  "ahash",
- "delegate",
  "merc_aterm",
  "merc_macros",
  "merc_number",
@@ -1432,7 +1431,6 @@ name = "merc_lps"
 version = "3.0.0"
 dependencies = [
  "ahash",
- "delegate",
  "itertools 0.15.0",
  "log",
  "merc_aterm",
@@ -1504,7 +1502,6 @@ dependencies = [
 name = "merc_pbes"
 version = "3.0.0"
 dependencies = [
- "delegate",
  "ena",
  "log",
  "merc_aterm",

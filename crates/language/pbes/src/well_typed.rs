@@ -5,7 +5,6 @@ use std::fmt;
 use std::ops::ControlFlow;
 
 use merc_aterm::ATermRef;
-use merc_aterm::Symb;
 use merc_aterm::Term;
 use merc_data::DataExpressionKind;
 use merc_data::DataExpressionRef;
@@ -194,7 +193,7 @@ impl Checker<'_> {
                 }
                 PbesKind::Instantiation(instantiation) => {
                     self.check_instantiation(location, &instantiation)?;
-                    for argument in list_elements(Term::copy(&instantiation).arg(1)) {
+                    for argument in list_elements(ATermRef::from(instantiation.copy()).arg(1)) {
                         data.try_visit(&DataExpressionRef::from(argument), scope)?;
                     }
                 }
@@ -232,7 +231,7 @@ impl Checker<'_> {
             });
         };
 
-        let arguments = list_elements(Term::copy(instantiation).arg(1));
+        let arguments = list_elements(ATermRef::from(instantiation.copy()).arg(1));
         let parameters = declaration.parameters().to_vec();
         let matches = arguments.len() == parameters.len()
             && arguments.iter().zip(parameters.iter()).all(|(argument, parameter)| {

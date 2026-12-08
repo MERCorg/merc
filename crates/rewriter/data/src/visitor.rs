@@ -1,8 +1,6 @@
 use std::convert::Infallible;
 use std::ops::ControlFlow;
 
-use merc_aterm::Symb;
-use merc_aterm::Term;
 use merc_utilities::Step;
 use merc_utilities::Visit;
 
