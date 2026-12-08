@@ -45,6 +45,8 @@ fn is_constant(id: ffi::BDD) -> bool {
 ///
 /// Sylvan uses complemented edges, so negation is constant time. Equal functions are equal nodes, so
 /// [`PartialEq`] and [`Hash`] are constant time, as is [`Ord`], which orders by node and has no further meaning.
+///
+/// Cloning or dropping a `Bdd` that is not a constant blocks in the same way as an [`Ldd`](crate::Ldd), see there.
 #[derive(Debug, Hash, PartialEq, Eq, PartialOrd, Ord)]
 pub struct Bdd {
     id: ffi::BDD,
@@ -232,6 +234,9 @@ impl Bdd {
 
     /// Returns `self[var ↦ replacement]` for every pair, substituted simultaneously.
     pub fn compose(&self, substitution: &[(Var, &Bdd)]) -> Bdd {
+        for &(var, _) in substitution {
+            check_var(var);
+        }
         run(|| {
             // SAFETY: The map is protected while it is built and used, and the replacements by their handles.
             unsafe {
@@ -267,12 +272,14 @@ impl Bdd {
     /// Returns the number of nodes of the diagram.
     pub fn node_count(&self) -> usize {
         // A constant owns no reference, so it can outlive Sylvan, whose node table `mtbdd_nodecount` reads even for
-        // a constant. Sylvan counts the constant as one leaf.
+        // a constant leaf. Sylvan counts the constant as one leaf.
         if is_constant(self.id) {
             return 1;
         }
 
-        // SAFETY: Protected by `self`, which keeps Sylvan running, and counting does not allocate.
+        // SAFETY: Protected by `self`, which keeps Sylvan running. Counting creates no nodes, so it starts no garbage
+        // collection, and it marks the visited nodes in a bitmap of this thread (`nodes_scratch`) instead of in the
+        // nodes, so concurrent lookups in the node table and concurrent counts are unaffected.
         unsafe { ffi::mtbdd_nodecount(self.id) }
     }
 

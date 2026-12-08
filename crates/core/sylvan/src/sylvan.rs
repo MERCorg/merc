@@ -95,7 +95,14 @@ fn stop_if_unused() {
     };
 
     // SAFETY: Reading the reference tables is allowed while no operation runs, see above.
-    let references = unsafe { ffi::lddmc_count_refs() + ffi::mtbdd_count_refs() };
+    //
+    // The protected pointers are counted as well.
+    let references = unsafe {
+        ffi::lddmc_count_refs()
+            + ffi::mtbdd_count_refs()
+            + ffi::lddmc_count_protected()
+            + ffi::mtbdd_count_protected()
+    };
     if references > 0 {
         // Without operations, an existing set is the only way to obtain another one.
         log::warn!("{references} Sylvan set(s) outlive the last Sylvan handle, so Sylvan keeps running");

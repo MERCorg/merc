@@ -14,6 +14,14 @@ pub(crate) const LDD_TRUE: ffi::MDD = 1;
 /// A set of vectors of equal length, or a meta description, as a protected node in the Sylvan table.
 ///
 /// Equal sets are equal nodes, so [`PartialEq`] and [`Hash`] are constant time.
+///
+/// # Blocking
+///
+/// Cloning or dropping a set that is not a constant changes Sylvan's reference table. On a thread outside Lace that
+/// takes the lock that operations from outside Lace share, so it waits until the operation, or the whole
+/// [`Sylvan::enter`](crate::Sylvan::enter), [`Sylvan::join`](crate::Sylvan::join) or [`Ldd::saturate`] call, of another
+/// thread has finished. Code that runs on a worker, such as the closure of `enter` or a callback of saturation, must
+/// therefore not wait for an outside thread that clones or drops a set: the two deadlock.
 #[derive(Debug, Hash, PartialEq, Eq)]
 pub struct Ldd {
     pub(crate) id: ffi::MDD,
@@ -122,13 +130,15 @@ impl Ldd {
 
     /// Returns the number of nodes of the diagram.
     pub fn node_count(&self) -> usize {
-        // A constant owns no reference, so it can outlive Sylvan, whose node table `lddmc_nodecount` reads even for
-        // a constant.
+        // A constant owns no reference, so it can outlive Sylvan. `lddmc_nodecount` returns 0 for it, but only after
+        // sizing its traversal bitmap from the node table, which no longer exists then.
         if self.id <= LDD_TRUE {
             return 0;
         }
 
-        // SAFETY: Protected by `self`, which keeps Sylvan running.
+        // SAFETY: Protected by `self`, which keeps Sylvan running. Counting creates no nodes, so it starts no garbage
+        // collection, and it marks the visited nodes in a bitmap of this thread (`nodes_scratch`) instead of in the
+        // nodes, so concurrent lookups in the node table and concurrent counts are unaffected.
         unsafe { ffi::lddmc_nodecount(self.id) }
     }
 
