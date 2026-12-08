@@ -1,6 +1,3 @@
-//! Raising: the inverse of lowering, turning a [DataExpression] back into the syntax tree that
-//! denotes it, so that it can be printed as mCRL2 text.
-
 use std::fmt;
 
 use merc_aterm::ATerm;
@@ -12,6 +9,8 @@ use merc_data::ContainerSortKind;
 use merc_data::DataExpression;
 use merc_data::DataExpressionKind;
 use merc_data::DataExpressionRef;
+use merc_data::DataVariable;
+use merc_data::Mcrl2DataSpecification;
 use merc_data::SortArrow;
 use merc_data::SortCons;
 use merc_data::SortExpression as DataSortExpression;
@@ -49,9 +48,9 @@ use crate::system_symbols::MOST_SIGNIFICANT_DIGIT;
 use crate::system_symbols::MOST_SIGNIFICANT_DIGIT_NAT;
 use crate::system_symbols::POS2NAT;
 
-/// Displays a data expression as mCRL2 text: numbers are decoded, the system defined operators
-/// are printed infix or prefix, and only the parentheses that their precedence requires are
-/// written. See [raise_data_expression] and [DataExpr::pretty].
+/// Displays a data expression as specification text: numbers are decoded, the system defined
+/// operators are printed infix or prefix, and only the parentheses that their precedence requires
+/// are written. See [raise_data_expression] and [DataExpr::pretty].
 ///
 /// The [Display](fmt::Display) of [DataExpression] itself prints the term structure instead.
 pub struct Pretty<'a>(pub DataExpressionRef<'a>);
@@ -64,11 +63,81 @@ impl<'a> From<&'a DataExpression> for Pretty<'a> {
 
 impl fmt::Display for Pretty<'_> {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        write!(f, "{}", raise_data_expression(&self.0.protect()))
+        write!(f, "{}", raise_data_expression(&self.0.protect()).pretty())
     }
 }
 
-/// Raises a data expression to the syntax tree that denotes it, undoing what lowering encodes:
+/// Displays a lowered data specification as specification text, with its sorts, expressions and
+/// equations raised as by [raise_sort] and [Pretty]. Every equation is preceded by the `var`
+/// section that declares its variables, shared by consecutive equations over the same variables.
+///
+/// The [Debug](fmt::Debug) of [Mcrl2DataSpecification] itself prints the lowered terms instead.
+pub struct PrettyDataSpecification<'a>(pub &'a Mcrl2DataSpecification);
+
+impl fmt::Display for PrettyDataSpecification<'_> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let data = self.0;
+        if !data.sorts().is_empty() || !data.aliases().is_empty() {
+            writeln!(f, "sort")?;
+            for sort in data.sorts() {
+                writeln!(f, "    {};", raise_sort(&sort.clone().into()))?;
+            }
+            for alias in data.aliases() {
+                writeln!(
+                    f,
+                    "    {} = {};",
+                    raise_sort(&alias.name().protect().into()),
+                    raise_sort(&alias.reference().protect())
+                )?;
+            }
+            writeln!(f)?;
+        }
+
+        for (keyword, symbols) in [("cons", data.constructors()), ("map", data.mappings())] {
+            if !symbols.is_empty() {
+                writeln!(f, "{keyword}")?;
+                for symbol in symbols {
+                    writeln!(f, "    {}: {};", symbol.name(), raise_sort(&symbol.sort().protect()))?;
+                }
+                writeln!(f)?;
+            }
+        }
+
+        let mut declared: Option<Vec<DataVariable>> = None;
+        for equation in data.equations() {
+            let variables: Vec<DataVariable> = equation.variables().iter().collect();
+            if declared.as_ref() != Some(&variables) {
+                if !variables.is_empty() {
+                    writeln!(f, "var")?;
+                    for variable in &variables {
+                        writeln!(
+                            f,
+                            "    {}: {};",
+                            variable.name(),
+                            raise_sort(&variable.sort().protect())
+                        )?;
+                    }
+                }
+                writeln!(f, "eqn")?;
+                declared = Some(variables);
+            }
+
+            write!(f, "    ")?;
+            if let Some(condition) = equation.condition() {
+                write!(f, "{} -> ", Pretty(condition))?;
+            }
+            writeln!(f, "{} = {};", Pretty(equation.lhs()), Pretty(equation.rhs()))?;
+        }
+        if declared.is_some() {
+            writeln!(f)?;
+        }
+
+        Ok(())
+    }
+}
+
+/// Raises a data expression to the syntax tree that denotes it, so that it can be printed as
+/// specification text. This is the inverse of lowering, undoing what it encodes:
 /// numbers become literals, applications of the system defined operators become operator nodes,
 /// and lists of constructors become list and set literals. The result has no spans.
 pub fn raise_data_expression(expr: &DataExpression) -> DataExpr {
