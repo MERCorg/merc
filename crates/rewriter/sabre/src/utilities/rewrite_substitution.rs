@@ -138,6 +138,56 @@ impl RewriteSubstitution for SliceSubstitution<'_> {
     }
 }
 
+/// The substitution `sigma` with the variables of `shadowed` removed from its domain, for
+/// applying `sigma` in the scope of a binder of those variables, where they are not free.
+///
+/// # Postconditions
+///
+/// - [`Self::get`] returns `None` for a variable in `shadowed`, and is `sigma.get` otherwise.
+/// - [`Self::for_each_binding`] reports exactly the bindings of `sigma` whose variable is not in
+///   `shadowed`.
+/// - [`Self::range`] is the range of `sigma`, which over-approximates the range of this
+///   substitution by the variables in the images of shadowed variables.
+pub struct Shadowed<'a, S: RewriteSubstitution + ?Sized> {
+    sigma: &'a S,
+    shadowed: &'a [DataVariable],
+}
+
+impl<'a, S: RewriteSubstitution + ?Sized> Shadowed<'a, S> {
+    pub fn new(sigma: &'a S, shadowed: &'a [DataVariable]) -> Self {
+        Shadowed { sigma, shadowed }
+    }
+
+    fn is_shadowed(&self, variable: &DataVariableRef<'_>) -> bool {
+        self.shadowed.iter().any(|shadowed| shadowed.copy() == *variable)
+    }
+}
+
+impl<S: RewriteSubstitution + ?Sized> RewriteSubstitution for Shadowed<'_, S> {
+    fn is_empty(&self) -> bool {
+        self.sigma.is_empty()
+    }
+
+    fn get<'a>(&'a self, variable: &DataVariableRef<'_>) -> Option<DataExpressionRef<'a>> {
+        if self.is_shadowed(variable) {
+            return None;
+        }
+        self.sigma.get(variable)
+    }
+
+    fn for_each_binding(&self, f: &mut dyn FnMut(&DataVariableRef<'_>, &DataExpressionRef<'_>)) {
+        self.sigma.for_each_binding(&mut |variable, image| {
+            if !self.is_shadowed(variable) {
+                f(variable, image);
+            }
+        });
+    }
+
+    fn range(&self) -> Cow<'_, AHashSet<DataVariable>> {
+        self.sigma.range()
+    }
+}
+
 /// Replaces every free variable of `t` by its image under `sigma`.
 ///
 /// The result is not normalised: rewrite rules can fire across the substitution boundary, so

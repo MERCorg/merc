@@ -6,6 +6,7 @@ use ahash::HashMapExt;
 
 use merc_data::DataExpression;
 use merc_data::DataVariable;
+use merc_data::collect_variables;
 use merc_sabre::Condition;
 use merc_sabre::InnermostRewriter;
 use merc_sabre::NaiveRewriter;
@@ -15,6 +16,12 @@ use merc_sabre::Rule;
 use merc_sabre::SabreRewriter;
 use merc_sabre::test_utility::create_rewrite_rule;
 use merc_sabre::utilities::EmptySubstitution;
+use merc_sabre::utilities::RewriteSubstitution;
+use merc_sabre::utilities::Shadowed;
+use merc_sabre::utilities::apply_substitution;
+use merc_utilities::random_test;
+use rand::RngExt;
+use rand::rngs::StdRng;
 
 /// Parses `input` treating every name in `variables` as a variable.
 fn term(input: &str, variables: &[&str]) -> DataExpression {
@@ -236,4 +243,121 @@ fn test_condition_depends_on_substituted_subterm() {
         &substitution(&[("y", "b")]),
         &term("f(b)", &[]),
     );
+}
+
+/// The names from which [random_shadowed] draws its variables.
+const NAMES: [&str; 5] = ["x", "y", "z", "u", "v"];
+
+/// A random substitution over [NAMES] whose images are `a` or `f(w)` for a variable `w`, and a
+/// random subset of [NAMES] to shadow.
+fn random_shadowed(rng: &mut StdRng) -> (HashMap<DataVariable, DataExpression>, Vec<DataVariable>) {
+    let mut sigma = HashMap::new();
+    let mut shadowed = Vec::new();
+    for name in NAMES {
+        if rng.random_bool(0.6) {
+            let image = if rng.random_bool(0.5) {
+                term("a", &[])
+            } else {
+                let w = NAMES[rng.random_range(0..NAMES.len())];
+                term(&format!("f({w})"), &[w])
+            };
+            sigma.insert(DataVariable::new(name), image);
+        }
+        if rng.random_bool(0.4) {
+            shadowed.push(DataVariable::new(name));
+        }
+    }
+    (sigma, shadowed)
+}
+
+/// Asserts the postconditions of [Shadowed] for `sigma` with `shadowed` removed from its domain.
+fn assert_shadowed_postconditions(sigma: &HashMap<DataVariable, DataExpression>, shadowed: &[DataVariable]) {
+    let restricted = Shadowed::new(sigma, shadowed);
+
+    // `get` is `sigma.get` outside of `shadowed`, and `None` on it.
+    for name in NAMES {
+        let variable = DataVariable::new(name);
+        let expected = if shadowed.contains(&variable) {
+            None
+        } else {
+            sigma.get(&variable).cloned()
+        };
+        assert_eq!(restricted.get(&variable.copy()).map(|image| image.protect()), expected);
+    }
+
+    // `for_each_binding` reports exactly the bindings of `sigma` outside of `shadowed`.
+    let mut reported: HashMap<DataVariable, DataExpression> = HashMap::new();
+    restricted.for_each_binding(&mut |variable, image| {
+        reported.insert(variable.protect(), image.protect());
+    });
+    let expected: HashMap<DataVariable, DataExpression> = sigma
+        .iter()
+        .filter(|(variable, _)| !shadowed.contains(variable))
+        .map(|(variable, image)| (variable.clone(), image.clone()))
+        .collect();
+    assert_eq!(reported, expected);
+
+    // `is_empty` may only hold when no variable has an image.
+    if restricted.is_empty() {
+        assert!(expected.is_empty());
+    }
+
+    // `range` contains every variable in an image; no image here is a bare variable.
+    let range = restricted.range();
+    for image in expected.values() {
+        let mut variables = AHashSet::new();
+        collect_variables(image, &mut variables);
+        assert!(
+            variables.is_subset(&range),
+            "{variables:?} is not in the range {range:?}"
+        );
+    }
+}
+
+#[test]
+#[cfg_attr(miri, ignore)] // Test is too slow under miri
+fn test_shadowed_removes_exactly_the_shadowed_variables() {
+    random_test(200, |rng| {
+        let (sigma, shadowed) = random_shadowed(rng);
+        assert_shadowed_postconditions(&sigma, &shadowed);
+
+        // Shadowing again removes the union of both sets.
+        let (_, more) = random_shadowed(rng);
+        let both: Vec<DataVariable> = shadowed.iter().chain(&more).cloned().collect();
+        let inner = Shadowed::new(&sigma, &shadowed);
+        let nested = Shadowed::new(&inner, &more);
+        let flat = Shadowed::new(&sigma, &both);
+        for name in NAMES {
+            let variable = DataVariable::new(name);
+            assert_eq!(nested.get(&variable.copy()), flat.get(&variable.copy()));
+        }
+    });
+}
+
+#[test]
+fn test_shadowed_variable_is_not_substituted() {
+    let sigma = substitution(&[("x", "a"), ("y", "b")]);
+    let shadowed = [DataVariable::new("x")];
+    assert_shadowed_postconditions(&sigma, &shadowed);
+
+    assert_eq!(
+        apply_substitution(&term("f(x, y)", &["x", "y"]), &Shadowed::new(&sigma, &shadowed)),
+        term("f(x, b)", &["x"])
+    );
+}
+
+/// Rewriting under a shadowed substitution leaves the shadowed variable free.
+#[test]
+#[cfg_attr(miri, ignore)] // Test is too slow under miri
+fn test_rewrite_under_shadowed_substitution() {
+    let spec = plus_spec();
+    let sigma = substitution(&[("x", "s(zero)"), ("y", "zero")]);
+    let shadowed = [DataVariable::new("x")];
+    let input = term("plus(x, y)", &["x", "y"]);
+    let expected = term("x", &["x"]);
+
+    let sigma = Shadowed::new(&sigma, &shadowed);
+    assert_eq!(InnermostRewriter::new(&spec).rewrite_with(&input, &sigma), expected);
+    assert_eq!(SabreRewriter::new(&spec).rewrite_with(&input, &sigma), expected);
+    assert_eq!(NaiveRewriter::new(&spec).rewrite_with(&input, &sigma), expected);
 }

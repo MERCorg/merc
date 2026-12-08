@@ -2,6 +2,7 @@ use log::debug;
 use merc_data::DataExpression;
 use merc_data::DataVariable;
 use merc_data::Mcrl2DataSpecification;
+use merc_sabre::utilities::Shadowed;
 use merc_sabre::utilities::SliceSubstitution;
 use merc_sabre::utilities::apply_substitution;
 use merc_utilities::MercError;
@@ -41,12 +42,21 @@ pub fn instantiate_global_variables(
 
     let variables = std::mem::take(&mut lps.global_variables);
     let sigma = SliceSubstitution::new(&variables, &values);
+
+    // In a summand the process parameters and summation variables bind their names, so a global
+    // variable that one of them shadows is not substituted there.
+    let in_summands = Shadowed::new(&sigma, &lps.process_parameters);
     for summand in &mut lps.action_summands {
-        map_action_summand(summand, &|expression| apply_substitution(expression, &sigma));
+        map_action_summand(summand, |bound, expression| {
+            apply_substitution(expression, &Shadowed::new(&in_summands, bound))
+        });
     }
     for summand in &mut lps.deadlock_summands {
-        map_deadlock_summand(summand, &|expression| apply_substitution(expression, &sigma));
+        map_deadlock_summand(summand, |bound, expression| {
+            apply_substitution(expression, &Shadowed::new(&in_summands, bound))
+        });
     }
+
     for value in &mut lps.initial_state {
         *value = apply_substitution(value, &sigma);
     }

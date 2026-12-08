@@ -1,37 +1,53 @@
 use merc_data::DataExpression;
+use merc_data::DataVariable;
 
 use crate::Action;
 use crate::ActionSummand;
 use crate::DeadlockSummand;
 use crate::MultiAction;
 
-/// Applies `f` to every data expression of `summand`.
-pub(super) fn map_action_summand<F>(summand: &mut ActionSummand, f: &F)
+/// Applies `f` to every data expression of `summand`, in the order: the condition, the next
+/// state, the action arguments and the time. The first argument of `f` is the summation variables
+/// of `summand`, which are bound in every one of them.
+pub(super) fn map_action_summand<F>(summand: &mut ActionSummand, mut f: F)
 where
-    F: Fn(&DataExpression) -> DataExpression,
+    F: FnMut(&[DataVariable], &DataExpression) -> DataExpression,
 {
-    summand.condition = f(&summand.condition);
-    let MultiAction { actions, time } = &mut summand.action;
+    let ActionSummand {
+        summation_variables,
+        condition,
+        action: MultiAction { actions, time },
+        next_state,
+    } = summand;
+
+    *condition = f(summation_variables, condition);
+    for value in next_state.iter_mut().flatten() {
+        *value = f(summation_variables, value);
+    }
     for Action { arguments, .. } in actions {
         for argument in arguments {
-            *argument = f(argument);
+            *argument = f(summation_variables, argument);
         }
     }
     if let Some(time) = time {
-        *time = f(time);
-    }
-    for value in summand.next_state.iter_mut().flatten() {
-        *value = f(value);
+        *time = f(summation_variables, time);
     }
 }
 
-/// Applies `f` to every data expression of `summand`.
-pub(super) fn map_deadlock_summand<F>(summand: &mut DeadlockSummand, f: &F)
+/// Applies `f` to every data expression of `summand`, in the order: the condition and the time.
+/// The first argument of `f` is the summation variables of `summand`, which are bound in both.
+pub(super) fn map_deadlock_summand<F>(summand: &mut DeadlockSummand, mut f: F)
 where
-    F: Fn(&DataExpression) -> DataExpression,
+    F: FnMut(&[DataVariable], &DataExpression) -> DataExpression,
 {
-    summand.condition = f(&summand.condition);
-    if let Some(time) = &mut summand.time {
-        *time = f(time);
+    let DeadlockSummand {
+        summation_variables,
+        condition,
+        time,
+    } = summand;
+
+    *condition = f(summation_variables, condition);
+    if let Some(time) = time {
+        *time = f(summation_variables, time);
     }
 }

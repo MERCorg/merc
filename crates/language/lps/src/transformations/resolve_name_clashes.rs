@@ -42,7 +42,7 @@ pub fn resolve_name_clashes(
         if !old.is_empty() {
             let images: Vec<DataExpression> = new.iter().cloned().map(DataExpression::from).collect();
             let sigma = SliceSubstitution::new(&old, &images);
-            map_action_summand(summand, &|expression| apply_substitution(expression, &sigma));
+            map_action_summand(summand, |_, expression| apply_substitution(expression, &sigma));
         }
         renamings.push(new.into_iter().zip(old).collect());
     }
@@ -51,7 +51,7 @@ pub fn resolve_name_clashes(
         if !old.is_empty() {
             let images: Vec<DataExpression> = new.iter().cloned().map(DataExpression::from).collect();
             let sigma = SliceSubstitution::new(&old, &images);
-            map_deadlock_summand(summand, &|expression| apply_substitution(expression, &sigma));
+            map_deadlock_summand(summand, |_, expression| apply_substitution(expression, &sigma));
         }
     }
 

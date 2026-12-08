@@ -11,6 +11,8 @@ use merc_sabre::DataRewriter;
 use merc_sabre::RewriteEngine;
 
 use crate::LinearProcessSpecification;
+use crate::transformations::map_summand::map_action_summand;
+use crate::transformations::map_summand::map_deadlock_summand;
 
 /// Replaces every maximal closed application in the summands by a variable that does not occur in
 /// `lps` yet, returning the normal forms of these variables.
@@ -26,21 +28,10 @@ pub fn replace_constants_by_variables(
     };
 
     for summand in &mut lps.action_summands {
-        summand.condition = replacer.replace(&summand.condition);
-        for value in summand.next_state.iter_mut().flatten() {
-            *value = replacer.replace(value);
-        }
-        for action in &mut summand.action.actions {
-            for argument in &mut action.arguments {
-                *argument = replacer.replace(argument);
-            }
-        }
-        if let Some(time) = &mut summand.action.time {
-            *time = replacer.replace(time);
-        }
+        map_action_summand(summand, |_, expression| replacer.replace(expression));
     }
     for summand in &mut lps.deadlock_summands {
-        summand.condition = replacer.replace(&summand.condition);
+        map_deadlock_summand(summand, |_, expression| replacer.replace(expression));
     }
 
     let assignments = replacer.assignments;
