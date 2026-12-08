@@ -81,10 +81,12 @@ fn container_kind(operator: ComplexSort) -> ContainerSortKind {
     }
 }
 
-/// Widens `term` of sort `from` to the sort `to` in the number lattice
-/// `Pos <= Nat <= Int <= Real`, one [widen_one_step] at a time.
+/// Widens `term` of the number sort `from` to the number sort `to`, one [widen_one_step] at a
+/// time.
 ///
-/// Requires `from <= to`; otherwise it does not terminate or panics on `Real`.
+/// Requires `from` to be a subsort of `to` in
+/// [SortInterner::partial_cmp](merc_typecheck::internal::SortInterner::partial_cmp); otherwise it
+/// does not terminate or panics on `Real`.
 fn numeric_coerce(mut term: DataExpression, from: Sort, to: Sort, encoding: NumberEncoding) -> DataExpression {
     let mut current = from;
 
@@ -95,7 +97,7 @@ fn numeric_coerce(mut term: DataExpression, from: Sort, to: Sort, encoding: Numb
     term
 }
 
-/// Widens `term` of sort `from` one step up the number lattice, returning the
+/// Widens `term` of the number sort `from` to its nearest strict supersort, returning the
 /// wrapped term and its new sort.
 ///
 /// Each step applies a constructor rather than a conversion mapping, so `Pos`

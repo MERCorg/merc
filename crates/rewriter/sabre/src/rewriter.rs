@@ -1,7 +1,5 @@
 use crate::InnermostRewriter;
 use merc_data::DataExpression;
-// TODO: need a merc_rewrite? crate to link both the sabre rewriter and other rewriters.
-// use crate::InnermostCompilingRewriter;
 use crate::NaiveRewriter;
 use crate::RewriteEngine;
 use crate::RewriteSpecification;
@@ -16,8 +14,6 @@ pub enum Rewriter {
     /// An innermost rewriter that uses set automata for efficient matching.
     #[default]
     Innermost,
-    // /// A variant of innermost that generates Rust code for the rewrite rules and compiles it to a dynamic library.
-    // InnermostCompiling,
     /// A set automaton-based rewriter that applies rules outermost.
     Sabre,
 }
