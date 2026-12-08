@@ -10,6 +10,12 @@ use merc_data::SortExpression;
 use merc_data::collect_variables;
 use merc_data::is_bool_literal;
 use merc_lowering::Pretty;
+use merc_lowering::PrettyDataSpecification;
+use merc_lowering::raise_data_expression;
+use merc_lowering::raise_sort;
+use merc_syntax::DataExprKind;
+use merc_syntax::Fixity;
+use merc_syntax::Operator;
 
 /// An action label declaration `a: D₁ # … # Dₙ`.
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
@@ -138,7 +144,7 @@ impl fmt::Display for ActionLabel {
         write!(f, "{}", self.name.value())?;
 
         if !self.sorts.is_empty() {
-            write!(f, ": {}", self.sorts.iter().format(" # "))?;
+            write!(f, ": {}", self.sorts.iter().map(raise_sort).format(" # "))?;
         }
 
         Ok(())
@@ -185,9 +191,9 @@ impl fmt::Display for DeadlockSummand {
 
 impl fmt::Display for LinearProcessSpecification {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        write!(f, "{}", self.data_specification)?;
+        write!(f, "{}", PrettyDataSpecification(&self.data_specification))?;
         if !self.action_labels.is_empty() {
-            writeln!(f, "act {};", self.action_labels.iter().format(", "))?;
+            writeln!(f, "act {};", self.action_labels.iter().format("; "))?;
         }
         if !self.global_variables.is_empty() {
             writeln!(f, "glob {};", Variables(&self.global_variables))?;
@@ -262,7 +268,7 @@ impl fmt::Display for Guard<'_> {
             write!(f, "sum {}. ", Variables(self.summation_variables))?;
         }
         if !is_bool_literal(self.condition, true) {
-            write!(f, "{} -> ", Pretty::from(self.condition))?;
+            write!(f, "{} -> ", Unit(self.condition))?;
         }
         Ok(())
     }
@@ -274,8 +280,25 @@ struct Time<'a>(Option<&'a DataExpression>);
 impl fmt::Display for Time<'_> {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self.0 {
-            Some(time) => write!(f, " @ {}", Pretty::from(time)),
+            Some(time) => write!(f, " @ {}", Unit(time)),
             None => Ok(()),
+        }
+    }
+}
+
+/// A data expression as a `DataExprUnit`, as the condition of a summand and a time stamp have to
+/// be: between parentheses unless it is a primary expression, an application or a function update.
+struct Unit<'a>(&'a DataExpression);
+
+impl fmt::Display for Unit<'_> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let expr = raise_data_expression(self.0);
+        let unit = matches!(expr.node.fixity(), Fixity::Primary | Fixity::Postfix(_))
+            && !matches!(expr.node, DataExprKind::Whr { .. });
+        if unit {
+            write!(f, "{}", expr.pretty())
+        } else {
+            write!(f, "({})", expr.pretty())
         }
     }
 }
@@ -291,7 +314,7 @@ impl fmt::Display for Variables<'_> {
             self.0.iter().format_with(", ", |variable, f| f(&format_args!(
                 "{}: {}",
                 variable.name(),
-                variable.sort()
+                raise_sort(&variable.sort().protect())
             )))
         )
     }
