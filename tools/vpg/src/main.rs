@@ -15,15 +15,16 @@ use merc_lts::LtsFormat;
 use merc_lts::guess_lts_format_from_extension;
 use merc_lts::read_aut;
 use merc_lts::write_aut;
+use merc_symbolic::BddBackend;
+use merc_symbolic::OxiddArgs;
+use merc_symbolic::WithBddBackend;
 use merc_vpg::Projected;
 use merc_vpg::ProjectedLts;
 use merc_vpg::Solver;
 use merc_vpg::project_feature_transition_system_iter;
 use merc_vpg::solve_priority_promotion;
 use merc_vpg::verify_solution;
-use oxidd::BooleanFunction;
 
-use merc_symbolic::BddOps;
 use merc_symbolic::CubeIterAll;
 use merc_symbolic::FormatConfig;
 use merc_syntax::UntypedStateFrmSpec;
@@ -57,10 +58,6 @@ use merc_vpg::verify_variability_product_zielonka_solution;
 use merc_vpg::write_pg;
 use merc_vpg::write_vpg;
 
-/// Default node capacity for the Oxidd decision diagram manager. The choice
-/// for this value is fairly arbitrary.
-const DEFAULT_OXIDD_NODE_CAPACITY: usize = 2028;
-
 /// A command line tool for variability parity games
 #[derive(clap::Parser, Debug)]
 #[command(arg_required_else_help = true)]
@@ -74,14 +71,8 @@ struct Cli {
     #[arg(long, global = true)]
     timings: bool,
 
-    #[arg(long, global = true, default_value_t = 1)]
-    oxidd_workers: u32,
-
-    #[arg(long, global = true, default_value_t = DEFAULT_OXIDD_NODE_CAPACITY)]
-    oxidd_node_capacity: usize,
-
-    #[arg(long, global = true)]
-    oxidd_cache_capacity: Option<usize>,
+    #[command(flatten)]
+    oxidd: OxiddArgs,
 
     #[command(subcommand)]
     commands: Option<Commands>,
@@ -252,19 +243,35 @@ fn main() -> ExitCode {
 }
 
 fn handle_command(cli: &Cli, timing: &mut Timing) -> Result<(), MercError> {
-    if let Some(command) = &cli.commands {
-        match command {
-            Commands::Solve(args) => handle_solve(cli, args, timing)?,
-            Commands::Reachable(args) => handle_reachable(cli, args, timing)?,
-            Commands::Project(args) => handle_project_fts(cli, args, timing)?,
-            Commands::ProjectVpg(args) => handle_project_vpg(cli, args, timing)?,
-            Commands::Translate(args) => handle_translate(args)?,
-            Commands::TranslateVpg(args) => handle_translate_vpg(cli, args)?,
-            Commands::Display(args) => handle_display(cli, args, timing)?,
+    match &cli.commands {
+        // Translating a plain transition system builds no decision diagram.
+        Some(Commands::Translate(args)) => handle_translate(args),
+        Some(command) => cli.oxidd.with_bdd_backend(RunCommand { command, timing }),
+        None => Ok(()),
+    }
+}
+
+/// Runs a command on the BDD backend of `--backend`.
+struct RunCommand<'a> {
+    command: &'a Commands,
+    timing: &'a mut Timing,
+}
+
+impl WithBddBackend for RunCommand<'_> {
+    type Output = ();
+
+    fn run<B: BddBackend>(self, new_bdd: &dyn Fn() -> B) -> Result<(), MercError> {
+        let timing = self.timing;
+        match self.command {
+            Commands::Solve(args) => handle_solve(new_bdd, args, timing),
+            Commands::Reachable(args) => handle_reachable(new_bdd, args, timing),
+            Commands::Project(args) => handle_project_fts(&new_bdd(), args, timing),
+            Commands::ProjectVpg(args) => handle_project_vpg(&new_bdd(), args, timing),
+            Commands::Translate(args) => handle_translate(args),
+            Commands::TranslateVpg(args) => handle_translate_vpg(&new_bdd(), args),
+            Commands::Display(args) => handle_display(new_bdd, args, timing),
         }
     }
-
-    Ok(())
 }
 
 /// Handle the `solve` subcommand.
@@ -272,7 +279,11 @@ fn handle_command(cli: &Cli, timing: &mut Timing) -> Result<(), MercError> {
 /// Reads either a standard parity game (PG) or a variability parity game (VPG)
 /// based on the provided format or filename extension, then solves it using
 /// Zielonka's algorithm.
-fn handle_solve(cli: &Cli, args: &SolveArgs, timing: &mut Timing) -> Result<(), MercError> {
+fn handle_solve<B: BddBackend>(
+    new_bdd: &dyn Fn() -> B,
+    args: &SolveArgs,
+    timing: &mut Timing,
+) -> Result<(), MercError> {
     let path = Path::new(&args.filename);
     let mut file = File::open(path)?;
     let format = guess_format_from_extension(path, args.format)
@@ -303,15 +314,9 @@ fn handle_solve(cli: &Cli, args: &SolveArgs, timing: &mut Timing) -> Result<(), 
         }
     } else {
         // Read and solve a variability parity game.
-        let manager_ref = oxidd::bdd::new_manager(
-            cli.oxidd_node_capacity,
-            cli.oxidd_cache_capacity.unwrap_or(cli.oxidd_node_capacity),
-            cli.oxidd_workers,
-        );
+        let backend = new_bdd();
 
-        let game = timing.measure("read_vpg", || -> Result<_, MercError> {
-            read_vpg(&manager_ref, &mut file)
-        })?;
+        let game = timing.measure("read_vpg", || -> Result<_, MercError> { read_vpg(&backend, &mut file) })?;
 
         let game = if !game.is_vpg_total()? {
             info!("Making the VPG total...");
@@ -349,18 +354,18 @@ fn handle_solve(cli: &Cli, args: &SolveArgs, timing: &mut Timing) -> Result<(), 
             } else {
                 let solutions = solve_variability_zielonka(&game, args.vpg_solver, false)?;
                 for (index, w) in solutions.iter().enumerate() {
-                    for entry in CubeIterAll::new(&manager_ref, game.configuration(), game.variables()) {
+                    for entry in CubeIterAll::new(&backend, game.configuration(), game.variables()) {
                         let config = entry?;
-                        let config_function = manager_ref.cube(game.variables(), &config)?;
+                        let config_function = backend.cube(game.variables(), &config)?;
 
-                        // `and` can fail to allocate, so compute the filtered vertices up front
+                        // `intersects` can fail to allocate, so compute the filtered vertices up front
                         // (propagating the error with `?`) rather than inside the `.filter`
                         // closure, which cannot return a `Result`.
                         let vertices = w
                             .iter() // Do not use iter_vertices because the first one is the initial vertex only
                             .take(if args.full_solution { usize::MAX } else { 1 }) // Take only first if we don't want full solution
-                            .filter_map(|(v, config)| match config.and(&config_function) {
-                                Ok(intersection) => intersection.satisfiable().then_some(Ok(v)),
+                            .filter_map(|(v, config)| match backend.intersects(config, &config_function) {
+                                Ok(intersects) => intersects.then_some(Ok(v)),
                                 Err(err) => Some(Err(err)),
                             })
                             .collect::<Result<Vec<_>, _>>()?;
@@ -389,7 +394,11 @@ fn handle_solve(cli: &Cli, args: &SolveArgs, timing: &mut Timing) -> Result<(), 
 ///
 /// Reads a PG or VPG, computes its reachable part, and writes it to `output`.
 /// Also logs the vertex index mapping to aid inspection.
-fn handle_reachable(cli: &Cli, args: &ReachableArgs, timing: &mut Timing) -> Result<(), MercError> {
+fn handle_reachable<B: BddBackend>(
+    new_bdd: &dyn Fn() -> B,
+    args: &ReachableArgs,
+    timing: &mut Timing,
+) -> Result<(), MercError> {
     let path = Path::new(&args.filename);
     let format = guess_format_from_extension(path, args.format)
         .ok_or_else(|| format!("Unknown parity game file format for '{}'.", path.display()))?;
@@ -409,13 +418,9 @@ fn handle_reachable(cli: &Cli, args: &ReachableArgs, timing: &mut Timing) -> Res
             write_pg(&mut output_file, &reachable_game)?;
         }
         ParityGameFormat::VPG => {
-            let manager_ref = oxidd::bdd::new_manager(
-                cli.oxidd_node_capacity,
-                cli.oxidd_cache_capacity.unwrap_or(cli.oxidd_node_capacity),
-                cli.oxidd_workers,
-            );
+            let backend = new_bdd();
 
-            let game = timing.measure("read_vpg", || read_vpg(&manager_ref, &mut file))?;
+            let game = timing.measure("read_vpg", || read_vpg(&backend, &mut file))?;
             let (reachable_game, mapping) = timing.measure("compute_reachable_vpg", || compute_reachable(&game));
 
             for (old_index, new_index) in mapping.iter().enumerate() {
@@ -432,7 +437,7 @@ fn handle_reachable(cli: &Cli, args: &ReachableArgs, timing: &mut Timing) -> Res
 }
 
 /// Projects a feature transition system to a set of transition systems and writes them to output.
-fn handle_project_fts(cli: &Cli, args: &ProjectArgs, timing: &mut Timing) -> Result<(), MercError> {
+fn handle_project_fts<B: BddBackend>(backend: &B, args: &ProjectArgs, timing: &mut Timing) -> Result<(), MercError> {
     let format = guess_lts_format_from_extension(&args.filename, args.format).ok_or_else(|| {
         format!(
             "Unknown featured transition system format for '{}'.",
@@ -446,13 +451,6 @@ fn handle_project_fts(cli: &Cli, args: &ProjectArgs, timing: &mut Timing) -> Res
         ));
     }
 
-    // Read and solve a variability parity game.
-    let manager_ref = oxidd::bdd::new_manager(
-        cli.oxidd_node_capacity,
-        cli.oxidd_cache_capacity.unwrap_or(cli.oxidd_node_capacity),
-        cli.oxidd_workers,
-    );
-
     // Read feature diagram
     let mut feature_diagram_file = File::open(&args.feature_diagram_filename).map_err(|e| {
         MercError::from(format!(
@@ -461,15 +459,15 @@ fn handle_project_fts(cli: &Cli, args: &ProjectArgs, timing: &mut Timing) -> Res
             e
         ))
     })?;
-    let feature_diagram = FeatureDiagram::from_reader(&manager_ref, &mut feature_diagram_file)?;
+    let feature_diagram = FeatureDiagram::from_reader(backend, &mut feature_diagram_file)?;
     debug!("Feature diagram {:?}", feature_diagram);
 
     // Read the feature transition system.
     let mut fts_file = File::open(&args.filename)?;
-    let fts = read_fts(&manager_ref, &mut fts_file, feature_diagram.features().clone())?;
+    let fts = read_fts(backend, &mut fts_file, feature_diagram.features().clone())?;
     let output_path = Path::new(&args.output);
 
-    for result in project_feature_transition_system_iter(&manager_ref, &fts, &feature_diagram, timing) {
+    for result in project_feature_transition_system_iter(backend, &fts, &feature_diagram, timing) {
         let (ProjectedLts { bits, bdd: _, lts }, _) = result?;
 
         let extension = output_path.extension().ok_or("Missing extension on output file")?;
@@ -492,7 +490,7 @@ fn handle_project_fts(cli: &Cli, args: &ProjectArgs, timing: &mut Timing) -> Res
 }
 
 /// Compute all the projections of a variability parity game and write them to output.
-fn handle_project_vpg(cli: &Cli, args: &ProjectVpgArgs, timing: &mut Timing) -> Result<(), MercError> {
+fn handle_project_vpg<B: BddBackend>(backend: &B, args: &ProjectVpgArgs, timing: &mut Timing) -> Result<(), MercError> {
     let format = guess_format_from_extension(&args.filename, args.format)
         .ok_or_else(|| format!("Unknown parity game file format for '{}'.", args.filename.display()))?;
 
@@ -504,13 +502,7 @@ fn handle_project_vpg(cli: &Cli, args: &ProjectVpgArgs, timing: &mut Timing) -> 
     }
 
     // Read the variability parity game.
-    let manager_ref = oxidd::bdd::new_manager(
-        cli.oxidd_node_capacity,
-        cli.oxidd_cache_capacity.unwrap_or(cli.oxidd_node_capacity),
-        cli.oxidd_workers,
-    );
-
-    let vpg = timing.measure("read_vpg", || read_vpg(&manager_ref, &mut file))?;
+    let vpg = timing.measure("read_vpg", || read_vpg(backend, &mut file))?;
     let output_path = Path::new(&args.output);
 
     for result in project_variability_parity_games_iter(&vpg, timing) {
@@ -592,13 +584,7 @@ fn handle_translate(args: &TranslateArgs) -> Result<(), MercError> {
 ///
 /// Translates a feature diagram, a feature transition system (FTS), and a modal
 /// formula into a variability parity game.
-fn handle_translate_vpg(cli: &Cli, args: &TranslateVpgArgs) -> Result<(), MercError> {
-    let manager_ref = oxidd::bdd::new_manager(
-        cli.oxidd_node_capacity,
-        cli.oxidd_cache_capacity.unwrap_or(cli.oxidd_node_capacity),
-        cli.oxidd_workers,
-    );
-
+fn handle_translate_vpg<B: BddBackend>(backend: &B, args: &TranslateVpgArgs) -> Result<(), MercError> {
     // Read feature diagram
     let mut feature_diagram_file = File::open(&args.feature_diagram_filename).map_err(|e| {
         MercError::from(format!(
@@ -607,7 +593,7 @@ fn handle_translate_vpg(cli: &Cli, args: &TranslateVpgArgs) -> Result<(), MercEr
             e
         ))
     })?;
-    let feature_diagram = FeatureDiagram::from_reader(&manager_ref, &mut feature_diagram_file)?;
+    let feature_diagram = FeatureDiagram::from_reader(backend, &mut feature_diagram_file)?;
 
     // Read FTS
     let mut fts_file = File::open(&args.fts_filename).map_err(|e| {
@@ -617,7 +603,7 @@ fn handle_translate_vpg(cli: &Cli, args: &TranslateVpgArgs) -> Result<(), MercEr
             e
         ))
     })?;
-    let fts = read_fts(&manager_ref, &mut fts_file, feature_diagram.features().clone())?;
+    let fts = read_fts(backend, &mut fts_file, feature_diagram.features().clone())?;
 
     // `translate_vpg` type checks the formula itself, with or without `act`/data declarations: a
     // formula with none is checked leniently, as "simple actions" (see
@@ -630,7 +616,7 @@ fn handle_translate_vpg(cli: &Cli, args: &TranslateVpgArgs) -> Result<(), MercEr
         ))
     })?)?;
 
-    let vpg = translate_vpg(&manager_ref, &fts, &feature_diagram, formula_spec)?;
+    let vpg = translate_vpg(backend, &fts, &feature_diagram, formula_spec)?;
     let mut output_file = File::create(&args.output)?;
     write_vpg(&mut output_file, &vpg)?;
 
@@ -641,7 +627,11 @@ fn handle_translate_vpg(cli: &Cli, args: &TranslateVpgArgs) -> Result<(), MercEr
 ///
 /// Reads a PG or VPG and writes a Graphviz `.dot` representation to `output`.
 /// If the `dot` tool is available, also generates a PDF (`output.pdf`).
-fn handle_display(cli: &Cli, args: &DisplayArgs, timing: &mut Timing) -> Result<(), MercError> {
+fn handle_display<B: BddBackend>(
+    new_bdd: &dyn Fn() -> B,
+    args: &DisplayArgs,
+    timing: &mut Timing,
+) -> Result<(), MercError> {
     let path = Path::new(&args.filename);
     let mut file = File::open(path)?;
     let format = guess_format_from_extension(path, args.format)
@@ -655,13 +645,9 @@ fn handle_display(cli: &Cli, args: &DisplayArgs, timing: &mut Timing) -> Result<
         write!(&mut output_file, "{}", PgDot::new(&game))?;
     } else {
         // Read and display a variability parity game.
-        let manager_ref = oxidd::bdd::new_manager(
-            cli.oxidd_node_capacity,
-            cli.oxidd_cache_capacity.unwrap_or(cli.oxidd_node_capacity),
-            cli.oxidd_workers,
-        );
+        let backend = new_bdd();
 
-        let game = timing.measure("read_vpg", || read_vpg(&manager_ref, &mut file))?;
+        let game = timing.measure("read_vpg", || read_vpg(&backend, &mut file))?;
 
         let mut output_file = File::create(&args.output)?;
         write!(&mut output_file, "{}", VpgDot::new(&game))?;

@@ -91,6 +91,27 @@ pub trait BddOps: Sync {
     /// rather than `0..num_vars()`.
     fn num_vars(&self) -> VarNo;
 
+    /// Returns `a ∧ b ∧ c`. A backend can avoid turning the intermediate `a ∧ b` into a [`BddOps::Bdd`].
+    fn and3(&self, a: &Self::Bdd, b: &Self::Bdd, c: &Self::Bdd) -> Result<Self::Bdd, MercError> {
+        self.and(&self.and(a, b)?, c)
+    }
+
+    /// Returns `a ∧ (b ⟹ c)`. A backend can avoid turning the intermediate `b ⟹ c` into a [`BddOps::Bdd`].
+    fn and_imp(&self, a: &Self::Bdd, b: &Self::Bdd, c: &Self::Bdd) -> Result<Self::Bdd, MercError> {
+        self.and(a, &self.imp(b, c)?)
+    }
+
+    /// Returns true iff `a ∧ b` is satisfiable. A backend can avoid turning `a ∧ b` into a [`BddOps::Bdd`].
+    fn intersects(&self, a: &Self::Bdd, b: &Self::Bdd) -> Result<bool, MercError> {
+        Ok(!self.is_false(&self.and(a, b)?))
+    }
+
+    /// Returns true iff `a ⟹ b` is valid, that is `a ∧ ¬b` is unsatisfiable. A backend can avoid turning
+    /// `a ∧ ¬b` into a [`BddOps::Bdd`].
+    fn is_subset(&self, a: &Self::Bdd, b: &Self::Bdd) -> Result<bool, MercError> {
+        Ok(self.is_false(&self.diff(a, b)?))
+    }
+
     /// Returns `f` restricted to the assignment of the cube `cube`, a conjunction of literals: the cofactor
     /// of `f` for that assignment, which no longer depends on the variables of the cube.
     fn restrict(&self, f: &Self::Bdd, cube: &Self::Bdd) -> Result<Self::Bdd, MercError> {
@@ -238,6 +259,22 @@ impl<T: BddOps + ?Sized> BddOps for &T {
 
     fn num_vars(&self) -> VarNo {
         (**self).num_vars()
+    }
+
+    fn and3(&self, a: &Self::Bdd, b: &Self::Bdd, c: &Self::Bdd) -> Result<Self::Bdd, MercError> {
+        (**self).and3(a, b, c)
+    }
+
+    fn and_imp(&self, a: &Self::Bdd, b: &Self::Bdd, c: &Self::Bdd) -> Result<Self::Bdd, MercError> {
+        (**self).and_imp(a, b, c)
+    }
+
+    fn intersects(&self, a: &Self::Bdd, b: &Self::Bdd) -> Result<bool, MercError> {
+        (**self).intersects(a, b)
+    }
+
+    fn is_subset(&self, a: &Self::Bdd, b: &Self::Bdd) -> Result<bool, MercError> {
+        (**self).is_subset(a, b)
     }
 
     fn restrict(&self, f: &Self::Bdd, cube: &Self::Bdd) -> Result<Self::Bdd, MercError> {

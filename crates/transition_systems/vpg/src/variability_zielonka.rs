@@ -377,8 +377,7 @@ impl<'a, B: BddBackend> VariabilityZielonkaSolver<'a, B> {
             "{indent}zielonka_family_opt(gamma \\ alpha) |alpha| = {}",
             alpha.number_of_non_empty()
         );
-        let (omega1_0, omega1_1) =
-            self.zielonka_family_optimised(gamma.clone().minus(&alpha)?, depth + 1)?;
+        let (omega1_0, omega1_1) = self.zielonka_family_optimised(gamma.clone().minus(&alpha)?, depth + 1)?;
 
         // omega_prime[not_x] restricted to (gamma \ C)
         let C_restricted = self.game.backend().diff(self.universe(), &C)?;
@@ -417,8 +416,7 @@ impl<'a, B: BddBackend> VariabilityZielonkaSolver<'a, B> {
             let gamma_restricted = gamma.minus_function(&C1_restricted)?;
 
             debug!("{indent}zielonka_family_opt((gamma | C') \\ alpha')");
-            let (omega2_0, omega2_1) =
-                self.zielonka_family_optimised(gamma_restricted.minus(&alpha1)?, depth + 1)?;
+            let (omega2_0, omega2_1) = self.zielonka_family_optimised(gamma_restricted.minus(&alpha1)?, depth + 1)?;
 
             // 18. omega'_x := omega'_x\C' cup alpha\C' cup omega''_x
             // 19. omega_not_x := omega'_not_x\C' cup omega''_x cup beta
@@ -477,7 +475,7 @@ impl<'a, B: BddBackend> VariabilityZielonkaSolver<'a, B> {
 
                 // For every v \in Ew do
                 for (v, edge_configuration) in predecessors.predecessors(w) {
-                    let mut a = ops.and(&ops.and(&gamma[v], &A[w])?, edge_configuration)?;
+                    let mut a = ops.and3(&gamma[v], &A[w], edge_configuration)?;
 
                     if !ops.is_false(&a) {
                         // 7. if v in V_\alpha
@@ -487,19 +485,25 @@ impl<'a, B: BddBackend> VariabilityZielonkaSolver<'a, B> {
                         } else {
                             // 10. a := gamma(v)
                             a = gamma[v].clone();
+                            debug_assert!(
+                                ops.is_subset(&a, universe)?,
+                                "gamma(v) should only contain configurations of the universe"
+                            );
+
                             // 11. for w' \in vE such that gamma(v) && theta(v, w') && \gamma(w') != \emptyset do
                             for edge_w1 in game.outgoing_edges(v) {
                                 let enabled = ops.and(edge_w1.label(), &gamma[edge_w1.to()])?;
 
-                                if !ops.is_false(&ops.and(&gamma[v], &enabled)?) {
-                                    // 12. a := a && ((C \ (theta(v, w') && \gamma(w'))) \cup A(w'))
-                                    a = ops.and(&a, &ops.or(&ops.diff(universe, &enabled)?, &A[edge_w1.to()])?)?;
+                                if ops.intersects(&gamma[v], &enabled)? {
+                                    // 12. a := a && ((C \ (theta(v, w') && \gamma(w'))) \cup A(w')), which is
+                                    // a && (theta(v, w') && gamma(w') => A(w')) since a is contained in C.
+                                    a = ops.and_imp(&a, &enabled, &A[edge_w1.to()])?;
                                 }
                             }
                         }
 
                         // 15. a \ A(v) != \emptyset
-                        if !ops.is_false(&ops.diff(&a, &A[v])?) {
+                        if !ops.is_subset(&a, &A[v])? {
                             // 16. A(v) := A(v) \cup a
                             let update = ops.or(&A[v], &a)?;
                             A.set(ops, v, update);

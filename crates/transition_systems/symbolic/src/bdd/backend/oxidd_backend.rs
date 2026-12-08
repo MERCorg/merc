@@ -15,6 +15,9 @@ use oxidd::Substitution;
 use oxidd::VarNo;
 use oxidd::bdd::BDDFunction;
 use oxidd::bdd::BDDManagerRef;
+use oxidd_core::function::EdgeOfFunc;
+use oxidd_core::util::EdgeDropGuard;
+use oxidd_core::util::Ref;
 use oxidd_dump::Visualizer;
 use oxidd_rules_bdd::simple::BDDTerminal;
 
@@ -40,7 +43,16 @@ struct OxiddBddOps<'a, 'id: 'a> {
 
 /// Returns true iff `f` is the given terminal.
 fn is_terminal(manager: &BddManager<'_>, f: &BDDFunction, terminal: BDDTerminal) -> bool {
-    match manager.get_node(f.as_edge(manager)) {
+    is_terminal_edge(manager, f.as_edge(manager), terminal)
+}
+
+/// Returns true iff `edge` is the given terminal.
+fn is_terminal_edge<'id>(
+    manager: &BddManager<'id>,
+    edge: Ref<'_, EdgeOfFunc<'id, BDDFunction>>,
+    terminal: BDDTerminal,
+) -> bool {
+    match manager.get_node(edge) {
         Node::Terminal(t) => t == terminal,
         Node::Inner(_) => false,
     }
@@ -168,6 +180,37 @@ impl BddOps for OxiddBddOps<'_, '_> {
         ))
     }
 
+    fn and3(&self, a: &BDDFunction, b: &BDDFunction, c: &BDDFunction) -> Result<BDDFunction, MercError> {
+        let m = self.manager;
+        let ab = EdgeDropGuard::new(m, BDDFunction::and_edge(m, a.as_edge(m), b.as_edge(m))?);
+        Ok(BDDFunction::from_edge(
+            m,
+            BDDFunction::and_edge(m, ab.borrowed(), c.as_edge(m))?,
+        ))
+    }
+
+    fn and_imp(&self, a: &BDDFunction, b: &BDDFunction, c: &BDDFunction) -> Result<BDDFunction, MercError> {
+        let m = self.manager;
+        let bc = EdgeDropGuard::new(m, BDDFunction::imp_edge(m, b.as_edge(m), c.as_edge(m))?);
+        Ok(BDDFunction::from_edge(
+            m,
+            BDDFunction::and_edge(m, a.as_edge(m), bc.borrowed())?,
+        ))
+    }
+
+    fn intersects(&self, a: &BDDFunction, b: &BDDFunction) -> Result<bool, MercError> {
+        let m = self.manager;
+        let ab = EdgeDropGuard::new(m, BDDFunction::and_edge(m, a.as_edge(m), b.as_edge(m))?);
+        Ok(!is_terminal_edge(m, ab.borrowed(), BDDTerminal::False))
+    }
+
+    fn is_subset(&self, a: &BDDFunction, b: &BDDFunction) -> Result<bool, MercError> {
+        let m = self.manager;
+        // `b < a` is `¬b ∧ a`.
+        let diff = EdgeDropGuard::new(m, BDDFunction::imp_strict_edge(m, b.as_edge(m), a.as_edge(m))?);
+        Ok(is_terminal_edge(m, diff.borrowed(), BDDTerminal::False))
+    }
+
     fn var_to_level(&self, var: VarNo) -> LevelNo {
         self.manager.var_to_level(var)
     }
@@ -250,6 +293,22 @@ impl BddOps for BDDManagerRef {
         replacements: &[BDDFunction],
     ) -> Result<BDDFunction, MercError> {
         with_ops(self, |ops| ops.substitute(f, vars, replacements))
+    }
+
+    fn and3(&self, a: &BDDFunction, b: &BDDFunction, c: &BDDFunction) -> Result<BDDFunction, MercError> {
+        with_ops(self, |ops| ops.and3(a, b, c))
+    }
+
+    fn and_imp(&self, a: &BDDFunction, b: &BDDFunction, c: &BDDFunction) -> Result<BDDFunction, MercError> {
+        with_ops(self, |ops| ops.and_imp(a, b, c))
+    }
+
+    fn intersects(&self, a: &BDDFunction, b: &BDDFunction) -> Result<bool, MercError> {
+        with_ops(self, |ops| ops.intersects(a, b))
+    }
+
+    fn is_subset(&self, a: &BDDFunction, b: &BDDFunction) -> Result<bool, MercError> {
+        with_ops(self, |ops| ops.is_subset(a, b))
     }
 
     fn restrict(&self, f: &BDDFunction, cube: &BDDFunction) -> Result<BDDFunction, MercError> {
