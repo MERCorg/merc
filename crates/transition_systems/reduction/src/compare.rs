@@ -185,56 +185,58 @@ mod tests {
             let lts1 = random_lts::<String, _>(rng, 100, 3);
             let lts2 = random_lts::<String, _>(rng, 100, 3);
 
-            // All weak bisimulation variants should agree on whether two LTSs are equivalent
-            let weak_bisim = compare_lts(
-                compare::Equivalence::WeakBisim,
-                lts1.clone(),
-                lts2.clone(),
-                false,
-                false,
-                &timing,
-            )
-            .0;
-            let weak_bisim_parallel = compare_lts(
-                compare::Equivalence::WeakBisimParallel,
-                lts1.clone(),
-                lts2.clone(),
-                false,
-                false,
-                &timing,
-            )
-            .0;
-            let weak_bisim_sigref = compare_lts(
-                compare::Equivalence::WeakBisimSigref,
-                lts1.clone(),
-                lts2.clone(),
-                false,
-                false,
-                &timing,
-            )
-            .0;
-            let weak_bisim_sigref_naive = compare_lts(
-                compare::Equivalence::WeakBisimSigrefNaive,
-                lts1.clone(),
-                lts2.clone(),
-                false,
-                false,
-                &timing,
-            )
-            .0;
+            for preprocess in [false, true] {
+                // All weak bisimulation variants should agree on whether two LTSs are equivalent
+                let weak_bisim = compare_lts(
+                    compare::Equivalence::WeakBisim,
+                    lts1.clone(),
+                    lts2.clone(),
+                    preprocess,
+                    false,
+                    &timing,
+                )
+                .0;
+                let weak_bisim_parallel = compare_lts(
+                    compare::Equivalence::WeakBisimParallel,
+                    lts1.clone(),
+                    lts2.clone(),
+                    preprocess,
+                    false,
+                    &timing,
+                )
+                .0;
+                let weak_bisim_sigref = compare_lts(
+                    compare::Equivalence::WeakBisimSigref,
+                    lts1.clone(),
+                    lts2.clone(),
+                    preprocess,
+                    false,
+                    &timing,
+                )
+                .0;
+                let weak_bisim_sigref_naive = compare_lts(
+                    compare::Equivalence::WeakBisimSigrefNaive,
+                    lts1.clone(),
+                    lts2.clone(),
+                    preprocess,
+                    false,
+                    &timing,
+                )
+                .0;
 
-            assert_eq!(
-                weak_bisim, weak_bisim_parallel,
-                "WeakBisim and WeakBisimParallel should agree"
-            );
-            assert_eq!(
-                weak_bisim, weak_bisim_sigref,
-                "WeakBisim and WeakBisimSigref should agree"
-            );
-            assert_eq!(
-                weak_bisim, weak_bisim_sigref_naive,
-                "WeakBisim and WeakBisimSigrefNaive should agree"
-            );
+                assert_eq!(
+                    weak_bisim, weak_bisim_parallel,
+                    "WeakBisim and WeakBisimParallel should agree (preprocess {preprocess})"
+                );
+                assert_eq!(
+                    weak_bisim, weak_bisim_sigref,
+                    "WeakBisim and WeakBisimSigref should agree (preprocess {preprocess})"
+                );
+                assert_eq!(
+                    weak_bisim, weak_bisim_sigref_naive,
+                    "WeakBisim and WeakBisimSigrefNaive should agree (preprocess {preprocess})"
+                );
+            }
         })
     }
 
@@ -246,56 +248,58 @@ mod tests {
             let lts1 = random_lts::<String, _>(rng, 100, 3);
             let lts2 = random_lts::<String, _>(rng, 100, 3);
 
-            // All weak bisimulation divergence-preserving variants should agree
-            let weak_bisim_dp = compare_lts(
-                compare::Equivalence::WeakBisimDivergencePreserving,
-                lts1.clone(),
-                lts2.clone(),
-                false,
-                false,
-                &timing,
-            )
-            .0;
-            let weak_bisim_dp_parallel = compare_lts(
-                compare::Equivalence::WeakBisimParallelDivergencePreserving,
-                lts1.clone(),
-                lts2.clone(),
-                false,
-                false,
-                &timing,
-            )
-            .0;
-            let weak_bisim_dp_sigref = compare_lts(
-                compare::Equivalence::WeakBisimSigrefDivergencePreserving,
-                lts1.clone(),
-                lts2.clone(),
-                false,
-                false,
-                &timing,
-            )
-            .0;
-            let weak_bisim_dp_sigref_naive = compare_lts(
-                compare::Equivalence::WeakBisimSigrefNaiveDivergencePreserving,
-                lts1.clone(),
-                lts2.clone(),
-                false,
-                false,
-                &timing,
-            )
-            .0;
+            for preprocess in [false, true] {
+                // All weak bisimulation divergence-preserving variants should agree
+                let weak_bisim_dp = compare_lts(
+                    compare::Equivalence::WeakBisimDivergencePreserving,
+                    lts1.clone(),
+                    lts2.clone(),
+                    preprocess,
+                    false,
+                    &timing,
+                )
+                .0;
+                let weak_bisim_dp_parallel = compare_lts(
+                    compare::Equivalence::WeakBisimParallelDivergencePreserving,
+                    lts1.clone(),
+                    lts2.clone(),
+                    preprocess,
+                    false,
+                    &timing,
+                )
+                .0;
+                let weak_bisim_dp_sigref = compare_lts(
+                    compare::Equivalence::WeakBisimSigrefDivergencePreserving,
+                    lts1.clone(),
+                    lts2.clone(),
+                    preprocess,
+                    false,
+                    &timing,
+                )
+                .0;
+                let weak_bisim_dp_sigref_naive = compare_lts(
+                    compare::Equivalence::WeakBisimSigrefNaiveDivergencePreserving,
+                    lts1.clone(),
+                    lts2.clone(),
+                    preprocess,
+                    false,
+                    &timing,
+                )
+                .0;
 
-            assert_eq!(
-                weak_bisim_dp, weak_bisim_dp_parallel,
-                "WeakBisimDivergencePreserving and WeakBisimParallelDivergencePreserving should agree"
-            );
-            assert_eq!(
-                weak_bisim_dp, weak_bisim_dp_sigref,
-                "WeakBisimDivergencePreserving and WeakBisimSigrefDivergencePreserving should agree"
-            );
-            assert_eq!(
-                weak_bisim_dp, weak_bisim_dp_sigref_naive,
-                "WeakBisimDivergencePreserving and WeakBisimSigrefNaiveDivergencePreserving should agree"
-            );
+                assert_eq!(
+                    weak_bisim_dp, weak_bisim_dp_parallel,
+                    "WeakBisimDivergencePreserving and WeakBisimParallelDivergencePreserving should agree (preprocess {preprocess})"
+                );
+                assert_eq!(
+                    weak_bisim_dp, weak_bisim_dp_sigref,
+                    "WeakBisimDivergencePreserving and WeakBisimSigrefDivergencePreserving should agree (preprocess {preprocess})"
+                );
+                assert_eq!(
+                    weak_bisim_dp, weak_bisim_dp_sigref_naive,
+                    "WeakBisimDivergencePreserving and WeakBisimSigrefNaiveDivergencePreserving should agree (preprocess {preprocess})"
+                );
+            }
         })
     }
 
