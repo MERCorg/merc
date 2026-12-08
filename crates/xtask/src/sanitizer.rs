@@ -78,3 +78,45 @@ pub(crate) fn thread_sanitizer(mut arguments: Vec<String>) -> Result<(), Box<dyn
 
     Ok(())
 }
+
+/// Runs the given cargo command with UndefinedBehaviorSanitizer enabled for the C and C++
+/// code, and the undefined behaviour checks of the standard library enabled for Rust.
+///
+/// Rust has no UBSan instrumentation of its own, so the UBSan runtime is linked by using the
+/// C++ compiler (`CXX`, defaulting to `c++`) as the linker. This makes the runtime match the
+/// compiler that instrumented the C and C++ code, both for clang and gcc. Any reported error
+/// that is not suppressed aborts the program; suppressions only apply to recoverable checks,
+/// so `halt_on_error` is used instead of `-fno-sanitize-recover`.
+pub(crate) fn undefined_behaviour_sanitizer(mut arguments: Vec<String>) -> Result<(), Box<dyn Error>> {
+    // Only the target artifacts must be linked with the sanitizer runtime, not build scripts.
+    add_target_flag(&mut arguments);
+
+    let linker = std::env::var("CXX").unwrap_or_else(|_| "c++".to_string());
+
+    // Clang adds its (static) runtime for `-fsanitize=undefined`, but gcc omits `-lubsan`
+    // because rustc links with `-nodefaultlibs`, so it must be linked explicitly.
+    let is_clang = cmd!(&linker, "--version").read()?.contains("clang");
+    let runtime = if is_clang { "-fsanitize=undefined" } else { "-lubsan" };
+    let rustflags = format!("-Zub-checks=yes -Clinker={linker} -Clink-arg=-Wl,--no-as-needed -Clink-arg={runtime}");
+    let cflags = "-fsanitize=undefined -fno-omit-frame-pointer";
+
+    let undefined_behaviour_sanitizer_suppress =
+        Path::new(env!("CARGO_MANIFEST_DIR")).join("data/undefined_behaviour_sanitizer.suppress");
+
+    cmd("cargo", arguments)
+        .env(
+            "UBSAN_OPTIONS",
+            format!(
+                "print_stacktrace=1:halt_on_error=1:suppressions={}",
+                undefined_behaviour_sanitizer_suppress.to_string_lossy()
+            ),
+        )
+        .env("RUSTFLAGS", &rustflags)
+        .env("RUSTDOCFLAGS", &rustflags)
+        .env("CFLAGS", cflags)
+        .env("CXXFLAGS", cflags)
+        .run()?;
+    println!("ok.");
+
+    Ok(())
+}

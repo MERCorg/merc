@@ -17,17 +17,34 @@ jobs:
   test:
     runs-on: ubuntu-24.04
 
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - compiler: clang
+            cc: clang
+            cxx: clang++
+          - compiler: gcc
+            cc: gcc
+            cxx: g++
+
+    name: test (${{ matrix.compiler }})
+
+    env:
+      CC: ${{ matrix.cc }}
+      CXX: ${{ matrix.cxx }}
+
     steps:          
     - name: Cache APT packages
       uses: actions/cache@v6
       with:
         path: /var/cache/apt/archives/*.deb
-        key: apt-${{ runner.os }}-llvm-fontconfig-freetype-v1
+        key: apt-${{ runner.os }}-llvm-clang-fontconfig-freetype-v1
 
     - name: Install Ubuntu Dependencies
       run: |
         sudo apt-get update
-        sudo apt-get install -y llvm libfontconfig1-dev libfreetype6-dev
+        sudo apt-get install -y llvm clang libfontconfig1-dev libfreetype6-dev
 
     - name: Setup sccache
       uses: mozilla-actions/sccache-action@v0.0.11

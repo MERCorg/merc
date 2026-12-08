@@ -66,7 +66,8 @@ where
     // Saturation protects `set`, so borrowing it needs no reference of its own.
     let set = ManuallyDrop::new(Ldd { id: set });
     match catch_unwind(AssertUnwindSafe(|| (context.relation)(index, &set))) {
-        // Hand the reference of the relation over to saturation.
+        // Hand the reference of the relation over to saturation, which pushes the relation on the stack of the worker
+        // and then releases this reference with `lddmc_deref`, see `sylvan_sys_saturate_task` in the wrapper.
         Ok(Ok(relation)) => ManuallyDrop::new(relation).id,
         Ok(Err(error)) => {
             context.fail(Some(error), None);
@@ -111,6 +112,9 @@ impl Ldd {
     /// called concurrently. They must not block on a lock while they apply a Sylvan operation: the operation can
     /// wait for every worker (garbage collection) or run other saturation work, including the callbacks, on the
     /// same thread.
+    ///
+    /// When called from outside Lace, operations, clones and drops of sets on other outside threads wait until
+    /// saturation has finished, so the callbacks must not wait for such a thread, see [`Ldd`#blocking](Ldd#blocking).
     ///
     /// The first error of `relation` stops saturation (the remaining firings do nothing) and is returned; a panic
     /// in a callback is propagated.

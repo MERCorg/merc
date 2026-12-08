@@ -1,0 +1,6 @@
+# UBSAN suppressions file
+
+# Lace's RUN path places a `Task` on the stack (8-byte aligned) and casts it to the task data
+# struct of `lddmc_satcount`, which contains a `long double` result and requires 16-byte
+# alignment. Fixed upstream by aligning `Task` to 16 bytes in lace.h.
+alignment:*lddmc_satcount*
