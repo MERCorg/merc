@@ -205,6 +205,16 @@ pub(crate) fn zielonka(
     recursion_progress: &RecursionProgress,
     attractor_progress: &AttractorProgress,
 ) -> Result<SymbolicSolution, MercError> {
+    #[cfg(debug_assertions)]
+    {
+        let sinks = game.sinks(v, v)?;
+        debug_assert!(
+            sinks.is_empty(),
+            "zielonka: v must be total, but {} vertices have no successor in v",
+            num_vertices(&sinks)
+        );
+    }
+
     recursion_progress.reset();
     zielonka_rec(game, v, 0, recursion_progress, attractor_progress)
 }
