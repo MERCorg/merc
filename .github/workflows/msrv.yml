@@ -45,12 +45,12 @@ jobs:
       run: cargo install cargo-msrv --locked
 
     - name: Test MSRV
-      run: cargo msrv verify --rust-version 1.91.0
+      run: cargo msrv verify --rust-version 1.95.0
       env:        
         RUSTC_WRAPPER: sccache
 
     - name: Test tools/mcrl2 MSRV
-      run: cargo msrv verify --rust-version 1.91.0
+      run: cargo msrv verify --rust-version 1.95.0
       env:        
         RUSTC_WRAPPER: sccache        
       working-directory: tools/mcrl2

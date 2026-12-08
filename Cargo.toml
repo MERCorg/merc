@@ -66,7 +66,7 @@ homepage = "https://mercorg.github.io/merc-website/"
 repository = "https://github.com/MERCorg/merc.git"
 license = "BSL-1.0"
 # This version should not exceed the version supported by kani
-rust-version = "1.91.0"
+rust-version = "1.95.0"
 version = "3.0.0"
 
 [workspace.lints.rust]
@@ -78,8 +78,7 @@ bitvec = "1.1"
 bnum = "0.14"
 bumpalo = "3.20"
 clap = { version = "4.6", features = ["derive"] }
-# Intentionally downgraded to keep the rustc msrv.
-core_affinity2 = "0.15"
+core_affinity2 = "0.16"
 dashmap = { version = "7.0.0-rc2", features = ["inline-more"] }
 delegate = "0.13"
 ena = "0.14"
@@ -96,7 +95,7 @@ oxidd-core = "0.13"
 oxidd-reorder = "0.8"
 oxidd-rules-bdd = "0.13"
 oxidd-rules-ldd = "0.8"
-parking_lot = "0.12"
+parking_lot = "0.13"
 pest = "2.9"
 pest_derive  = "2.9"
 rand = "0.10"
@@ -105,7 +104,7 @@ regex = "1.13"
 rustc-hash = "2.1"
 smallvec = "1.16"
 thiserror = "2.0"
-toml = "1.1"
+toml = "1.2"
 winapi = { version = "0.3", features = ["consoleapi", "wincon"] }
 
 # Used for the compiling rewriter
@@ -120,7 +119,7 @@ mimalloc = "0.1"
 quanta = "0.13"
 streaming-iterator = "0.1"
 thread_local = "1.1"
-tikv-jemallocator = "0.7"
+tikv-jemallocator = "0.8"
 
 # Used in macros
 proc-macro2 = "1.0"
@@ -140,7 +139,7 @@ which = "8.0"
 
 # Used in tests
 indoc  = "2.0"
-test-case  = "3.3"
+test-case  = "3.4"
 test-log = "0.2"
 rustversion = "1.0"
 trybuild = "1.0"

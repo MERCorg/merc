@@ -39,7 +39,7 @@ slint-build = "1.19"
 tiny-skia = "0.12"
 tokio = { version = "1.54", features = ["rt", "macros"] }
 vello = "0.12"
-vello_cpu = "0.4"
+vello_cpu = "0.5"
 wgpu = "30.0"
 
 # Used for benchmarks
