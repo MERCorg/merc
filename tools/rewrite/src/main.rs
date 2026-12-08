@@ -480,7 +480,7 @@ fn run_check(args: CheckArgs) -> Result<(), MercError> {
         let mcrl2_spec = lower_data_specification(&data_spec);
 
         println!("=== Lowered ===\n");
-        println!("{mcrl2_spec}");
+        println!("{mcrl2_spec:?}");
     }
 
     eprintln!("The specification is well-typed.");

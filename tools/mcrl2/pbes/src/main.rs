@@ -119,11 +119,11 @@ enum Commands {
     /// Compute symmetries of a PBES using symmetry detection graph and GAP.
     GraphSymmetry(GraphSymmetryArgs),
     /// Explore a PBES explicitly into a parity game.
-    ExploreExplicit(ExploreExplicitArgs),
+    Explore(ExploreExplicitArgs),
     /// Explore a PBES symbolically using LDD-based reachability.
     ExploreSymbolic(ExploreSymbolicArgs),
     /// Solve a PBES by exploring it into a parity game and solving the game.
-    Solve(SolveArgs),
+    Solve(SolveExplicitArgs),
     /// Solve a PBES symbolically, by exploring it into a symbolic parity game and solving that
     /// with Zielonka's algorithm.
     SolveSymbolic(SolveSymbolicArgs),
@@ -381,7 +381,7 @@ fn parse_grouping(text: &str) -> Result<SummandGrouping, String> {
 }
 
 #[derive(clap::Args, Debug)]
-struct SolveArgs {
+struct SolveExplicitArgs {
     #[command(flatten)]
     input: InputArgs,
 
@@ -401,7 +401,7 @@ fn main() -> ExitCode {
     let mut cli = Cli::parse();
     let threads = cli.oxidd.threads();
     match &mut cli.commands {
-        Some(Commands::ExploreExplicit(args)) => args.explore.threads = threads,
+        Some(Commands::Explore(args)) => args.explore.threads = threads,
         Some(Commands::Solve(args)) => args.explore.threads = threads,
         _ => {}
     }
@@ -439,7 +439,7 @@ fn handle_command(cli: &Cli, timing: &Timing) -> Result<(), MercError> {
             Commands::Print(args) => handle_print(args, timing, preprocess)?,
             Commands::CfgSymmetry(args) => handle_symmetry(args, timing, preprocess)?,
             Commands::GraphSymmetry(args) => handle_graph_symmetry(args, timing, preprocess)?,
-            Commands::ExploreExplicit(args) => handle_explore_explicit(args, cli.rewriter, timing, preprocess)?,
+            Commands::Explore(args) => handle_explore_explicit(args, cli.rewriter, timing, preprocess)?,
             Commands::ExploreSymbolic(args) => handle_explore_symbolic(cli, args, timing, preprocess)?,
             Commands::Solve(args) => handle_solve(args, cli.rewriter, timing, preprocess)?,
             Commands::SolveSymbolic(args) => handle_solve_symbolic(cli, args, timing, preprocess)?,
@@ -954,7 +954,7 @@ where
 /// Handles the solve command, which explores a PBES into a parity game and
 /// solves the game, printing the solution of the initial vertex.
 fn handle_solve(
-    args: &SolveArgs,
+    args: &SolveExplicitArgs,
     rewriter: RewriteStrategy,
     timing: &Timing,
     preprocess: bool,

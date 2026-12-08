@@ -76,10 +76,10 @@ struct Cli {
 
 #[derive(Debug, Subcommand)]
 enum Commands {
-    /// Explores the state space of an LPS symbolically
-    Explore(ExploreArgs),
     /// Explores the state space of an LPS explicitly
-    ExploreExplicit(ExploreExplicitArgs),
+    Explore(ExploreExplicitArgs),
+    /// Explores the state space of an LPS symbolically
+    ExploreSymbolic(ExploreSymbolicArgs),
     /// Prints an LPS as mCRL2 text
     Print(InputArgs),
 }
@@ -110,7 +110,7 @@ impl InputArgs {
 }
 
 #[derive(clap::Args, Debug)]
-struct ExploreArgs {
+struct ExploreSymbolicArgs {
     #[command(flatten)]
     input: InputArgs,
 
@@ -187,7 +187,7 @@ struct ExploreExplicitArgs {
 fn main() -> ExitCode {
     let mut cli = Cli::parse();
     let threads = cli.oxidd.threads();
-    if let Some(Commands::ExploreExplicit(args)) = &mut cli.commands {
+    if let Some(Commands::Explore(args)) = &mut cli.commands {
         args.threads = threads;
     }
 
@@ -217,8 +217,8 @@ fn handle_command(cli: &Cli, timing: &Timing) -> Result<(), MercError> {
 
     if let Some(command) = &cli.commands {
         match command {
-            Commands::Explore(args) => handle_explore(cli, args, timing, preprocess_lps)?,
-            Commands::ExploreExplicit(args) => handle_explore_explicit(args, timing, preprocess_lps, cli.rewriter)?,
+            Commands::ExploreSymbolic(args) => handle_explore_symbolic(cli, args, timing, preprocess_lps)?,
+            Commands::Explore(args) => handle_explore_explicit(args, timing, preprocess_lps, cli.rewriter)?,
             Commands::Print(args) => print!("{}", read_lps(BufReader::new(File::open(&args.filename)?))?),
         }
     }
@@ -227,7 +227,12 @@ fn handle_command(cli: &Cli, timing: &Timing) -> Result<(), MercError> {
 }
 
 /// Handles symbolic exploration of an LPS.
-fn handle_explore(cli: &Cli, args: &ExploreArgs, timing: &Timing, preprocess_lps: bool) -> Result<(), MercError> {
+fn handle_explore_symbolic(
+    cli: &Cli,
+    args: &ExploreSymbolicArgs,
+    timing: &Timing,
+    preprocess_lps: bool,
+) -> Result<(), MercError> {
     let rewriter = cli.rewriter;
     let lps = args.input.read(timing, preprocess_lps, rewriter)?;
 
