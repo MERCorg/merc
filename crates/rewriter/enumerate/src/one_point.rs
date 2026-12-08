@@ -10,7 +10,7 @@ use merc_data::DataExpressionRef;
 use merc_data::DataVariable;
 use merc_data::visit_data_expr;
 use merc_sabre::RewriteEngine;
-use merc_sabre::utilities::SliceSubstitution;
+use merc_sabre::utilities::VecSubstitution;
 use merc_utilities::ChainIter;
 use merc_utilities::ChainStack;
 use merc_utilities::Step;
@@ -29,46 +29,42 @@ use crate::binding::SingleSubstitution;
 /// is a preprocessing step for the caller.
 ///
 /// `condition` is the goal body to search for one-point (dis)equations over
-/// `vars`, rewritten to its residual form in place. `rest` is *not* searched
-/// but still has each eliminated variable's binding substituted in. This is
-/// useful for summands for example. Returns the variables that were not
-/// eliminated, in `vars` order, and the eliminated variables with their values.
+/// `vars`, rewritten to its residual form in place.
 ///
 /// `condition` must already be in normal form, so that the `e` of a matched
 /// equation can be substituted without rewriting it again.
 ///
-/// Returns a tuple containing the remaining variables that were not eliminated
-/// and the eliminated variables with their corresponding values.
+/// Returns the variables that were not eliminated, in `vars` order, and the
+/// substitution of the eliminated variables, in `vars` order, by their values.
+/// Every value is in normal form and mentions none of `vars`, so the caller
+/// applies the substitution with [`RewriteEngine::rewrite_with`] to the other
+/// terms in the scope of `vars`, such as the assignments of a summand.
 pub fn simplify_one_point<R: RewriteEngine>(
     rewriter: &mut R,
     kind: QuantifierKind,
     vars: &[DataVariable],
     condition: &mut DataExpression,
-    rest: &mut [DataExpression],
-) -> (Vec<DataVariable>, Vec<(DataVariable, DataExpression)>) {
+) -> (Vec<DataVariable>, VecSubstitution) {
     let mut arena = BindingArena::default();
     arena.chain.write(|guard| {
-        let (remaining_vars, residual, bindings) =
+        let (remaining, residual, bindings) =
             apply_one_point_rule(rewriter, guard, vars.to_vec(), condition.clone(), kind);
         *condition = residual;
 
         // Every binding's value mentions only variables outside `vars`, so
         // the chain needs no resolving and applies as a plain substitution.
-        let eliminated: Vec<DataVariable> = vars.iter().filter(|v| !remaining_vars.contains(v)).cloned().collect();
-        let values: Vec<DataExpression> = eliminated
+        let eliminated = vars
             .iter()
+            .filter(|v| !remaining.contains(v))
             .map(|v| {
-                BindingArena::lookup(guard, bindings, &v.copy())
+                let value = BindingArena::lookup(guard, bindings, &v.copy())
                     .expect("an eliminated variable is bound")
-                    .protect()
+                    .protect();
+                (v.clone(), value)
             })
             .collect();
-        let substitution = SliceSubstitution::new(&eliminated, &values);
-        for term in rest {
-            *term = rewriter.rewrite_with(term, &substitution);
-        }
 
-        (remaining_vars, eliminated.into_iter().zip(values).collect())
+        (remaining, eliminated)
     })
 }
 

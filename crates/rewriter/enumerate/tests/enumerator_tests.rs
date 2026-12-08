@@ -248,16 +248,12 @@ fn test_simplify_one_point_then_enumerate_normalized_matches_direct_enumeration(
     let b = vars[0].clone();
 
     let mut condition = normalized_body;
-    let mut rest = [DataExpression::from(b.clone())];
-    let (remaining_vars, _) =
-        simplify_one_point(&mut rewriter, QuantifierKind::Exists, &vars, &mut condition, &mut rest);
-    let other = rest[0].clone();
+    let (remaining_vars, eliminated) =
+        simplify_one_point(&mut rewriter, QuantifierKind::Exists, &vars, &mut condition);
+    let other = rewriter.rewrite_with(&DataExpression::from(b.clone()), &eliminated);
 
     let true_literal = merc_data::DataExpression::bool_literal(true);
-    assert_eq!(
-        other, true_literal,
-        "`b`'s eliminated binding must be substituted into every other term, not just `terms[0]`"
-    );
+    assert_eq!(other, true_literal, "`b` must be eliminated with the value `true`");
 
     assert_eq!(
         remaining_vars.iter().map(|v| v.name().to_string()).collect::<Vec<_>>(),

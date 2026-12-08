@@ -1,9 +1,9 @@
-use merc_data::DataExpression;
 use merc_data::DataVariable;
 use merc_data::Mcrl2DataSpecification;
 use merc_sabre::DataRewriter;
 use merc_sabre::RewriteSpecification;
 use merc_sabre::Rewriter;
+use merc_sabre::utilities::VecSubstitution;
 use merc_utilities::MercError;
 
 use crate::LinearProcessSpecification;
@@ -50,7 +50,7 @@ pub const DEFAULT_PREPROCESSING: &[LpsTransformation] = &[
 pub enum AppliedTransformation {
     InstantiateGlobalVariables {
         /// The value that was chosen for every global variable.
-        assignments: Vec<(DataVariable, DataExpression)>,
+        assignments: VecSubstitution,
     },
     OrderSummandVariables,
     ResolveNameClashes {
@@ -60,7 +60,7 @@ pub enum AppliedTransformation {
     OnePointRuleRewrite(OnePointEliminations),
     ReplaceConstantsByVariables {
         /// The normal forms of the variables that were introduced.
-        assignments: Vec<(DataVariable, DataExpression)>,
+        assignments: VecSubstitution,
     },
 }
 
@@ -199,10 +199,15 @@ impl TransformedLps {
 
     /// The normal forms of the variables introduced by every application of
     /// [LpsTransformation::ReplaceConstantsByVariables].
-    pub fn constant_assignments(&self) -> impl Iterator<Item = &(DataVariable, DataExpression)> {
-        self.transformations.iter().flat_map(|applied| match applied {
-            AppliedTransformation::ReplaceConstantsByVariables { assignments } => assignments.as_slice(),
-            _ => &[],
-        })
+    pub fn constant_assignments(&self) -> VecSubstitution {
+        self.transformations
+            .iter()
+            .filter_map(|applied| match applied {
+                AppliedTransformation::ReplaceConstantsByVariables { assignments } => Some(assignments.iter()),
+                _ => None,
+            })
+            .flatten()
+            .map(|(variable, value)| (variable.clone(), value.clone()))
+            .collect()
     }
 }

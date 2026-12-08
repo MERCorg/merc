@@ -272,10 +272,13 @@ fn test_mcrl2_replaced_constants_do_not_clash() {
     }
 
     let lps = preprocess(TransformedLps::new(&lps).unwrap(), DEFAULT_PREPROCESSING).unwrap();
-    assert!(lps.constant_assignments().next().is_some());
+    let constants = lps.constant_assignments();
+    assert!(!constants.is_empty());
     assert!(
-        lps.constant_assignments()
-            .all(|(variable, _)| variable.name() != "@rewr_var0"),
+        constants
+            .variables()
+            .iter()
+            .all(|variable| variable.name() != "@rewr_var0"),
         "a constant reuses the name of a process parameter"
     );
 }
@@ -410,7 +413,7 @@ fn test_instantiating_global_variables_preserves_bound_variables() {
     let (instantiated, assignments) = instantiate_global_variables(lps, &data_specification).unwrap();
     assert!(instantiated.global_variables.is_empty());
     assert_eq!(instantiated.action_summands[0], summand);
-    assert_eq!(instantiated.initial_state, vec![assignments[2].1.clone()]);
+    assert_eq!(instantiated.initial_state, vec![assignments.values()[2].clone()]);
     assert_eq!(
         explore(TransformedLps::new(&instantiated).unwrap(), false).unwrap(),
         (1, 1)
@@ -462,12 +465,12 @@ fn test_replacing_constants_keeps_shared_terms_shared() {
         .transform(LpsTransformation::ReplaceConstantsByVariables)
         .unwrap();
 
-    let assignments: Vec<_> = lps.constant_assignments().cloned().collect();
+    let assignments = lps.constant_assignments();
     assert_eq!(assignments.len(), 1);
-    assert_eq!(assignments[0].1, closed);
+    assert_eq!(assignments.values()[0], closed);
     assert_eq!(
         lps.lps().action_summands[0].next_state[0],
-        Some(term(assignments[0].0.clone().into()))
+        Some(term(assignments.variables()[0].clone().into()))
     );
 }
 
