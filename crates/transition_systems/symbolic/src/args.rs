@@ -40,7 +40,7 @@ mod cli {
         Sylvan,
     }
 
-    /// Code that runs on the backends of `--backend`, see [`OxiddArgs::with_backend`]. A trait, since a closure
+    /// Code that runs on the backends of `--backend`, see [`SymbolicArgs::with_backend`]. A trait, since a closure
     /// cannot be generic over the backend types.
     pub trait WithBackend {
         /// The result of [`WithBackend::run`].
@@ -55,7 +55,7 @@ mod cli {
         ) -> Result<Self::Output, MercError>;
     }
 
-    /// Code that runs on the BDD backend of `--backend` only, see [`OxiddArgs::with_bdd_backend`], so that no LDD
+    /// Code that runs on the BDD backend of `--backend` only, see [`SymbolicArgs::with_bdd_backend`], so that no LDD
     /// manager is created for it.
     pub trait WithBddBackend {
         /// The result of [`WithBddBackend::run`].
@@ -74,11 +74,11 @@ mod cli {
     /// The default memory limit of a decision diagram manager, in gigabytes.
     const DEFAULT_MEMORY_GIB: f64 = 3.0;
 
-    /// Command-line arguments for initialising an oxidd decision diagram manager.
+    /// Command-line arguments for initialising the decision diagram backend.
     #[derive(clap::Args, Debug)]
-    pub struct OxiddArgs {
+    pub struct SymbolicArgs {
         /// Number of worker threads, for the decision diagram manager and for explicit exploration.
-        #[arg(long = "threads", alias = "oxidd-workers", global = true, default_value_t = 1)]
+        #[arg(long = "threads", global = true, default_value_t = 1)]
         threads: u32,
 
         /// The decision diagram library to use for symbolic exploration.
@@ -92,15 +92,15 @@ mod cli {
         memory_gib: f64,
 
         /// Number of inner nodes in millions, overriding the amount derived from `--memory`.
-        #[arg(long = "oxidd-capacity", global = true, value_parser = clap::value_parser!(u64).range(1..))]
+        #[arg(long = "node-capacity", global = true, value_parser = clap::value_parser!(u64).range(1..))]
         capacity: Option<u64>,
 
         /// Number of apply cache entries in millions, overriding the amount derived from `--memory`.
-        #[arg(long = "oxidd-cache-capacity", global = true, value_parser = clap::value_parser!(u64).range(1..))]
+        #[arg(long = "cache-capacity", global = true, value_parser = clap::value_parser!(u64).range(1..))]
         cache_capacity: Option<u64>,
     }
 
-    impl OxiddArgs {
+    impl SymbolicArgs {
         /// The number of worker threads given by `--threads`.
         pub fn threads(&self) -> usize {
             self.threads.max(1) as usize
@@ -126,7 +126,7 @@ mod cli {
         }
 
         /// Runs `code` with the BDD backend of `--backend`, initialised from these arguments, see
-        /// [`OxiddArgs::with_backend`].
+        /// [`SymbolicArgs::with_backend`].
         pub fn with_bdd_backend<C: WithBddBackend>(&self, code: C) -> Result<C::Output, MercError> {
             match self.backend {
                 BackendKind::Oxidd => code.run(&|| self.init_bdd_manager()),
@@ -150,13 +150,13 @@ mod cli {
             }
         }
 
-        /// Initializes an oxidd BDD manager based on these arguments.
+        /// Initializes a BDD backend based on these arguments.
         pub fn init_bdd_manager(&self) -> oxidd::bdd::BDDManagerRef {
             let (nodes, cache) = self.capacities(BDD_TABLE_BYTES);
             oxidd::bdd::new_manager(nodes, cache, self.threads)
         }
 
-        /// Initializes an oxidd LDD manager based on these arguments.
+        /// Initializes an LDD backend based on these arguments.
         pub fn init_ldd_manager(&self) -> oxidd::ldd::LDDManagerRef {
             let (nodes, cache) = self.capacities(LDD_TABLE_BYTES);
             oxidd::ldd::new_manager(nodes, cache, self.threads)

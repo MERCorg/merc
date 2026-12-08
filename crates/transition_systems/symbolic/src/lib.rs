@@ -43,9 +43,9 @@ pub use args::LDD_NODE_CAPACITY;
 #[cfg(feature = "clap")]
 pub use args::MaxIterationsArgs;
 #[cfg(feature = "clap")]
-pub use args::OxiddArgs;
-#[cfg(feature = "clap")]
 pub use args::ReorderArgs;
+#[cfg(feature = "clap")]
+pub use args::SymbolicArgs;
 #[cfg(feature = "clap")]
 pub use args::WithBackend;
 #[cfg(feature = "clap")]
