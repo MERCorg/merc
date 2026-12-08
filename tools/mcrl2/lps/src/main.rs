@@ -240,7 +240,12 @@ fn handle_command(cli: &Cli, timing: &Timing) -> Result<(), MercError> {
 }
 
 /// Handles symbolic exploration of an LPS.
-fn handle_explore_symbolic(cli: &Cli, args: &ExploreArgs, timing: &Timing, preprocess_lps: bool) -> Result<(), MercError> {
+fn handle_explore_symbolic(
+    cli: &Cli,
+    args: &ExploreArgs,
+    timing: &Timing,
+    preprocess_lps: bool,
+) -> Result<(), MercError> {
     let lps = args.input.read(timing, preprocess_lps)?;
     let rewriter = DataRewriter::new(&lps.data_specification(), cli.rewriter)?;
 

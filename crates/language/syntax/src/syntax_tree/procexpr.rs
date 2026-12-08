@@ -216,11 +216,12 @@ impl fmt::Display for ProcessExpr {
             }
             ProcessExprKind::Condition { condition, then, else_ } => {
                 // Wrap the whole conditional so it stays a single unit when it is
-                // an operand of a higher-precedence operator such as sequence.
+                // an operand of a higher-precedence operator such as sequence. The condition
+                // must be a unit, which the display of a data expression always is.
                 if let Some(else_) = else_ {
-                    write!(f, "(({condition}) -> ({then}) <> ({else_}))")
+                    write!(f, "({condition} -> ({then}) <> ({else_}))")
                 } else {
-                    write!(f, "(({condition}) -> ({then}))")
+                    write!(f, "({condition} -> ({then}))")
                 }
             }
             ProcessExprKind::At { expr, operand } => write!(f, "({expr})@({operand})"),

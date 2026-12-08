@@ -212,73 +212,184 @@ impl fmt::Display for DataExprUnaryOp {
     }
 }
 
+impl DataExpr {
+    /// Displays this expression with only the parentheses that the precedence and associativity
+    /// of its operators require, whereas [Display](fmt::Display) parenthesises every operator.
+    pub fn pretty(&self) -> PrettyDataExpr<'_> {
+        PrettyDataExpr(self)
+    }
+}
+
+/// See [DataExpr::pretty].
+pub struct PrettyDataExpr<'a>(&'a DataExpr);
+
+impl fmt::Display for PrettyDataExpr<'_> {
+    fn fmt(&self, f: &mut fmt::Formatter) -> fmt::Result {
+        write_expression(f, self.0, true)
+    }
+}
+
 impl fmt::Display for DataExpr {
     fn fmt(&self, f: &mut fmt::Formatter) -> fmt::Result {
-        match &self.node {
-            DataExprKind::EmptyList => write!(f, "[]"),
-            DataExprKind::EmptyBag => write!(f, "{{:}}"),
-            DataExprKind::EmptySet => write!(f, "{{}}"),
-            DataExprKind::List(expressions) => write!(f, "[{}]", expressions.iter().format(", ")),
-            DataExprKind::Bag(expressions) => write!(
-                f,
-                "{{ {} }}",
-                expressions
-                    .iter()
-                    .format_with(", ", |e, f| f(&format_args!("{}: {}", e.expr, e.multiplicity)))
-            ),
-            DataExprKind::Set(expressions) => write!(f, "{{ {} }}", expressions.iter().format(", ")),
-            DataExprKind::Id(identifier) | DataExprKind::Resolved(identifier, _) => write!(f, "{identifier}"),
-            DataExprKind::Binary { op, lhs, rhs } => {
-                let fixity = self.fixity();
-                let Fixity::Infix(level, assoc) = fixity else {
-                    unreachable!("a binary operator is infix")
-                };
-                write_operand(f, lhs, level, assoc == Assoc::Right, true)?;
-                write!(f, " {op} ")?;
-                write_operand(f, rhs, level, assoc == Assoc::Left, false)
-            }
-            DataExprKind::Unary { op, expr } => {
-                write!(f, "{op}")?;
-                write_operand(f, expr, self.fixity().level(), true, false)
-            }
-            DataExprKind::Bool(value) => write!(f, "{value}"),
-            DataExprKind::Quantifier { op, variables, body } => {
-                write!(f, "{} {}. ", op, variables.iter().format(", "))?;
-                write_operand(f, body, self.fixity().level(), true, false)
-            }
-            DataExprKind::Lambda { variables, body } => {
-                write!(f, "{} {}. ", Keyword::Lambda, variables.iter().format(", "))?;
-                write_operand(f, body, self.fixity().level(), true, false)
-            }
-            DataExprKind::Application { function, arguments } => {
-                write_operand(f, function, self.fixity().level(), true, true)?;
-                if !arguments.is_empty() {
-                    write!(f, "({})", arguments.iter().format(", "))?;
+        write_expression(f, self, false)
+    }
+}
+
+/// An expression that is written with the parentheses of `minimal`, see [write_expression].
+struct Show<'a> {
+    expr: &'a DataExpr,
+    minimal: bool,
+}
+
+impl fmt::Display for Show<'_> {
+    fn fmt(&self, f: &mut fmt::Formatter) -> fmt::Result {
+        write_expression(f, self.expr, self.minimal)
+    }
+}
+
+/// Writes `expr`, with only the parentheses that precedence requires when `minimal` holds, and
+/// otherwise with parentheses around every operator.
+fn write_expression(f: &mut fmt::Formatter, expr: &DataExpr, minimal: bool) -> fmt::Result {
+    let operand = |f: &mut fmt::Formatter, operand, tie, followed| {
+        write_operand(f, operand, expr.fixity().level(), tie, followed, minimal)
+    };
+
+    match &expr.node {
+        DataExprKind::EmptyList => write!(f, "[]"),
+        DataExprKind::EmptyBag => write!(f, "{{:}}"),
+        DataExprKind::EmptySet => write!(f, "{{}}"),
+        DataExprKind::List(expressions) => write!(
+            f,
+            "[{}]",
+            expressions.iter().map(|expr| Show { expr, minimal }).format(", ")
+        ),
+        DataExprKind::Bag(expressions) => write!(
+            f,
+            "{{ {} }}",
+            expressions.iter().format_with(", ", |e, f| f(&format_args!(
+                "{}: {}",
+                Show { expr: &e.expr, minimal },
+                Show {
+                    expr: &e.multiplicity,
+                    minimal
                 }
-                Ok(())
-            }
-            DataExprKind::Number(value) => write!(f, "{value}"),
-            DataExprKind::FunctionUpdate { expr, update } => {
-                write_operand(f, expr, self.fixity().level(), true, true)?;
-                write!(f, "[{update}]")
-            }
-            DataExprKind::SetBagComp { variable, predicate } => write!(f, "{{ {variable} | {predicate} }}"),
-            DataExprKind::Whr { expr, assignments } => {
-                write_operand(f, expr, self.fixity().level(), true, true)?;
+            )))
+        ),
+        DataExprKind::Set(expressions) => write!(
+            f,
+            "{{ {} }}",
+            expressions.iter().map(|expr| Show { expr, minimal }).format(", ")
+        ),
+        DataExprKind::Id(identifier) | DataExprKind::Resolved(identifier, _) => write!(f, "{identifier}"),
+        DataExprKind::Binary { op, lhs, rhs } if minimal => {
+            let Fixity::Infix(level, assoc) = expr.fixity() else {
+                unreachable!("a binary operator is infix")
+            };
+            write_operand(f, lhs, level, assoc == Assoc::Right, true, minimal)?;
+            write!(f, " {op} ")?;
+            write_operand(f, rhs, level, assoc == Assoc::Left, false, minimal)
+        }
+        DataExprKind::Binary { op, lhs, rhs } => write!(
+            f,
+            "({} {op} {})",
+            Show { expr: lhs, minimal },
+            Show { expr: rhs, minimal }
+        ),
+        DataExprKind::Unary { op, expr } if minimal => {
+            write!(f, "{op}")?;
+            operand(f, expr, true, false)
+        }
+        DataExprKind::Unary { op, expr } => write!(f, "({op} {})", Show { expr, minimal }),
+        DataExprKind::Bool(value) => write!(f, "{value}"),
+        DataExprKind::Quantifier { op, variables, body } if minimal => {
+            write!(f, "{} {}. ", op, variables.iter().format(", "))?;
+            operand(f, body, true, false)
+        }
+        DataExprKind::Quantifier { op, variables, body } => {
+            write!(
+                f,
+                "({} {} . {})",
+                op,
+                variables.iter().format(", "),
+                Show { expr: body, minimal }
+            )
+        }
+        DataExprKind::Lambda { variables, body } if minimal => {
+            write!(f, "{} {}. ", Keyword::Lambda, variables.iter().format(", "))?;
+            operand(f, body, true, false)
+        }
+        DataExprKind::Lambda { variables, body } => write!(
+            f,
+            "({} {} . {})",
+            Keyword::Lambda,
+            variables.iter().format(", "),
+            Show { expr: body, minimal }
+        ),
+        DataExprKind::Application { function, arguments } => {
+            operand(f, function, true, true)?;
+            if !arguments.is_empty() {
                 write!(
                     f,
-                    " {} {} {}",
-                    Keyword::Whr,
-                    assignments.iter().format(", "),
-                    Keyword::End
-                )
+                    "({})",
+                    arguments.iter().map(|expr| Show { expr, minimal }).format(", ")
+                )?;
             }
+            Ok(())
+        }
+        DataExprKind::Number(value) => write!(f, "{value}"),
+        DataExprKind::FunctionUpdate { expr, update } => {
+            operand(f, expr, true, true)?;
+            write!(
+                f,
+                "[{} -> {}]",
+                Show {
+                    expr: &update.expr,
+                    minimal
+                },
+                Show {
+                    expr: &update.update,
+                    minimal
+                }
+            )
+        }
+        DataExprKind::SetBagComp { variable, predicate } => write!(
+            f,
+            "{{ {variable} | {} }}",
+            Show {
+                expr: predicate,
+                minimal
+            }
+        ),
+        DataExprKind::Whr { expr, assignments } => {
+            if !minimal {
+                write!(f, "(")?;
+            }
+            operand(f, expr, true, true)?;
+            write!(
+                f,
+                " {} {} {}",
+                Keyword::Whr,
+                assignments.iter().format_with(", ", |assignment, f| f(&format_args!(
+                    "{} = {}",
+                    assignment.identifier,
+                    Show {
+                        expr: &assignment.expr,
+                        minimal
+                    }
+                ))),
+                Keyword::End
+            )?;
+            if !minimal {
+                write!(f, ")")?;
+            }
+            Ok(())
         }
     }
 }
 
-/// Writes `operand` of an operator at `level`, between parentheses only when parsing the text
-/// back would otherwise group it differently:
+/// Writes `operand` of an operator at `level`. Without `minimal` it is written as is, since every
+/// operator then carries its own parentheses. Otherwise it is written between parentheses only
+/// when parsing the text back would otherwise group it differently:
 ///  - when it binds weaker than the operator, except for a prefix operator that nothing follows,
 ///    since the grammar allows a prefix operator in any operand position;
 ///  - when it is an infix operator of the same level and `tie` holds, which is the case for the
@@ -287,7 +398,19 @@ impl fmt::Display for DataExpr {
 ///  - when the operator continues after it (`followed`) and a prefix operator on its right spine
 ///    does not bind tighter than the operator, since that prefix operator would then extend over
 ///    the continuation, as `forall` does in `(a && forall x: Nat. b) || c` and `-` in `(-a) * b`.
-fn write_operand(f: &mut fmt::Formatter, operand: &DataExpr, level: u8, tie: bool, followed: bool) -> fmt::Result {
+fn write_operand(
+    f: &mut fmt::Formatter,
+    operand: &DataExpr,
+    level: u8,
+    tie: bool,
+    followed: bool,
+    minimal: bool,
+) -> fmt::Result {
+    let show = Show { expr: operand, minimal };
+    if !minimal {
+        return write!(f, "{show}");
+    }
+
     let fixity = operand.fixity();
     let mut parenthesised = match fixity {
         Fixity::Prefix(_) => false,
@@ -311,9 +434,9 @@ fn write_operand(f: &mut fmt::Formatter, operand: &DataExpr, level: u8, tie: boo
     }
 
     if parenthesised {
-        write!(f, "({operand})")
+        write!(f, "({show})")
     } else {
-        write!(f, "{operand}")
+        write!(f, "{show}")
     }
 }
 

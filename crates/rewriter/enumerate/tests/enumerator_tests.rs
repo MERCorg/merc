@@ -248,8 +248,7 @@ fn test_simplify_one_point_then_enumerate_normalized_matches_direct_enumeration(
     let b = vars[0].clone();
 
     let mut condition = normalized_body;
-    let (remaining_vars, eliminated) =
-        simplify_one_point(&mut rewriter, QuantifierKind::Exists, &vars, &mut condition);
+    let (remaining_vars, eliminated) = simplify_one_point(&mut rewriter, QuantifierKind::Exists, &vars, &mut condition);
     let other = rewriter.rewrite_with(&DataExpression::from(b.clone()), &eliminated);
 
     let true_literal = merc_data::DataExpression::bool_literal(true);

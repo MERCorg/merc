@@ -1407,6 +1407,7 @@ dependencies = [
  "merc_lowering",
  "merc_lts",
  "merc_macros",
+ "merc_process",
  "merc_sabre",
  "merc_symbolic",
  "merc_syntax",

@@ -4,21 +4,22 @@
 //! symbol that occurs in the LPS is declared with exactly the term that occurs.
 //!
 //! The oracle property runs on every `.lps` in `MERC_LPS_ORACLE_DIR`, and is skipped when it is not
-//! set. It leaves out the standard operators `==`, `!=`, `if`, `<`, `<=`, `>` and `>=`: merc
-//! generates their equations for every sort but, unlike mCRL2, no declaration, since the rewriter
-//! needs only the equations.
+//! set.
 
 use std::collections::HashSet;
 use std::fs::File;
+use std::ops::ControlFlow;
 
 use merc_aterm::ATerm;
 use merc_aterm::ATermList;
 use merc_aterm::ATermString;
-use merc_aterm::Symb;
 use merc_aterm::Symbol;
 use merc_aterm::Term;
 use merc_data::BasicSort;
 use merc_data::ContainerSortKind;
+use merc_data::DataExpression;
+use merc_data::DataExpressionKind;
+use merc_data::DataExpressionRef;
 use merc_data::DataFunctionSymbol;
 use merc_data::DataVariable;
 use merc_data::Mcrl2DataSpecification;
@@ -26,15 +27,14 @@ use merc_data::SortAlias;
 use merc_data::SortArrow;
 use merc_data::SortCons;
 use merc_data::SortExpression;
-use merc_data::is_data_function_symbol;
+use merc_data::is_data_application;
 use merc_data::no_value;
+use merc_data::visit_data_expr;
 use merc_lps::LinearProcessSpecification;
 use merc_lps::read_lps;
 use merc_lps::transformations::complete_data_specification;
 use merc_lps::transformations::normalise_sorts;
-
-/// The operators that mCRL2 declares for every sort, and merc does not.
-const STANDARD_OPERATORS: [&str; 7] = ["==", "!=", "if", "<", "<=", ">", ">="];
+use merc_utilities::Step;
 
 /// An LPS without summands, with the given data specification and process parameters.
 fn lps(data_specification: Mcrl2DataSpecification, parameters: Vec<DataVariable>) -> LinearProcessSpecification {
@@ -100,61 +100,61 @@ fn structured(constructors: &[StructConstructor]) -> SortExpression {
     SortExpression::from(ATerm::with_args(&Symbol::new("SortStruct", 1), &[list(constructors)]).protect())
 }
 
-/// Every function symbol that occurs in `terms`.
-fn function_symbols(terms: impl IntoIterator<Item = ATerm>) -> HashSet<ATerm> {
+/// Every function symbol that occurs in `expressions`.
+fn function_symbols(expressions: &[DataExpression]) -> HashSet<DataFunctionSymbol> {
     let mut visited = HashSet::new();
     let mut symbols = HashSet::new();
-    let mut stack: Vec<ATerm> = terms.into_iter().collect();
-    while let Some(term) = stack.pop() {
-        if !visited.insert(term.clone()) {
-            continue;
-        }
-        if is_data_function_symbol(&term) {
-            symbols.insert(term);
-        } else {
-            stack.extend(term.arguments().map(|argument| argument.protect()));
-        }
+    // The visit does not visit the head of an application, so it is checked for every node, and a
+    // head that is not a function symbol is visited afterwards.
+    let mut pending: Vec<DataExpressionRef<'_>> = expressions.iter().map(|expression| expression.copy()).collect();
+    while let Some(expression) = pending.pop() {
+        let _: Option<()> = visit_data_expr(&expression, (), |expr, context| {
+            if !visited.insert(expr.copy()) {
+                return ControlFlow::Continue(Step::Prune);
+            }
+            let head = expr.data_head();
+            if let DataExpressionKind::FunctionSymbol(symbol) = head.kind() {
+                symbols.insert(symbol.protect());
+            } else if is_data_application(expr) {
+                pending.push(head);
+            }
+            ControlFlow::Continue(Step::Into(context))
+        });
     }
     symbols
 }
 
-/// The top level terms of the process part of `lps` and of its user defined equations.
-fn terms(lps: &LinearProcessSpecification) -> Vec<ATerm> {
-    let mut terms: Vec<ATerm> = lps
-        .data_specification
-        .equations()
-        .iter()
-        .cloned()
-        .map(ATerm::from)
-        .collect();
-    terms.extend(lps.initial_state.iter().cloned().map(ATerm::from));
+/// The data expressions of the process part of `lps` and of its user defined equations.
+fn data_expressions(lps: &LinearProcessSpecification) -> Vec<DataExpression> {
+    let mut expressions = Vec::new();
+    for equation in lps.data_specification.equations() {
+        expressions.extend(equation.condition().map(|condition| condition.protect()));
+        expressions.push(equation.lhs().protect());
+        expressions.push(equation.rhs().protect());
+    }
+    expressions.extend(lps.initial_state.iter().cloned());
     for summand in &lps.action_summands {
-        terms.push(summand.condition.clone().into());
-        terms.extend(summand.next_state.iter().flatten().cloned().map(ATerm::from));
-        terms.extend(summand.action.time.iter().cloned().map(ATerm::from));
+        expressions.push(summand.condition.clone());
+        expressions.extend(summand.next_state.iter().flatten().cloned());
+        expressions.extend(summand.action.time.iter().cloned());
         for action in &summand.action.actions {
-            terms.extend(action.arguments.iter().cloned().map(ATerm::from));
+            expressions.extend(action.arguments.iter().cloned());
         }
     }
     for summand in &lps.deadlock_summands {
-        terms.push(summand.condition.clone().into());
-        terms.extend(summand.time.iter().cloned().map(ATerm::from));
+        expressions.push(summand.condition.clone());
+        expressions.extend(summand.time.iter().cloned());
     }
-    terms
+    expressions
 }
 
-/// The names of the declared constructors and mappings of `data`, with their sorts.
-fn declarations(data: &Mcrl2DataSpecification) -> HashSet<ATerm> {
-    data.constructors()
-        .iter()
-        .chain(data.mappings())
-        .cloned()
-        .map(ATerm::from)
-        .collect()
+/// The declared constructors and mappings of `data`.
+fn declarations(data: &Mcrl2DataSpecification) -> HashSet<DataFunctionSymbol> {
+    data.constructors().iter().chain(data.mappings()).cloned().collect()
 }
 
 fn declares(data: &Mcrl2DataSpecification, name: &str, sort: SortExpression) -> bool {
-    declarations(data).contains(&DataFunctionSymbol::with_sort(name, sort.copy()).into())
+    declarations(data).contains(&DataFunctionSymbol::with_sort(name, sort.copy()))
 }
 
 #[test]
@@ -190,7 +190,7 @@ fn test_container_alias_and_alias_chain_are_completed_for_their_normal_form() {
     assert!(
         !declarations(&completed)
             .iter()
-            .any(|symbol| symbol.to_string().contains("SortId(\"C\")")),
+            .any(|symbol| ATerm::from(symbol.clone()).to_string().contains("SortId(\"C\")")),
         "no system defined symbol mentions the alias name"
     );
 }
@@ -282,6 +282,62 @@ fn test_user_defined_part_is_kept_and_not_type_checked() {
     );
 }
 
+/// For `A0 = Nat` and `A(i+1) = A(i) -> A(i)`, the expansion of `A(n)` is a tree of size `2^n`
+/// but a term with only `n + 1` distinct subterms, which normalising has to reach without
+/// unfolding the tree.
+#[test]
+#[cfg_attr(miri, ignore)] // Too slow under miri.
+fn test_shared_alias_definitions_are_expanded_once() {
+    let depth = 64;
+    let name = |i: usize| basic(&format!("A{i}"));
+    let aliases = (0..=depth)
+        .map(|i| {
+            let reference = if i == 0 {
+                basic("Nat")
+            } else {
+                arrow(&[name(i - 1), name(i - 1)], name(i - 1))
+            };
+            SortAlias::new(BasicSort::new(format!("A{i}").as_str()), reference)
+        })
+        .collect();
+    let data = Mcrl2DataSpecification::new(Vec::new(), aliases, Vec::new(), Vec::new(), Vec::new());
+    let lps = normalise_sorts(&lps(data, vec![DataVariable::with_sort("x", name(depth).copy())]));
+
+    let mut expected = basic("Nat");
+    for _ in 0..depth {
+        expected = arrow(&[expected.clone(), expected.clone()], expected);
+    }
+    assert_eq!(lps.process_parameters[0].sort().protect(), expected);
+}
+
+/// In `A = List(struct c(next: A))` the alias is reached again inside its own expansion, where it
+/// is kept as a name, also when it is reached through another alias `B = A`.
+#[test]
+#[cfg_attr(miri, ignore)] // Too slow under miri.
+fn test_alias_recursion_through_inline_struct_keeps_the_name() {
+    let recursive = list(structured(&[("c", &[("next", basic("A"))], None)]));
+    let data = Mcrl2DataSpecification::new(
+        Vec::new(),
+        vec![
+            SortAlias::new(BasicSort::new("A"), recursive.clone()),
+            SortAlias::new(BasicSort::new("B"), basic("A")),
+        ],
+        Vec::new(),
+        Vec::new(),
+        Vec::new(),
+    );
+    let lps = normalise_sorts(&lps(
+        data,
+        vec![
+            DataVariable::with_sort("x", basic("A").copy()),
+            DataVariable::with_sort("y", basic("B").copy()),
+        ],
+    ));
+
+    assert_eq!(lps.process_parameters[0].sort().protect(), recursive);
+    assert_eq!(lps.process_parameters[1].sort().protect(), recursive);
+}
+
 #[test]
 #[cfg_attr(miri, ignore)]
 fn test_undeclared_sort_cannot_be_completed() {
@@ -326,11 +382,10 @@ fn test_mcrl2_every_occurring_function_symbol_is_declared() {
         };
 
         let declared = declarations(&completed);
-        let mut missing: Vec<String> = function_symbols(terms(&lps))
+        let mut missing: Vec<String> = function_symbols(&data_expressions(&lps))
             .into_iter()
             .filter(|symbol| !declared.contains(symbol))
-            .filter(|symbol| !STANDARD_OPERATORS.contains(&symbol.arg(0).get_head_symbol().name()))
-            .map(|symbol| DataFunctionSymbol::from(symbol).to_string())
+            .map(|symbol| symbol.to_string())
             .collect();
         missing.sort();
         println!("{name}: {} undeclared", missing.len());

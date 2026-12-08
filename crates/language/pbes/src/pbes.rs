@@ -62,7 +62,7 @@ impl fmt::Display for PbesEquation {
 
 impl fmt::Display for Pbes {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        write!(f, "{}", self.data_specification)?;
+        write!(f, "{:?}", self.data_specification)?;
         if !self.global_variables.is_empty() {
             write!(f, "glob ")?;
             fmt_variables(f, &self.global_variables)?;
