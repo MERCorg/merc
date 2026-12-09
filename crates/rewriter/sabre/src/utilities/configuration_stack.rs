@@ -58,13 +58,35 @@ impl AnnouncementSabre {
 }
 
 /// A node of the configuration stack/tree: the index of a set automaton state, and the position
-/// (relative to the parent configuration, `None` for the root) referencing a position listed on
-/// one of the automaton's transitions. The associated subterm is not stored here but at the same
-/// index in the [SharedTermStack].
+/// of its subterm relative to the parent configuration's subterm. The associated subterm is not
+/// stored here but at the same index in the [SharedTermStack].
 #[derive(Debug)]
 pub(crate) struct Configuration<'a> {
     pub state: usize,
-    pub position: Option<&'a DataPosition>,
+    pub position: ConfigurationPosition<'a>,
+}
+
+/// The position of a [Configuration]'s subterm relative to its parent's subterm.
+#[derive(Debug)]
+pub(crate) enum ConfigurationPosition<'a> {
+    /// The root of the configuration tree, which has no parent.
+    Root,
+    /// A position listed on one of the automaton's transitions.
+    Transition(&'a DataPosition),
+    /// The argument with the given (1-based) index of the term at the given label, whose head
+    /// symbol has no transition; see [SetAutomaton::fallback_destinations].
+    Argument(&'a DataPosition, usize),
+}
+
+impl ConfigurationPosition<'_> {
+    /// Returns the subterm of `parent` at this position.
+    fn subterm<'b>(&self, parent: &'b DataExpressionRef<'_>) -> DataExpressionRef<'b> {
+        match self {
+            ConfigurationPosition::Root => parent.copy(),
+            ConfigurationPosition::Transition(position) => parent.get_data_position(position),
+            ConfigurationPosition::Argument(label, index) => parent.get_data_position(label).data_arg(index - 1),
+        }
+    }
 }
 
 /// SideInfo stores additional information of a configuration. It stores an
@@ -116,6 +138,11 @@ pub(crate) enum SideInfoType<'a> {
     ///    perform the checks and apply the rewrite rule if it
     ///    indeed matches.
     EquivalenceAndConditionCheck(&'a MatchAnnouncement, &'a AnnouncementSabre),
+    /// 5. The term at the label (the first field) has a head symbol without a transition, so
+    ///    its arguments are explored from the initial state one by one; the argument with the
+    ///    (1-based) index in the second field is next, and the third field is the number of
+    ///    arguments.
+    Arguments(&'a DataPosition, usize, usize),
 }
 
 /// Storage shared by every configuration stack frame: the top-level
@@ -191,7 +218,10 @@ impl<'a> ConfigurationStack<'a> {
             oldest_reliable_subterm: 0,
             terms_base,
         };
-        conf_list.stack.push(Configuration { state, position: None });
+        conf_list.stack.push(Configuration {
+            state,
+            position: ConfigurationPosition::Root,
+        });
 
         conf_list
     }
@@ -221,21 +251,42 @@ impl<'a> ConfigurationStack<'a> {
             })
         }
 
-        // Create a new configuration and push it onto the stack
-        let new_leaf = Configuration {
-            state: *des,
-            position: Some(pos),
-        };
-        self.stack.push(new_leaf);
+        self.push_child(pool, c, *des, ConfigurationPosition::Transition(pos));
+    }
 
+    /// Grow the configuration with index `c` with the argument `index` (1-based) of the term at
+    /// `label`, explored from the initial state. The remaining arguments up to `arity` are stored
+    /// on the side stack.
+    pub(crate) fn grow_argument(
+        &mut self,
+        pool: &mut SharedTermStack,
+        c: usize,
+        label: &'a DataPosition,
+        index: usize,
+        arity: usize,
+    ) {
+        if index < arity {
+            self.side_branch_stack.push(SideInfo {
+                corresponding_configuration: c,
+                info: SideInfoType::Arguments(label, index + 1, arity),
+            })
+        }
+
+        self.push_child(pool, c, 0, ConfigurationPosition::Argument(label, index));
+    }
+
+    /// Pushes a child configuration of `c` in `state`, with its subterm at `position`, and makes
+    /// it the current node.
+    fn push_child(&mut self, pool: &mut SharedTermStack, c: usize, state: usize, position: ConfigurationPosition<'a>) {
         // Push the term belonging to the leaf.
         let base = self.terms_base;
         pool.terms.write(|write_terms| {
             // Safety: t is pushed into the container on the next line.
-            let t = unsafe { write_terms.protect(&write_terms[base + c].get_data_position(pos)) };
+            let t = unsafe { write_terms.protect(&position.subterm(&write_terms[base + c])) };
             write_terms.push(t.into());
         });
 
+        self.stack.push(Configuration { state, position });
         self.current_node = Some(c + 1);
     }
 
@@ -331,7 +382,18 @@ impl<'a> ConfigurationStack<'a> {
             // held as an owned protected term.
             while up_to_date > end {
                 // If the position is not deepened nothing needs to be done, otherwise substitute on the position stored in the configuration.
-                subterm = match self.stack[up_to_date].position {
+                let argument_position;
+                let position = match &self.stack[up_to_date].position {
+                    ConfigurationPosition::Root => None,
+                    ConfigurationPosition::Transition(position) => Some(*position),
+                    ConfigurationPosition::Argument(label, index) => {
+                        let mut position = (*label).clone();
+                        position.push(*index);
+                        argument_position = position;
+                        Some(&argument_position)
+                    }
+                };
+                subterm = match position {
                     None => subterm,
                     Some(position) => {
                         let t = data_substitute_with(
@@ -391,8 +453,9 @@ impl fmt::Display for ConfigurationStack<'_> {
                 f,
                 "    Position: {}",
                 match c.position {
-                    Some(x) => x.to_string(),
-                    None => "None".to_string(),
+                    ConfigurationPosition::Root => "None".to_string(),
+                    ConfigurationPosition::Transition(x) => x.to_string(),
+                    ConfigurationPosition::Argument(label, index) => format!("{label}.{index}"),
                 }
             )?;
 
@@ -426,6 +489,9 @@ impl fmt::Debug for SideInfoType<'_> {
             }
             SideInfoType::EquivalenceAndConditionCheck(announcement, _) => {
                 write!(f, "equivalence {announcement:?}")?;
+            }
+            SideInfoType::Arguments(label, index, arity) => {
+                write!(f, "arguments {index}..={arity} of {label}")?;
             }
         }
 

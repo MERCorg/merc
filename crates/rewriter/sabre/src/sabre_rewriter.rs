@@ -5,6 +5,7 @@ use log::info;
 use merc_aterm::storage::THREAD_TERM_POOL;
 use merc_aterm::storage::ThreadTermPool;
 use merc_data::DataExpression;
+use merc_data::DataExpressionKind;
 use merc_data::DataExpressionRef;
 use merc_utilities::debug_trace;
 
@@ -22,6 +23,7 @@ use crate::utilities::SideInfo;
 use crate::utilities::SideInfoType;
 use crate::utilities::TermStackBuilder;
 use crate::utilities::apply_substitution;
+use crate::utilities::data_substitute_with;
 
 /// A shared trait for all the rewriters
 pub trait RewriteEngine {
@@ -215,15 +217,23 @@ impl SabreRewriter {
         let leaf_term = &read_terms[cs.terms_base + leaf_index];
 
         // Observe a symbol according to the state label of the set automaton.
-        let pos: DataExpressionRef = leaf_term.get_data_position(automaton.states()[leaf_state].label());
+        let label = automaton.states()[leaf_state].label();
+        let pos: DataExpressionRef = leaf_term.get_data_position(label);
 
         stats.symbol_comparisons += 1;
 
-        // Get the transition belonging to the observed symbol. A variable
-        // has no head symbol and therefore matches no pattern position.
-        let transition = pos
-            .try_data_function_symbol()
-            .and_then(|symbol| automaton.get_transition(leaf_state, symbol.operation_id()));
+        // Get the transition belonging to the observed symbol, which must have been derived for
+        // the same number of arguments. A variable has no head symbol and therefore has none.
+        let (operation_id, arity) = match pos.kind() {
+            DataExpressionKind::Application(application) => (
+                Some(application.data_function_symbol().operation_id()),
+                application.data_arguments().len(),
+            ),
+            DataExpressionKind::FunctionSymbol(symbol) => (Some(symbol.operation_id()), 0),
+            _ => (None, 0),
+        };
+        let transition =
+            operation_id.and_then(|operation_id| automaton.get_transition_with_arity(leaf_state, operation_id, arity));
 
         if let Some(tr) = transition {
             // Loop over the match announcements of the transition
@@ -248,6 +258,7 @@ impl SabreRewriter {
                             announcement,
                             annotation,
                             leaf_index,
+                            None,
                             cs,
                             stats,
                         );
@@ -281,11 +292,29 @@ impl SabreRewriter {
                 cs.grow(term_stack, leaf_index, tr_slice);
             }
         } else {
+            // No rule has this symbol here. The match goals that do not inspect the label
+            // continue in the fallback destinations, and the arguments of the term at the label,
+            // which no destination covers, are explored from the initial state afterwards.
             drop(read_terms);
-            let prev = cs.get_prev_with_side_info();
-            cs.current_node = prev;
-            if let Some(n) = prev {
-                cs.jump_back(term_stack, n, tp);
+            let fallback = automaton.fallback_destinations(leaf_state);
+            if fallback.is_empty() {
+                if arity > 0 {
+                    cs.grow_argument(term_stack, leaf_index, label, 1, arity);
+                } else {
+                    let prev = cs.get_prev_with_side_info();
+                    cs.current_node = prev;
+                    if let Some(n) = prev {
+                        cs.jump_back(term_stack, n, tp);
+                    }
+                }
+            } else {
+                if arity > 0 {
+                    cs.side_branch_stack.push(SideInfo {
+                        corresponding_configuration: leaf_index,
+                        info: SideInfoType::Arguments(label, 1, arity),
+                    });
+                }
+                cs.grow(term_stack, leaf_index, fallback);
             }
         }
 
@@ -312,6 +341,9 @@ impl SabreRewriter {
                 // If there is a SideBranch pick the next child configuration
                 cs.grow(term_stack, leaf_index, sb);
             }
+            SideInfoType::Arguments(label, index, arity) => {
+                cs.grow_argument(term_stack, leaf_index, label, index, arity);
+            }
             SideInfoType::DelayedRewriteRule(announcement, annotation) => {
                 // apply the delayed rewrite rule
                 SabreRewriter::apply_rewrite_rule(
@@ -322,6 +354,7 @@ impl SabreRewriter {
                     announcement,
                     annotation,
                     leaf_index,
+                    None,
                     cs,
                     stats,
                 );
@@ -338,18 +371,25 @@ impl SabreRewriter {
                 drop(read_terms);
 
                 // Apply the delayed rewrite rule if the conditions hold
-                if check_equivalence_classes(&matched, &annotation.equivalence_classes)
-                    && SabreRewriter::conditions_hold(
-                        tp,
-                        automaton,
-                        builder,
-                        term_stack,
-                        condition_cache,
-                        annotation,
-                        &matched,
-                        stats,
-                    )
-                {
+                if let Some(matched) = SabreRewriter::equivalence_classes_hold(
+                    tp,
+                    automaton,
+                    builder,
+                    term_stack,
+                    condition_cache,
+                    annotation,
+                    matched,
+                    stats,
+                ) && SabreRewriter::conditions_hold(
+                    tp,
+                    automaton,
+                    builder,
+                    term_stack,
+                    condition_cache,
+                    annotation,
+                    &matched,
+                    stats,
+                ) {
                     SabreRewriter::apply_rewrite_rule(
                         tp,
                         automaton,
@@ -358,6 +398,7 @@ impl SabreRewriter {
                         announcement,
                         annotation,
                         leaf_index,
+                        Some(&matched),
                         cs,
                         stats,
                     );
@@ -375,7 +416,11 @@ impl SabreRewriter {
         }
     }
 
-    /// Apply a rewrite rule and prune back
+    /// Apply a rewrite rule and prune back.
+    ///
+    /// The right-hand side is instantiated from `matched` when given, which must be the term at
+    /// the match root up to replacing subterms by their normal forms, and from the match root
+    /// in the leaf's subterm otherwise.
     #[allow(clippy::too_many_arguments)]
     fn apply_rewrite_rule(
         tp: &ThreadTermPool,
@@ -385,6 +430,7 @@ impl SabreRewriter {
         announcement: &MatchAnnouncement,
         annotation: &AnnouncementSabre,
         leaf_index: usize,
+        matched: Option<&DataExpression>,
         cs: &mut ConfigurationStack<'_>,
         stats: &mut RewritingStatistics,
     ) {
@@ -394,9 +440,12 @@ impl SabreRewriter {
         let leaf_subterm: &DataExpressionRef<'_> = &read_terms[cs.terms_base + leaf_index];
 
         // Computes the new subterm of the configuration
-        let new_subterm = annotation
-            .rhs_term_stack
-            .evaluate_with(&leaf_subterm.get_data_position(&announcement.position), builder);
+        let new_subterm = match matched {
+            Some(matched) => annotation.rhs_term_stack.evaluate_with(matched, builder),
+            None => annotation
+                .rhs_term_stack
+                .evaluate_with(&leaf_subterm.get_data_position(&announcement.position), builder),
+        };
 
         debug_trace!(
             "rewrote {} to {} using rule {}",
@@ -411,7 +460,71 @@ impl SabreRewriter {
         cs.prune(term_stack, tp, automaton, prune_point, new_subterm);
     }
 
-    /// Checks conditions and subterm equality of non-linear patterns.
+    /// Checks that the subterms at the positions of each equivalence class of a non-linear
+    /// pattern have the same normal form, and returns `matched` with these subterms replaced by
+    /// that normal form if they do.
+    ///
+    /// When the check is reached, the subterms below the leaf configuration are in normal form,
+    /// but subterms that are only explored from an ancestor configuration, such as the `x` at
+    /// position 1 of `f(x, h(x))` when the match ends in `h(x)`, may not be yet. So subterms that
+    /// differ are normalised (through `condition_cache`, as condition sides are) before they are
+    /// compared.
+    #[allow(clippy::too_many_arguments)]
+    fn equivalence_classes_hold(
+        tp: &ThreadTermPool,
+        automaton: &SetAutomaton<AnnouncementSabre>,
+        builder: &mut TermStackBuilder,
+        term_stack: &mut SharedTermStack,
+        condition_cache: &mut ConditionCache,
+        annotation: &AnnouncementSabre,
+        mut matched: DataExpression,
+        stats: &mut RewritingStatistics,
+    ) -> Option<DataExpression> {
+        if check_equivalence_classes(&matched, &annotation.equivalence_classes) {
+            return Some(matched);
+        }
+
+        for class in &annotation.equivalence_classes {
+            if check_equivalence_classes(&matched, std::slice::from_ref(class)) {
+                continue;
+            }
+
+            let mut normal_form: Option<DataExpression> = None;
+            for position in &class.positions {
+                let subterm: DataExpression = matched.get_data_position(position).protect();
+                let subterm_normal = SabreRewriter::normalise_condition_side(
+                    tp,
+                    automaton,
+                    builder,
+                    term_stack,
+                    condition_cache,
+                    &subterm,
+                    stats,
+                );
+
+                match &normal_form {
+                    Some(normal_form) if *normal_form != subterm_normal => return None,
+                    Some(_) => {}
+                    None => normal_form = Some(subterm_normal),
+                }
+            }
+
+            let normal_form = normal_form.expect("An equivalence class has at least one position");
+            for position in &class.positions {
+                matched = data_substitute_with(
+                    &mut term_stack.substitution_builder,
+                    tp,
+                    &matched.copy(),
+                    normal_form.clone(),
+                    position,
+                );
+            }
+        }
+
+        Some(matched)
+    }
+
+    /// Checks the conditions of a match.
     ///
     /// `matched` is the subterm at the match root (`announcement.position`), which
     /// the caller has already resolved. The recursive normalisation reuses the
