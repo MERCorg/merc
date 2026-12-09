@@ -9,7 +9,6 @@ use merc_data::DataExpression;
 use merc_data::DataExpressionKind;
 use merc_data::DataExpressionRef;
 use merc_data::DataVariable;
-use merc_data::is_data_machine_number;
 
 use crate::Enumerator;
 use crate::NoQuantifierEnumerator;
@@ -527,21 +526,32 @@ fn find_match<'a, E: Enumerator>(
     loop {
         let state = &automaton.states()[state_index];
 
-        // Get the symbol at the position state.label; a variable there matches no pattern.
+        // Get the symbol at the position state.label.
         stats.symbol_comparisons += 1;
         let pos = t.get_data_position(state.label());
 
         // A machine number carries no function symbol, so it is matched under
         // the shared stand-in symbol the automaton reserves for them.
-        let operation_id = if is_data_machine_number(&pos) {
-            machine_number_symbol().operation_id()
-        } else {
-            pos.try_data_function_symbol()?.operation_id()
+        let (operation_id, arity) = match pos.kind() {
+            DataExpressionKind::Application(application) => (
+                Some(application.data_function_symbol().operation_id()),
+                application.data_arguments().len(),
+            ),
+            DataExpressionKind::FunctionSymbol(symbol) => (Some(symbol.operation_id()), 0),
+            DataExpressionKind::MachineNumber(_) => (Some(machine_number_symbol().operation_id()), 0),
+            _ => (None, 0),
         };
 
         // Get the transition for the label and check if there is a pattern match
         {
-            let transition = automaton.get_transition(state_index, operation_id)?;
+            let Some(transition) = operation_id
+                .and_then(|operation_id| automaton.get_transition_with_arity(state_index, operation_id, arity))
+            else {
+                // No rule has this symbol here, or the label holds a variable: only the match
+                // goals that do not inspect the label remain.
+                state_index = automaton.fallback_destinations(state_index).first()?.1;
+                continue;
+            };
 
             // The very first transition observes the term's own head symbol
             // (state 0's label is always the root position ε). That is the

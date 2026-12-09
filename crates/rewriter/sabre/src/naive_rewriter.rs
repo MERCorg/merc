@@ -3,6 +3,7 @@
 use log::info;
 use merc_data::DataApplication;
 use merc_data::DataExpression;
+use merc_data::DataExpressionKind;
 use merc_data::DataExpressionRef;
 use merc_utilities::debug_trace;
 
@@ -97,13 +98,27 @@ impl NaiveRewriter {
         loop {
             let state = &automaton.states()[state_index];
 
-            // Get the symbol at the position state.label; a variable there matches no pattern.
+            // Get the symbol at the position state.label.
             let u = t.get_data_position(state.label());
-            let symbol = u.try_data_function_symbol()?;
+            let (operation_id, arity) = match u.kind() {
+                DataExpressionKind::Application(application) => (
+                    Some(application.data_function_symbol().operation_id()),
+                    application.data_arguments().len(),
+                ),
+                DataExpressionKind::FunctionSymbol(symbol) => (Some(symbol.operation_id()), 0),
+                _ => (None, 0),
+            };
+            let transition = operation_id
+                .and_then(|operation_id| automaton.get_transition_with_arity(state_index, operation_id, arity));
 
             // Get the transition for the label and check if there is a pattern match
             {
-                let transition = automaton.get_transition(state_index, symbol.operation_id())?;
+                let Some(transition) = transition else {
+                    // No rule has this symbol here, or the label holds a variable: only the match
+                    // goals that do not inspect the label remain.
+                    state_index = automaton.fallback_destinations(state_index).first()?.1;
+                    continue;
+                };
 
                 // See InnermostRewriter::find_match: only the very first transition
                 // observes the term's own head symbol at position ε.

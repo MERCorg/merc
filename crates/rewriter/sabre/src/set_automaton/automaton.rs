@@ -47,6 +47,9 @@ use super::MatchGoal;
 pub struct SetAutomaton<T> {
     states: Vec<State>,
     transitions: FxHashMap<(usize, usize), Transition<T>>,
+    /// Per state, the destinations for a label that holds no symbol with a transition; see
+    /// [SetAutomaton::fallback_destinations].
+    fallbacks: Vec<SmallVec<[(DataPosition, usize); 1]>>,
 }
 
 /// A match announcement contains the rule that can be announced as a match at
@@ -66,6 +69,9 @@ pub struct MatchAnnouncement {
 #[derive(Clone)]
 pub struct Transition<T> {
     pub symbol: DataFunctionSymbol,
+    /// The number of arguments of `symbol` this transition was derived for. A term whose head
+    /// symbol has a different number of arguments must not take this transition.
+    pub arity: usize,
     pub announcements: SmallVec<[(MatchAnnouncement, T); 1]>,
     pub destinations: SmallVec<[(DataPosition, usize); 1]>,
 
@@ -229,10 +235,22 @@ impl<M> SetAutomaton<M> {
 
         let mut states = vec![initial_state];
         let mut transitions = FxHashMap::default();
+        let mut fallbacks = Vec::new();
+
+        // Stands for every symbol that has no transition: a symbol that occurs in no rule, or not
+        // with the arity of the observed term, and a label that holds no symbol at all.
+        let unknown = unknown_symbol();
+        debug_assert!(
+            !symbols.contains_key(&unknown),
+            "The stand-in for unknown symbols must not occur in a rule"
+        );
 
         // Pick a state to explore
         while let Some(s_index) = queue.pop_front() {
-            for (symbol, arity) in &symbols {
+            // The fallback is derived for arity zero: the arguments of an unknown symbol are not
+            // covered by its destinations, the rewriter starts them in the initial state.
+            let fallback = std::iter::once((&unknown, &0usize));
+            for (symbol, arity) in symbols.iter().chain(fallback) {
                 let (mut announcements, pos_to_goals) =
                     states[s_index].derive_transition(symbol, *arity, &supported_rules, apma);
 
@@ -264,6 +282,13 @@ impl<M> SetAutomaton<M> {
                     }
                 }
 
+                if *symbol == unknown {
+                    debug_assert!(announcements.is_empty(), "An unknown symbol completes no match goal");
+                    debug_assert_eq!(fallbacks.len(), s_index, "States are explored in order");
+                    fallbacks.push(destinations);
+                    continue;
+                }
+
                 // A transition that announces nothing and leads nowhere matches no pattern, as a
                 // missing one does. Most pairs of a state and a symbol are such a dead end, so
                 // storing them would dominate the automaton's size.
@@ -290,6 +315,7 @@ impl<M> SetAutomaton<M> {
                     (s_index, symbol.operation_id()),
                     Transition {
                         symbol: symbol.clone(),
+                        arity: *arity,
                         announcements,
                         destinations,
                         native,
@@ -319,7 +345,11 @@ impl<M> SetAutomaton<M> {
             (Instant::now() - start).as_millis()
         );
 
-        let result = SetAutomaton { states, transitions };
+        let result = SetAutomaton {
+            states,
+            transitions,
+            fallbacks,
+        };
         debug!("{result:?}");
 
         result
@@ -344,6 +374,27 @@ impl<M> SetAutomaton<M> {
     /// id, if one exists.
     pub fn get_transition(&self, state: usize, operation_id: usize) -> Option<&Transition<M>> {
         self.transitions.get(&(state, operation_id))
+    }
+
+    /// Returns the transition for the given state, function symbol operation id and number of
+    /// arguments of the observed term, if one exists. A symbol that occurs in the rules with a
+    /// different arity is a different symbol, so it has no transition here.
+    pub fn get_transition_with_arity(&self, state: usize, operation_id: usize, arity: usize) -> Option<&Transition<M>> {
+        self.get_transition(state, operation_id)
+            .filter(|transition| transition.arity == arity)
+    }
+
+    /// Returns the destinations to take from `state` when its label holds a term that has no
+    /// transition: a symbol that occurs in no rule (with that arity), or a term without a head
+    /// symbol such as a variable.
+    ///
+    /// Such a label matches no pattern that inspects it, but the match goals that do not inspect
+    /// it survive, and these destinations lead to them; no match is announced. The destinations
+    /// do not cover the arguments of the term at the label, which can still contain redexes:
+    /// a rewriter that normalises below the label must explore them itself, from the initial
+    /// state. The slice is empty when no match goal survives.
+    pub fn fallback_destinations(&self, state: usize) -> &[(DataPosition, usize)] {
+        &self.fallbacks[state]
     }
 
     /// Iterates over all transitions as `(state, operation_id, transition)` tuples.
@@ -728,6 +779,13 @@ impl State {
 /// symbols), and a user equation that does is not used, see [is_supported_rule].
 pub(crate) fn machine_number_symbol() -> DataFunctionSymbol {
     DataFunctionSymbol::new("@machine_number@")
+}
+
+/// The stand-in function symbol from which [SetAutomaton::fallback_destinations] are derived. It
+/// differs from every symbol in the rules, so every match goal that inspects the label is
+/// discarded by it.
+fn unknown_symbol() -> DataFunctionSymbol {
+    DataFunctionSymbol::new("@unknown_symbol@")
 }
 
 /// Adds the given function symbol to the indexed symbols. Errors when a

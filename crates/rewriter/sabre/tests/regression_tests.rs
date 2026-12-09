@@ -10,6 +10,7 @@ use merc_data::DataExpression;
 use merc_data::to_untyped_data_expression;
 use merc_sabre::Condition;
 use merc_sabre::InnermostRewriter;
+use merc_sabre::NaiveRewriter;
 use merc_sabre::RewriteEngine;
 use merc_sabre::RewriteSpecification;
 use merc_sabre::Rule;
@@ -22,13 +23,16 @@ fn term(input: &str, variables: &[&str]) -> DataExpression {
     to_untyped_data_expression(ATerm::from_string(input).unwrap(), Some(&vars))
 }
 
-/// Asserts that both rewrite engines rewrite `input` to `expected`.
-fn assert_both_engines(spec: &RewriteSpecification, input: &str, expected: &str) {
+/// Asserts that all rewrite engines rewrite `input` to `expected`.
+fn assert_all_engines(spec: &RewriteSpecification, input: &str, expected: &str) {
     let input = term(input, &[]);
     let expected = term(expected, &[]);
 
     let mut inner = InnermostRewriter::new(spec);
     assert_eq!(inner.rewrite(&input), expected, "InnermostRewriter result mismatch");
+
+    let mut naive = NaiveRewriter::new(spec);
+    assert_eq!(naive.rewrite(&input), expected, "NaiveRewriter result mismatch");
 
     let mut sabre = SabreRewriter::new(spec);
     assert_eq!(sabre.rewrite(&input), expected, "SabreRewriter result mismatch");
@@ -40,7 +44,7 @@ fn assert_both_engines(spec: &RewriteSpecification, input: &str, expected: &str)
 fn test_failing_equivalence_check_terminates() {
     let spec = RewriteSpecification::new(vec![create_rewrite_rule("eq(x, x)", "t", &["x"]).unwrap()]);
 
-    assert_both_engines(&spec, "eq(a, b)", "eq(a, b)");
+    assert_all_engines(&spec, "eq(a, b)", "eq(a, b)");
 }
 
 /// A conditional rule `f(x) -> t` (with condition `x == a`) whose condition
@@ -54,5 +58,53 @@ fn test_failing_condition_check_terminates() {
     );
     let spec = RewriteSpecification::new(vec![rule]);
 
-    assert_both_engines(&spec, "f(b)", "f(b)");
+    assert_all_engines(&spec, "f(b)", "f(b)");
+}
+
+/// Subterms below a symbol that occurs in no rule, or only with another arity, are normalised.
+#[test]
+fn test_rewrites_below_a_symbol_without_rules() {
+    let spec = RewriteSpecification::new(vec![
+        create_rewrite_rule("f(a)", "b", &[]).unwrap(),
+        create_rewrite_rule("g(c)", "c", &[]).unwrap(),
+    ]);
+
+    assert_all_engines(&spec, "h(f(a))", "h(b)");
+    assert_all_engines(&spec, "h(a, f(a))", "h(a, b)");
+    assert_all_engines(&spec, "h(k(f(a)), f(a))", "h(k(b), b)");
+    assert_all_engines(&spec, "f(h(f(a)))", "f(h(b))");
+
+    // `g` has a rule with one argument, the `g` with two arguments has none.
+    assert_all_engines(&spec, "g(f(a), f(a))", "g(b, b)");
+    assert_all_engines(&spec, "g(g(c), g(f(a)))", "g(c, g(b))");
+}
+
+/// A rule that does not inspect an argument matches whatever symbol is there, even one that
+/// occurs in no rule.
+#[test]
+fn test_symbol_without_rules_below_a_variable() {
+    let spec = RewriteSpecification::new(vec![
+        create_rewrite_rule("k(a, b)", "c1", &[]).unwrap(),
+        create_rewrite_rule("k(x, b)", "c2", &["x"]).unwrap(),
+        create_rewrite_rule("f(a)", "b", &[]).unwrap(),
+    ]);
+
+    assert_all_engines(&spec, "k(g, b)", "c2");
+    assert_all_engines(&spec, "k(g(f(a)), f(a))", "c2");
+    assert_all_engines(&spec, "k(g(a, a), a)", "k(g(a, a), a)");
+}
+
+/// The occurrences of a non-linear variable are compared, and substituted, by their normal form:
+/// with `f(x, h(x)) = g(x)`, the match of `f(c, h(a))` ends at `h(x)` before `c` is normalised.
+#[test]
+fn test_nonlinear_rule_compares_normal_forms() {
+    let spec = RewriteSpecification::new(vec![
+        create_rewrite_rule("f(x, h(x))", "g(x)", &["x"]).unwrap(),
+        create_rewrite_rule("c", "a", &[]).unwrap(),
+    ]);
+
+    assert_all_engines(&spec, "f(c, h(a))", "g(a)");
+    assert_all_engines(&spec, "f(a, h(c))", "g(a)");
+    assert_all_engines(&spec, "f(c, h(b))", "f(a, h(b))");
+    assert_all_engines(&spec, "f(f(c, h(a)), h(g(a)))", "g(g(a))");
 }
