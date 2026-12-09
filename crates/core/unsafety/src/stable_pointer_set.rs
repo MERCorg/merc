@@ -649,7 +649,8 @@ where
                 // Add the result to the storage, it could be at this point that the entry was inserted by another thread. So
                 // this insertion might actually fail, in which case we should clean up the created entry and return the old pointer.
 
-                // TODO: I suppose this can go wrong with begin_insert(x); insert(x); remove(x); end_insert(x) chain.
+                // If the equal entry was removed again in the meantime, `get` finds nothing and the loop
+                // inserts our entry instead.
                 if let Some(existing_ptr) = self.get(value) {
                     // SAFETY: We have exclusive access during drop and the pointer is valid.
                     unsafe {

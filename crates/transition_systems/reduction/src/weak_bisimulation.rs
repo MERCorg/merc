@@ -368,7 +368,7 @@ fn compute_weak_acts_inner<L: LTS>(
         "The marked array should be empty when calling compute_weak_acts_inner"
     );
 
-    // TODO: This should probably not be hardcoded.
+    // The tau action has the fixed label index 0 in every LTS.
     let tau_index = LabelIndex::new(0);
     debug_assert!(
         lts.is_hidden_label(tau_index),

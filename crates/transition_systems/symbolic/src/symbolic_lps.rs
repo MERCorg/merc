@@ -90,7 +90,9 @@ pub trait TransitionGroup: fmt::Debug {
     /// Returns the write indices for this summand group.
     fn write_indices(&self) -> &[u32];
 
-    /// Returns the action label index for this summand group, if any.
+    /// Returns the position of the action label in the transitions of the relation, if there is
+    /// one. The action label is the last component, after the read and the write values, so this
+    /// is `read_indices().len() + write_indices().len()`.
     fn action_label_index(&self) -> Option<usize>;
 
     /// Returns the meta LDD required to perform the relational product.

@@ -208,13 +208,17 @@ impl<L: TransitionLabel> SymbolicLtsBdd<L> {
                 }
             }
 
-            // Append action label bits (between read and write segments) if present
-            if let Some(_action_index) = group.action_label_index() {
-                // TODO: This currently assumes that action label bits are at the end.
+            // The action label is the last component of a transition, see
+            // `TransitionGroup::action_label_index`, so its bits follow the state variable bits.
+            if let Some(action_index) = group.action_label_index() {
+                debug_assert_eq!(
+                    action_index,
+                    group.read_indices().len() + group.write_indices().len(),
+                    "The action label must be the last component of the relation"
+                );
                 variables.extend(action_labels_vars.iter());
             }
 
-            // Append action label bits
             relation_bits.push(action_label_bits);
             debug!(
                 "Transition group {}, {:?} uses number of bits {:?}, and variables: {:?}",

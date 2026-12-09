@@ -95,7 +95,8 @@ fn solve_solitaire_simple<G: PG + Pred>(pg: &G, player: Player) -> BitVec {
 
         if block_partition
             .iter_block(scc)
-            // TODO: This assumes that this is the highest priority, so priorities (0,1) for odd and (1,2) for even.
+            // In the subgame only the vertices of the maximum priority have the priority of `player`,
+            // the others have the priority of the opponent, see [PrioSubgame].
             .any(|i| Player::from_priority(pg.priority(VertexIndex::new(i))) == player)
         {
             for vertex in block_partition.iter_block(scc) {

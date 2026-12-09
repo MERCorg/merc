@@ -33,7 +33,8 @@ impl InnermostStack {
         term: &DataExpressionRef<'_>,
         result_index: usize,
     ) {
-        // TODO: This ignores the first element of the stack, but that is kind of difficult to deal with.
+        // The first element of the right-hand side stack is the result, which is written at
+        // `result_index`, so only the other elements need new slots.
         let top_of_stack = write_terms.len();
         write_terms.reserve(rhs_stack.stack_size - 1); // We already reserved space for the result.
         for _ in 0..rhs_stack.stack_size - 1 {
