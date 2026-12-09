@@ -31,6 +31,7 @@ pub use cli::WithBddBackend;
 #[cfg(feature = "clap")]
 mod cli {
     use std::ops::ControlFlow;
+    use std::time::Duration;
 
     use merc_utilities::MercError;
 
@@ -232,6 +233,8 @@ mod cli {
         /// Reorder the parameters before exploring: 'mince' runs the MINCE algorithm, which requires
         /// the KaHyPar tool, or an explicit order can be given as a whitespace separated string of
         /// numbers. The reachable states are unaffected, only the size of the decision diagrams.
+        /// Without this option the parameters keep their order, except that for a PBES the equation
+        /// index (position 0) is stored last.
         #[arg(long, default_value_t = Order::None, value_parser = parse_order)]
         reorder: Order,
 
@@ -254,6 +257,21 @@ mod cli {
         /// Strategy used to apply the transition groups during reachability.
         #[arg(long, short('s'), value_enum, default_value_t = ExplorationStrategy::default())]
         pub strategy: ExplorationStrategy,
+
+        /// Saturate in rounds that learn transitions on the fly for at most this many seconds. When a
+        /// round's time is up, the states reached so far are saturated with the transitions learned so
+        /// far, without learning, before the next round learns again. Requires '--strategy saturation';
+        /// the reachable states are unaffected.
+        #[arg(long, value_name = "SECONDS")]
+        pub saturation_rounds: Option<u64>,
+    }
+
+    impl ExplorationArgs {
+        /// Returns the learning time of a saturation round, see
+        /// [`crate::ReachabilityOptions::saturation_rounds`].
+        pub fn saturation_rounds(&self) -> Option<Duration> {
+            self.saturation_rounds.map(Duration::from_secs)
+        }
     }
 
     /// Command-line argument that stops reachability early after a fixed number of iterations.

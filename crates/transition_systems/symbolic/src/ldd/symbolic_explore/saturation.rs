@@ -39,6 +39,14 @@ use super::remove_states_with_successor;
 /// through `relations`, which must cache the domains: without it, a group would
 /// enumerate the same projections at every node. One iteration of
 /// `on_iteration` is one pass.
+///
+/// With [`ReachabilityOptions::saturation_rounds`] every pass is a round: once
+/// its learning time is up and it has learned something, the pass stops
+/// learning and finishes with the relations learned so far, without projecting,
+/// keeping the results it has memoized. A pass that learns nothing always
+/// learns until it finishes, and every pass that stopped learning learned
+/// something, so eventually a pass learns until it finishes; only such a pass
+/// can end the exploration.
 pub(super) fn saturation_reachability<L, T, F>(
     storage: &L::Backend,
     lts: &L,
@@ -86,17 +94,36 @@ where
         let mut len_cache = <<L::Backend as LddBackend>::LenCache>::default();
 
         loop {
-            // Such a group projects every state onto the empty vector, so with the cached domain it
-            // learns at most once. The manager is acquired once for the whole pass.
             pass += 1;
+            let deadline = options.saturation_rounds.map(|learn_time| {
+                info!(
+                    "round {pass}: learning on the fly for at most {:.1} s",
+                    learn_time.as_secs_f64()
+                );
+                Instant::now() + learn_time
+            });
+
+            // The manager is acquired once for the whole pass.
             let (next, grew) = storage.with_ops(|ops| -> Result<_, MercError> {
+                // Such a group projects every state onto the empty vector, so with the cached
+                // domain it learns at most once.
                 let mut grew = false;
                 for &group in &without_event {
                     grew |= relations.learn(ops, group, &states)?;
                 }
-                let (next, grew_saturating) =
-                    saturation_pass(ops, relations, &events, &event_groups, &states, &reporter)?;
-                Ok((next, grew || grew_saturating))
+
+                // A pass that stopped learning grew a relation, so it is never the last one.
+                let (result, grew_saturating) = saturation_pass(
+                    ops,
+                    relations,
+                    &events,
+                    &event_groups,
+                    &states,
+                    &reporter,
+                    pass,
+                    deadline,
+                )?;
+                Ok((result, grew || grew_saturating))
             })?;
 
             let changed = next != states;
@@ -154,7 +181,9 @@ where
     })
 }
 
-/// Saturates `states` once, learning on the fly. Returns the result and whether a relation grew.
+/// Saturates `states` once, learning on the fly, and returns the result and whether a relation grew.
+/// After `deadline`, the pass stops learning at the next firing once a relation has grown during it.
+#[allow(clippy::too_many_arguments)]
 fn saturation_pass<B: LddBackend, T: GroupLearner<B> + Sync>(
     ops: &dyn LddOps<Ldd = B::Ldd>,
     relations: &LearnedRelations<'_, B, T>,
@@ -162,6 +191,8 @@ fn saturation_pass<B: LddBackend, T: GroupLearner<B> + Sync>(
     event_groups: &[EventGroup<B>],
     states: &B::Ldd,
     reporter: &ProgressReporter<'_, B>,
+    pass: usize,
+    deadline: Option<Instant>,
 ) -> Result<(B::Ldd, bool), MercError> {
     // Saturation asks for the relations from every worker of the backend.
     let on_the_fly = OnTheFly {
@@ -169,6 +200,9 @@ fn saturation_pass<B: LddBackend, T: GroupLearner<B> + Sync>(
         relations,
         events: event_groups,
         grew: AtomicBool::new(false),
+        stopped: AtomicBool::new(false),
+        pass,
+        deadline,
     };
     // A node at the first level is a set of reachable states, and the reported ones only grow.
     let result = ops.saturate(
@@ -282,19 +316,52 @@ struct OnTheFly<'r, 'a, B: LddBackend, T> {
 
     /// Whether a relation grew during the call.
     grew: AtomicBool,
+
+    /// Whether the pass stopped learning, see [`Self::relation_for`].
+    stopped: AtomicBool,
+
+    /// The number of the pass, for logging.
+    pass: usize,
+
+    /// When the learning time of the pass is up, see [`Self::relation_for`].
+    deadline: Option<Instant>,
 }
 
 impl<B: LddBackend, T: GroupLearner<B>> OnTheFly<'_, '_, B, T> {
     /// Learns the transitions of `event`'s group for the vectors of `set`, which start at the
     /// event's top position, and returns the group's relation. Called by saturation right before
     /// the event fires on `set`; an error stops saturation.
+    ///
+    /// Learns nothing more once the deadline has passed and a relation grew during the call: the rest of the pass
+    /// fires the relations learned so far. A pass that learns nothing keeps learning, as the next pass would only
+    /// repeat it.
     fn relation_for(&self, event: usize, set: &B::Ldd) -> Result<B::Ldd, MercError> {
         let state = &self.events[event];
 
-        if self.relations.is_learning() && self.try_learn(state, set)? {
+        if self.relations.is_learning() && !self.learning_stopped() && self.try_learn(state, set)? {
             self.grew.store(true, Ordering::Relaxed);
         }
         Ok(self.relations.relation(state.group))
+    }
+
+    /// Returns whether the pass has stopped learning, and stops it once the deadline has passed and a relation grew.
+    fn learning_stopped(&self) -> bool {
+        if self.stopped.load(Ordering::Relaxed) {
+            return true;
+        }
+        let Some(deadline) = self.deadline else {
+            return false;
+        };
+        if !self.grew.load(Ordering::Relaxed) || Instant::now() < deadline {
+            return false;
+        }
+        if !self.stopped.swap(true, Ordering::Relaxed) {
+            info!(
+                "round {}: learning time is up, finishing with the relations learned so far",
+                self.pass
+            );
+        }
+        true
     }
 
     /// Learns the transitions of the group of `state` for the vectors of `set`, which start at the

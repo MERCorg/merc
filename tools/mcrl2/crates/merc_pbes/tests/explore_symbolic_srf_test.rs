@@ -1,4 +1,5 @@
 use std::path::Path;
+use std::time::Duration;
 
 use mcrl2::Pbes;
 use mcrl2::SrfPbes;
@@ -8,6 +9,7 @@ use merc_symbolic::ExplorationStrategy as SymbolicExplorationStrategy;
 use merc_symbolic::LDD_CACHE_CAPACITY;
 use merc_symbolic::LDD_NODE_CAPACITY;
 use merc_symbolic::LddLenCache;
+use merc_symbolic::ReachabilityOptions;
 use merc_symbolic::SymbolicLpsOptions;
 use merc_symbolic::ldd_len;
 use merc_utilities::Timing;
@@ -19,6 +21,19 @@ use mcrl2::DataRewriter;
 use mcrl2::RewriteStrategy;
 use merc_pbes::explore_pbes_symbolic;
 use merc_pbes::explore_srf_pbes;
+
+/// The reachability options to explore with: the default, and saturation in rounds without learning
+/// time, which stops every pass right after it learned something.
+fn reachability_options() -> [ReachabilityOptions; 2] {
+    [
+        ReachabilityOptions::default(),
+        ReachabilityOptions {
+            strategy: SymbolicExplorationStrategy::Saturation,
+            saturation_rounds: Some(Duration::ZERO),
+            ..ReachabilityOptions::default()
+        },
+    ]
+}
 
 /// Converts `pbes` to SRF form and unifies its parameter lists, as every
 /// SRF-based explorer requires (see `PbesSrfLps::new`).
@@ -57,33 +72,34 @@ fn assert_symbolic_matches_explicit(text_pbes_relative_path: &str) {
     )
     .expect("Failed to build parity game");
 
-    let storage = oxidd::ldd::new_manager(LDD_NODE_CAPACITY, LDD_CACHE_CAPACITY, 1);
-    let timing = Timing::new();
-    let mut symbolic_srf = SrfPbes::from(&pbes).expect("Failed to convert to SRF");
-    symbolic_srf
-        .unify_parameters(true, false)
-        .expect("Failed to unify parameters");
-    let rewriter = DataRewriter::new(&symbolic_srf.data_specification(), RewriteStrategy::default())
-        .expect("the rewriter should be built");
-    let states = explore_pbes_symbolic(
-        &storage,
-        symbolic_srf,
-        rewriter,
-        &SymbolicLpsOptions::default(),
-        SymbolicExplorationStrategy::default(),
-        false,
-        &timing,
-    )
-    .expect("Failed to explore PBES symbolically");
+    for options in reachability_options() {
+        let storage = oxidd::ldd::new_manager(LDD_NODE_CAPACITY, LDD_CACHE_CAPACITY, 1);
+        let timing = Timing::new();
+        let mut symbolic_srf = SrfPbes::from(&pbes).expect("Failed to convert to SRF");
+        symbolic_srf
+            .unify_parameters(true, false)
+            .expect("Failed to unify parameters");
+        let rewriter = DataRewriter::new(&symbolic_srf.data_specification(), RewriteStrategy::default())
+            .expect("the rewriter should be built");
+        let states = explore_pbes_symbolic(
+            &storage,
+            symbolic_srf,
+            rewriter,
+            &SymbolicLpsOptions::default(),
+            &options,
+            &timing,
+        )
+        .expect("Failed to explore PBES symbolically");
 
-    let num_states = ldd_len(&states, &mut LddLenCache::new())
-        .exact()
-        .expect("The number of states fits in a u128");
-    assert_eq!(
-        num_states,
-        game.num_of_vertices() as u128,
-        "Symbolic state count and explicit vertex count differ for {text_pbes_relative_path}"
-    );
+        let num_states = ldd_len(&states, &mut LddLenCache::new())
+            .exact()
+            .expect("The number of states fits in a u128");
+        assert_eq!(
+            num_states,
+            game.num_of_vertices() as u128,
+            "Symbolic state count ({options:?}) and explicit vertex count differ for {text_pbes_relative_path}"
+        );
+    }
 }
 
 #[test]

@@ -374,6 +374,7 @@ fn check_explorer<B: LddBackend>(backend: &B, iterations: usize) {
                 detect_deadlocks: true,
                 // Saturation requires the domains to be cached.
                 cached: strategy == ExplorationStrategy::Saturation,
+                saturation_rounds: None,
             };
             let result = reachability_with_options(backend, &lps, &options, &Timing::new()).unwrap();
             assert!(result.complete);

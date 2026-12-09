@@ -1,3 +1,5 @@
+use std::time::Duration;
+
 use mcrl2::Pbes;
 use mcrl2::SrfPbes;
 use merc_explore::CachingStrategy;
@@ -5,6 +7,7 @@ use merc_explore::ExplorationStrategy;
 use merc_symbolic::ExplorationStrategy as SymbolicExplorationStrategy;
 use merc_symbolic::LDD_CACHE_CAPACITY;
 use merc_symbolic::LDD_NODE_CAPACITY;
+use merc_symbolic::ReachabilityOptions;
 use merc_symbolic::SymbolicLpsOptions;
 use merc_utilities::Timing;
 use merc_vpg::ExtendedParityGame;
@@ -20,6 +23,19 @@ use mcrl2::DataRewriter;
 use mcrl2::RewriteStrategy;
 use merc_pbes::explore_pbes_symbolic_game;
 use merc_pbes::explore_srf_pbes;
+
+/// The reachability options to explore with: the default, and saturation in rounds without learning
+/// time, which stops every pass right after it learned something.
+fn reachability_options() -> [ReachabilityOptions; 2] {
+    [
+        ReachabilityOptions::default(),
+        ReachabilityOptions {
+            strategy: SymbolicExplorationStrategy::Saturation,
+            saturation_rounds: Some(Duration::ZERO),
+            ..ReachabilityOptions::default()
+        },
+    ]
+}
 
 /// Converts `pbes` to SRF form and unifies its parameter lists for the explicit path.
 fn unified_srf(pbes: &Pbes) -> SrfPbes {
@@ -63,34 +79,35 @@ fn assert_symbolic_matches_explicit(pbes: &Pbes) {
         Player::Odd
     };
 
-    let storage = oxidd::ldd::new_manager(LDD_NODE_CAPACITY, LDD_CACHE_CAPACITY, 1);
-    let input_spec = unified_symbolic_srf(pbes);
-    let rewriter = DataRewriter::new(&input_spec.data_specification(), RewriteStrategy::default())
-        .expect("the rewriter should be built");
-    let symbolic = explore_pbes_symbolic_game(
-        &storage,
-        input_spec,
-        rewriter,
-        &SymbolicLpsOptions::default(),
-        SymbolicExplorationStrategy::default(),
-        false,
-        true,
-        &Timing::new(),
-    )
-    .expect("symbolic exploration failed");
+    for options in reachability_options() {
+        let storage = oxidd::ldd::new_manager(LDD_NODE_CAPACITY, LDD_CACHE_CAPACITY, 1);
+        let input_spec = unified_symbolic_srf(pbes);
+        let rewriter = DataRewriter::new(&input_spec.data_specification(), RewriteStrategy::default())
+            .expect("the rewriter should be built");
+        let symbolic = explore_pbes_symbolic_game(
+            &storage,
+            input_spec,
+            rewriter,
+            &SymbolicLpsOptions::default(),
+            &options,
+            true,
+            &Timing::new(),
+        )
+        .expect("symbolic exploration failed");
 
-    let epg = ExtendedParityGame::new(symbolic.game, symbolic.initial_vertex, symbolic.sinks);
+        let epg = ExtendedParityGame::new(symbolic.game, symbolic.initial_vertex, symbolic.sinks);
 
-    // Force a full solve (no early termination).
-    let (symbolic_winner, symbolic_solution) = solve_symbolic_zielonka(&epg, false).expect("symbolic solve failed");
+        // Force a full solve (no early termination).
+        let (symbolic_winner, symbolic_solution) = solve_symbolic_zielonka(&epg, false).expect("symbolic solve failed");
 
-    assert_eq!(
-        explicit_winner, symbolic_winner,
-        "explicit and symbolic solvers disagree on the initial vertex's winner"
-    );
+        assert_eq!(
+            explicit_winner, symbolic_winner,
+            "explicit and symbolic solvers disagree on the initial vertex's winner under {options:?}"
+        );
 
-    verify_symbolic_strategy(&epg.game, &epg.initial_vertex, &symbolic_solution)
-        .expect("native strategy certification failed");
+        verify_symbolic_strategy(&epg.game, &epg.initial_vertex, &symbolic_solution)
+            .expect("native strategy certification failed");
+    }
 }
 
 fn assert_symbolic_matches_explicit_from_text(text: &str) {

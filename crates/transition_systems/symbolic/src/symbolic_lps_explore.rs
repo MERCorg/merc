@@ -590,8 +590,12 @@ impl<B: LddBackend> fmt::Debug for SymbolicLpsGroup<B> {
 
 #[cfg(test)]
 mod tests {
+    use std::time::Duration;
+
     use merc_explore::StateEffect;
     use merc_utilities::Timing;
+    use merc_utilities::random_test;
+    use rand::RngExt;
 
     use crate::ExplorationStrategy;
     use crate::LDD_CACHE_CAPACITY;
@@ -826,15 +830,28 @@ mod tests {
             ] {
                 let symbolic = SymbolicLps::with_options(&backend, GridLps::new(&bounds), &options)
                     .expect("the encoding is valid");
-                let reachability_options = ReachabilityOptions {
-                    strategy,
-                    // Saturation requires the domains to be cached.
-                    cached: strategy == ExplorationStrategy::Saturation,
-                    ..ReachabilityOptions::default()
+                // Saturation also in rounds that stop every pass right after it learned something.
+                let rounds: &[Option<Duration>] = if strategy == ExplorationStrategy::Saturation {
+                    &[None, Some(Duration::ZERO)]
+                } else {
+                    &[None]
                 };
-                let result = reachability_with_options(&backend, &symbolic, &reachability_options, &Timing::new())
-                    .expect("reachability succeeds");
-                assert_eq!(backend.len(&result.states) as usize, expected, "{strategy:?} on Sylvan");
+                for &saturation_rounds in rounds {
+                    let reachability_options = ReachabilityOptions {
+                        strategy,
+                        // Saturation requires the domains to be cached.
+                        cached: strategy == ExplorationStrategy::Saturation,
+                        saturation_rounds,
+                        ..ReachabilityOptions::default()
+                    };
+                    let result = reachability_with_options(&backend, &symbolic, &reachability_options, &Timing::new())
+                        .expect("reachability succeeds");
+                    assert_eq!(
+                        backend.len(&result.states) as usize,
+                        expected,
+                        "{strategy:?} with rounds {saturation_rounds:?} on Sylvan"
+                    );
+                }
             }
         }
     }
@@ -892,6 +909,49 @@ mod tests {
                 );
             }
         }
+    }
+
+    /// Saturation in rounds reaches the same states as saturation without, also when every pass stops right after
+    /// it learned something, and with parallel learning.
+    #[test]
+    #[cfg_attr(miri, ignore)] // Miri is too slow.
+    fn test_random_saturation_rounds_preserve_the_reachable_states() {
+        random_test(20, |rng| {
+            // The grid has at least two positions.
+            let bounds: Vec<usize> = (0..rng.random_range(2..5)).map(|_| rng.random_range(1..6)).collect();
+            // Every combination of coordinates below its bound is reachable.
+            let expected = bounds.iter().map(|bound| bound + 1).product::<usize>();
+
+            for learn_time in [Duration::ZERO, Duration::from_secs(60)] {
+                for threads in [1, 4] {
+                    let reachability_options = ReachabilityOptions {
+                        strategy: ExplorationStrategy::Saturation,
+                        saturation_rounds: Some(learn_time),
+                        ..ReachabilityOptions::default()
+                    };
+                    assert_eq!(
+                        explored_count_with(&bounds, &SymbolicLpsOptions::default(), &reachability_options, threads),
+                        expected,
+                        "saturation rounds of {learn_time:?} with {threads} thread(s) changed the reachable states of the                          grid {bounds:?}"
+                    );
+                }
+            }
+        });
+    }
+
+    /// Saturation rounds are only defined for the saturation strategy.
+    #[test]
+    #[cfg_attr(miri, ignore)] // miri does not work with oxidd.
+    fn test_saturation_rounds_require_saturation() {
+        let storage = oxidd::ldd::new_manager(LDD_NODE_CAPACITY, LDD_CACHE_CAPACITY, 1);
+        let symbolic = SymbolicLps::with_options(&storage, GridLps::new(&[2, 3]), &SymbolicLpsOptions::default())
+            .expect("the encoding is valid");
+        let reachability_options = ReachabilityOptions {
+            strategy: ExplorationStrategy::BreadthFirst,
+            saturation_rounds: Some(Duration::ZERO),
+            ..ReachabilityOptions::default()
+        };
+        assert!(reachability_with_options(&storage, &symbolic, &reachability_options, &Timing::new()).is_err());
     }
 
     /// Parallel transition learning must not change the reachable set, whatever the strategy and
@@ -999,6 +1059,7 @@ mod tests {
                     strategy,
                     detect_deadlocks: true,
                     cached,
+                    saturation_rounds: None,
                 };
                 let result = reachability_with_options(&storage, &symbolic, &options, &Timing::new())
                     .expect("reachability succeeds");

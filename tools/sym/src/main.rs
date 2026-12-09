@@ -293,6 +293,7 @@ fn handle_reachability<L: LddBackend>(storage: &L, args: &ReachabilityArgs, timi
         // A symbolic LTS read from file has its transition relations already learned in full, so
         // there is no domain worth caching.
         cached: false,
+        saturation_rounds: args.exploration.saturation_rounds(),
     };
 
     let on_iteration = args.max_iterations.on_iteration();
