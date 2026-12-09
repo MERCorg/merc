@@ -44,7 +44,7 @@ use crate::LinearProcessSpecification;
 /// # Preconditions
 ///
 /// - The sorts of `lps` are normalised, see
-///   [normalise_sorts](crate::transformations::normalise_sorts); otherwise the user defined part
+///   [normalise_sorts](crate::transformations::normalise_sorts()); otherwise the user defined part
 ///   and the generated part use different symbols for the same operation.
 ///
 /// # Postconditions

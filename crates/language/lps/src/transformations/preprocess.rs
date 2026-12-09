@@ -80,8 +80,8 @@ impl AppliedTransformation {
 /// A linear process together with everything needed to rewrite its data expressions, and a record
 /// of the transformations that were applied to it.
 ///
-/// Its sorts are normalised, see [normalise_sorts], and the data specification from which a
-/// rewriter can be built is complete, see [complete_data_specification].
+/// Its sorts are normalised, see [normalise_sorts()], and the data specification from which a
+/// rewriter can be built is complete, see [complete_data_specification()].
 #[derive(Clone)]
 pub struct TransformedLps {
     lps: LinearProcessSpecification,
@@ -126,7 +126,7 @@ impl TransformedLps {
     ///
     /// A transformation does not check which transformations were applied before, only (in debug
     /// builds) that the LPS has the shape it needs, see for example
-    /// [one_point_rule_rewrite](crate::transformations::one_point_rule_rewrite).
+    /// [one_point_rule_rewrite()].
     ///
     /// # Errors
     ///

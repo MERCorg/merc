@@ -26,7 +26,7 @@ pub struct OnePointEliminations {
 /// condition, and drops the summands whose condition is false.
 ///
 /// The global variables of `lps` must be instantiated first, see
-/// [instantiate_global_variables](crate::transformations::instantiate_global_variables).
+/// [instantiate_global_variables](crate::transformations::instantiate_global_variables()).
 pub fn one_point_rule_rewrite(
     mut lps: LinearProcessSpecification,
     rewriter: &mut DataRewriter,

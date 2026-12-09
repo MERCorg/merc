@@ -454,7 +454,7 @@ impl ExplicitLinearProcessSpecification {
     /// # Errors
     ///
     /// Fails when `lps` has global variables, see
-    /// [LpsTransformation::InstantiateGlobalVariables](crate::LpsTransformation::InstantiateGlobalVariables),
+    /// [LpsTransformation::InstantiateGlobalVariables],
     /// since these would otherwise end up in the states as distinct values.
     pub fn new(lps: TransformedLps) -> Result<Self, MercError> {
         if !lps.lps().global_variables.is_empty() {
