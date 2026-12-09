@@ -34,6 +34,7 @@ use merc_ltsgraph_lib::GraphLayout;
 use merc_ltsgraph_lib::Viewer;
 use merc_tools::VerbosityFlag;
 use merc_tools::Version;
+use merc_tools::VersionFlag;
 use merc_tools::init_console;
 use merc_tools::report_error;
 use merc_utilities::MercError;
@@ -50,13 +51,8 @@ use merc_ltsgraph::show_error_dialog;
 #[derive(Parser, Debug)]
 #[command(about = "A labelled transition system GUI tool")]
 pub struct Cli {
-    #[arg(
-        long,
-        global = true,
-        default_value_t = false,
-        help = "Print the version of this tool"
-    )]
-    version: bool,
+    #[command(flatten)]
+    version: VersionFlag,
 
     #[command(flatten)]
     verbosity: VerbosityFlag,
@@ -157,7 +153,7 @@ async fn run() -> Result<(), MercError> {
         .parse_default_env()
         .init();
 
-    if cli.version {
+    if cli.version.into() {
         eprintln!("{}", Version);
         return Ok(());
     }

@@ -35,6 +35,7 @@ use merc_typecheck::internal::push_sort_references;
 use merc_typecheck::internal::real_sort;
 
 use crate::ProcessError;
+use crate::SortMismatch;
 use crate::process_specification::DeclarationTables;
 use crate::process_specification::ProcessDeclaration;
 use crate::process_specification::resolve_declared_sort;
@@ -494,7 +495,7 @@ fn check_comm_sorts(
             .collect::<Vec<_>>()
             .join("|"),
         result: comm.to.node.clone(),
-        reason: reason.unwrap_or_else(|| "no declared overload combination matches".to_string()),
+        reason: reason.unwrap_or(SortMismatch::NoOverloads),
         span: comm.to.span.clone(),
     })
 }
@@ -535,7 +536,7 @@ fn try_from_overloads(
     remaining: &[&[usize]],
     chosen: &mut Vec<usize>,
     to_options: &[usize],
-    reason: &mut Option<String>,
+    reason: &mut Option<SortMismatch>,
 ) -> bool {
     let Some((options, rest)) = remaining.split_first() else {
         for &to_index in to_options {
@@ -594,7 +595,7 @@ fn check_rename_sorts(
     Err(ProcessError::IncompatibleRename {
         from: rename.from.node.clone(),
         to: rename.to.node.clone(),
-        reason: reason.unwrap_or_else(|| "no declared overload combination matches".to_string()),
+        reason: reason.unwrap_or(SortMismatch::NoOverloads),
         span: rename.to.span.clone(),
     })
 }
@@ -605,17 +606,17 @@ fn combined_sort_matches(
     tables: &DeclarationTables,
     from_indices: &[usize],
     to_index: usize,
-) -> Result<(), String> {
+) -> Result<(), SortMismatch> {
     let to_domain = &tables.actions.action_domains[to_index];
     let arity = to_domain.len();
     if let Some(&mismatched) = from_indices
         .iter()
         .find(|&&index| tables.actions.action_domains[index].len() != arity)
     {
-        return Err(format!(
-            "one action takes {} parameter(s), another takes {arity}",
-            tables.actions.action_domains[mismatched].len(),
-        ));
+        return Err(SortMismatch::Arity {
+            found: tables.actions.action_domains[mismatched].len(),
+            expected: arity,
+        });
     }
 
     let mut failure: Option<(usize, ResolvedSortId, ResolvedSortId)> = None;
@@ -641,13 +642,10 @@ fn combined_sort_matches(
 
     match failure {
         None => Ok(()),
-        Some((position, lhs, rhs)) => {
-            let lhs = display_sort(data, lhs);
-            let rhs = display_sort(data, rhs);
-            Err(format!(
-                "parameter {} has sort '{lhs}', which is not compatible with '{rhs}'",
-                position + 1,
-            ))
-        }
+        Some((position, lhs, rhs)) => Err(SortMismatch::Parameter {
+            position: position + 1,
+            lhs: display_sort(data, lhs),
+            rhs: display_sort(data, rhs),
+        }),
     }
 }

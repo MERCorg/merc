@@ -3,6 +3,7 @@
 
 use merc_process::ProcessError;
 use merc_process::ProcessSpecification;
+use merc_process::SortMismatch;
 use merc_syntax::UntypedProcessSpecification;
 use test_case::test_case;
 
@@ -387,9 +388,16 @@ fn test_comm_picks_the_compatible_overload_among_several() {
 #[cfg_attr(miri, ignore)] // Test is too slow under miri
 fn test_comm_with_incompatible_action_sorts_is_rejected() {
     let error = check_err("act a: Bool; act b: Nat; act c: Nat; init comm({a|b -> c}, delta);");
-    assert!(
-        matches!(error, ProcessError::IncompatibleCommunication { .. }),
-        "got {error:?}"
+    let ProcessError::IncompatibleCommunication { reason, .. } = error else {
+        panic!("got {error:?}");
+    };
+    assert_eq!(
+        reason,
+        SortMismatch::Parameter {
+            position: 1,
+            lhs: "Bool".to_string(),
+            rhs: "Nat".to_string()
+        }
     );
 }
 
@@ -397,10 +405,10 @@ fn test_comm_with_incompatible_action_sorts_is_rejected() {
 #[cfg_attr(miri, ignore)] // Test is too slow under miri
 fn test_comm_with_mismatched_arity_is_rejected() {
     let error = check_err("act a: Nat; act b: Nat # Nat; act c: Nat; init comm({a|b -> c}, delta);");
-    assert!(
-        matches!(error, ProcessError::IncompatibleCommunication { .. }),
-        "got {error:?}"
-    );
+    let ProcessError::IncompatibleCommunication { reason, .. } = error else {
+        panic!("got {error:?}");
+    };
+    assert_eq!(reason, SortMismatch::Arity { found: 2, expected: 1 });
 }
 
 #[test]
@@ -408,9 +416,16 @@ fn test_comm_with_mismatched_arity_is_rejected() {
 fn test_comm_result_sort_too_narrow_is_rejected() {
     // `a`/`b: Nat` join to `Nat`, which does not downcast into `c: Pos`.
     let error = check_err("act a, b: Nat; act c: Pos; init comm({a|b -> c}, delta);");
-    assert!(
-        matches!(error, ProcessError::IncompatibleCommunication { .. }),
-        "got {error:?}"
+    let ProcessError::IncompatibleCommunication { reason, .. } = error else {
+        panic!("got {error:?}");
+    };
+    assert_eq!(
+        reason,
+        SortMismatch::Parameter {
+            position: 1,
+            lhs: "Nat".to_string(),
+            rhs: "Pos".to_string()
+        }
     );
 }
 
@@ -450,9 +465,16 @@ fn test_rename_widens_like_any_other_position() {
 #[cfg_attr(miri, ignore)] // Test is too slow under miri
 fn test_rename_with_incompatible_action_sorts_is_rejected() {
     let error = check_err("act a: Bool; act b: Nat; init rename({a -> b}, delta);");
-    assert!(
-        matches!(error, ProcessError::IncompatibleRename { .. }),
-        "got {error:?}"
+    let ProcessError::IncompatibleRename { reason, .. } = error else {
+        panic!("got {error:?}");
+    };
+    assert_eq!(
+        reason,
+        SortMismatch::Parameter {
+            position: 1,
+            lhs: "Bool".to_string(),
+            rhs: "Nat".to_string()
+        }
     );
 }
 
@@ -460,10 +482,10 @@ fn test_rename_with_incompatible_action_sorts_is_rejected() {
 #[cfg_attr(miri, ignore)] // Test is too slow under miri
 fn test_rename_with_mismatched_arity_is_rejected() {
     let error = check_err("act a: Nat; act b: Nat # Nat; init rename({a -> b}, delta);");
-    assert!(
-        matches!(error, ProcessError::IncompatibleRename { .. }),
-        "got {error:?}"
-    );
+    let ProcessError::IncompatibleRename { reason, .. } = error else {
+        panic!("got {error:?}");
+    };
+    assert_eq!(reason, SortMismatch::Arity { found: 1, expected: 2 });
 }
 
 #[test]

@@ -194,13 +194,13 @@ impl RawLddTable {
     }
 
     /// Adds the node `(value, down, right)`, where `down` and `right` must be existing indices.
-    pub fn push(&mut self, value: Value, down: usize, right: usize) -> Result<(), String> {
+    pub fn push(&mut self, value: Value, down: usize, right: usize) -> Result<(), MercError> {
         if down >= self.len() {
-            return Err(format!("Read invalid down ldd index {down}, length {}", self.len()));
+            return Err(format!("Read invalid down ldd index {down}, length {}", self.len()).into());
         }
 
         if right >= self.len() {
-            return Err(format!("Read invalid right ldd index {right}, length {}", self.len()));
+            return Err(format!("Read invalid right ldd index {right}, length {}", self.len()).into());
         }
 
         self.nodes.push((value, down, right));

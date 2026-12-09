@@ -1,6 +1,7 @@
 // Authors: Maurice Laveaux, Flip van Spaendonck and Jan Friso Groote
 
 use std::error::Error;
+use std::fmt;
 use std::fmt::Debug;
 use std::ops::Deref;
 use std::ops::DerefMut;
@@ -38,6 +39,25 @@ use inner::*;
 
 use crossbeam_utils::CachePadded;
 
+/// The error returned by the `read` and `write` methods of [`BfSharedMutex`] and
+/// [`crate::RecursiveLock`] once a panic inside a `write` section has poisoned the lock.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct LockPoisoned;
+
+impl fmt::Display for LockPoisoned {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("the shared mutex is poisoned by a panic in a write section")
+    }
+}
+
+impl Error for LockPoisoned {}
+
+impl<G> From<std::sync::PoisonError<G>> for LockPoisoned {
+    fn from(_: std::sync::PoisonError<G>) -> Self {
+        LockPoisoned
+    }
+}
+
 /// A readers-writer lock implementation based on the busy-forbidden protocol.
 ///
 /// Unlike a regular [`std::sync::Mutex`], this type is `Send` but not `Sync`: every thread must
@@ -47,7 +67,7 @@ use crossbeam_utils::CachePadded;
 /// # Poisoning
 ///
 /// A panic inside a `write` section poisons the internal registration mutex. After that, every
-/// `read` and `write` call returns `Err`; the poison is only cleared once enough clones are
+/// `read` and `write` call returns `Err(LockPoisoned)`; the poison is only cleared once enough clones are
 /// dropped.
 pub struct BfSharedMutex<T> {
     /// The local control bits of each instance.
@@ -268,7 +288,7 @@ impl<T> BfSharedMutex<T> {
     ///
     /// Panics when called while this instance already holds a read guard. Reentrant reads would
     /// corrupt the `busy` flag.
-    pub fn read<'a>(&'a self) -> Result<BfSharedMutexReadGuard<'a, T>, Box<dyn Error + 'a>> {
+    pub fn read<'a>(&'a self) -> Result<BfSharedMutexReadGuard<'a, T>, LockPoisoned> {
         self.acquire_shared()?;
 
         // We now have immutable access to the object due to the protocol.
@@ -290,7 +310,7 @@ impl<T> BfSharedMutex<T> {
     /// # Panics
     ///
     /// Panics if this instance already holds a read guard.
-    pub(crate) fn acquire_shared(&self) -> Result<(), Box<dyn Error + '_>> {
+    pub(crate) fn acquire_shared(&self) -> Result<(), LockPoisoned> {
         assert!(
             !self.control.busy.load(Ordering::Relaxed),
             "Cannot acquire read access again inside a reader section"
@@ -364,7 +384,7 @@ impl<T> BfSharedMutex<T> {
 
     /// Provides write access to the underlying object, blocking until every other clone's read
     /// or write access has ended so only one mutable reference exists at a time.
-    pub fn write<'a>(&'a self) -> Result<BfSharedMutexWriteGuard<'a, T>, Box<dyn Error + 'a>> {
+    pub fn write<'a>(&'a self) -> Result<BfSharedMutexWriteGuard<'a, T>, LockPoisoned> {
         let other = self.shared.other.lock()?;
         Ok(self.acquire_exclusive(other))
     }
@@ -375,11 +395,11 @@ impl<T> BfSharedMutex<T> {
     /// happens while another clone is acquiring or releasing a write lock (or is otherwise
     /// inside the protocol's critical section). This lets a caller bail out instead of waiting,
     /// for example to skip garbage collection when another thread is already performing it.
-    pub fn try_write<'a>(&'a self) -> Result<Option<BfSharedMutexWriteGuard<'a, T>>, Box<dyn Error + 'a>> {
+    pub fn try_write<'a>(&'a self) -> Result<Option<BfSharedMutexWriteGuard<'a, T>>, LockPoisoned> {
         let other = match self.shared.other.try_lock() {
             Ok(other) => other,
             Err(TryLockError::WouldBlock) => return Ok(None),
-            Err(TryLockError::Poisoned(err)) => return Err(Box::new(err)),
+            Err(TryLockError::Poisoned(_)) => return Err(LockPoisoned),
         };
 
         Ok(Some(self.acquire_exclusive(other)))
@@ -533,6 +553,8 @@ unsafe impl<T: Send + Sync> Sync for GlobalBfSharedMutex<T> {}
 
 #[cfg(test)]
 mod tests {
+    use std::panic::AssertUnwindSafe;
+    use std::panic::catch_unwind;
     use std::sync::Arc;
     use std::sync::atomic::AtomicUsize;
     use std::sync::atomic::Ordering;
@@ -542,6 +564,7 @@ mod tests {
     use rand::RngExt;
 
     use super::BfSharedMutex;
+    use crate::LockPoisoned;
 
     #[test]
     #[cfg_attr(miri, ignore)]
@@ -709,5 +732,20 @@ mod tests {
                 th.join().unwrap();
             }
         });
+    }
+
+    #[test]
+    fn test_bf_shared_mutex_panic_in_write_section_poisons_writers() {
+        let mutex = BfSharedMutex::new(0);
+        let other = mutex.clone();
+
+        let result = catch_unwind(AssertUnwindSafe(|| {
+            let _guard = other.write().unwrap();
+            panic!("panic inside a write section");
+        }));
+        assert!(result.is_err());
+
+        assert_eq!(mutex.write().err(), Some(LockPoisoned));
+        assert_eq!(mutex.try_write().err(), Some(LockPoisoned));
     }
 }

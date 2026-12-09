@@ -20,7 +20,7 @@ use merc_utilities::Timing;
 use crate::DiscoveredSet;
 use crate::LPS;
 use crate::SequenceForestContext;
-use crate::StateRef;
+use crate::StateHandle;
 use crate::Summand;
 
 /// Order in which discovered states are explored.
@@ -83,7 +83,7 @@ where
     let (initial_ref, _) = discovered.insert(&initial_state);
     log::trace!("explore: initial state {} = {initial_state:?}", initial_ref.index());
 
-    let mut working: VecDeque<StateRef> = VecDeque::from([initial_ref]);
+    let mut working: VecDeque<StateHandle> = VecDeque::from([initial_ref]);
     // Reusable buffer holding the current state vector reconstructed from the
     // discovered set, avoiding an allocation per explored state.
     let mut current_state: Vec<P::Value> = Vec::new();
@@ -106,7 +106,7 @@ where
             // `discovered` can be mutated by inserts inside the summand callback
             // below.
             let found = discovered.get_into(current, &mut current_state);
-            debug_assert!(found, "StateRef from working queue must be valid");
+            debug_assert!(found, "StateHandle from working queue must be valid");
             let from = StateIndex::new(current.index());
             log::trace!("explore: state {from} = {current_state:?}");
             let summands_to_explore = lps.prepare(&mut enumerate_context, &current_state);
@@ -191,7 +191,7 @@ where
     let num_workers = rayon::current_num_threads().max(1);
 
     // One publication slot per worker.
-    let stealers: Vec<OnceLock<Stealer<StateRef>>> = (0..num_workers).map(|_| OnceLock::new()).collect();
+    let stealers: Vec<OnceLock<Stealer<StateHandle>>> = (0..num_workers).map(|_| OnceLock::new()).collect();
 
     // Count of states discovered but not yet fully processed; exploration is
     // complete once it reaches zero.
@@ -204,7 +204,7 @@ where
 
         // Each worker owns its deque, created here on its own thread
         // Publish its stealer so peers can balance against it.
-        let local_deque: Worker<StateRef> = Worker::new_lifo();
+        let local_deque: Worker<StateHandle> = Worker::new_lifo();
         let _ = stealers[me].set(local_deque.stealer());
 
         // The first worker seeds the initial state onto its own deque; the
@@ -220,7 +220,7 @@ where
         let mut state_buf: Vec<P::Value> = Vec::new();
         // Successors discovered while processing one state, counted in a
         // single atomic update and pushed onto the deque only afterwards.
-        let mut successors: Vec<StateRef> = Vec::new();
+        let mut successors: Vec<StateHandle> = Vec::new();
         let mut local = make_local();
         let mut first_error: Option<MercError> = None;
 
@@ -237,7 +237,7 @@ where
                 break;
             }
 
-            let Some(state_ref) = find_task(&local_deque, &stealers, me, &mut rng, &mut stats) else {
+            let Some(state_handle) = find_task(&local_deque, &stealers, me, &mut rng, &mut stats) else {
                 // No work found this sweep. Stop once every state has been
                 // processed, otherwise keep trying: a busy peer may still
                 // discover successors that become stealable.
@@ -251,9 +251,9 @@ where
             backoff.reset();
 
             let result = (|| -> Result<(), MercError> {
-                let found = discovered.get_into(state_ref, &mut state_buf);
-                debug_assert!(found, "StateRef from work queue must be valid");
-                let from = StateIndex::new(state_ref.index());
+                let found = discovered.get_into(state_handle, &mut state_buf);
+                debug_assert!(found, "StateHandle from work queue must be valid");
+                let from = StateIndex::new(state_handle.index());
                 log::trace!("explore worker {me}: state {from} = {state_buf:?}");
                 let summands_to_explore = lps.prepare(&mut context, &state_buf);
 

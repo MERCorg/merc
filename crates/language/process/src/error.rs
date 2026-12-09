@@ -77,7 +77,7 @@ pub enum ProcessError {
         /// The left-hand actions, already joined with `|` (e.g. `"a|b"`).
         lhs: String,
         result: String,
-        reason: String,
+        reason: SortMismatch,
         span: Span,
     },
     /// The action `name` occurs in the left-hand sides of two communications of one `comm`.
@@ -93,9 +93,25 @@ pub enum ProcessError {
     IncompatibleRename {
         from: String,
         to: String,
-        reason: String,
+        reason: SortMismatch,
         span: Span,
     },
+}
+
+/// Why the action sorts of a `comm` or `rename` rule do not fit together, reported for the first
+/// overload combination that was tried.
+#[derive(Clone, Debug, PartialEq, Eq, thiserror::Error)]
+pub enum SortMismatch {
+    /// The actions involved have no declared overloads to combine.
+    #[error("no declared overload combination matches")]
+    NoOverloads,
+    /// Two of the actions take a different number of parameters.
+    #[error("one action takes {found} parameter(s), another takes {expected}")]
+    Arity { found: usize, expected: usize },
+    /// The sorts at the 1-based parameter `position` cannot be joined, or the joined sort is not
+    /// assignable to the result action's sort.
+    #[error("parameter {position} has sort '{lhs}', which is not compatible with '{rhs}'")]
+    Parameter { position: usize, lhs: String, rhs: String },
 }
 
 impl ProcessError {

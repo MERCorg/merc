@@ -11,9 +11,9 @@ use crate::Tree;
 /// dense: `n` states get exactly the indices `0..n`.
 #[repr(transparent)]
 #[derive(Copy, Clone, PartialEq, Eq, Hash, PartialOrd, Ord, Debug)]
-pub(crate) struct StateRef(usize);
+pub(crate) struct StateHandle(usize);
 
-impl StateRef {
+impl StateHandle {
     /// Returns the underlying index as a `usize`.
     pub(crate) fn index(self) -> usize {
         self.0
@@ -21,7 +21,7 @@ impl StateRef {
 }
 
 /// A set of `T` state vectors that deduplicates equal vectors and assigns each
-/// a stable [`StateRef`].
+/// a stable [`StateHandle`].
 ///
 /// The set is thread-safe: states can be inserted and looked up concurrently
 /// through `&self` from multiple threads.
@@ -61,16 +61,16 @@ where
     /// Inserts `state` and returns its handle together with a boolean that is
     /// true when the state was newly inserted and false when it was already
     /// present.
-    pub(crate) fn insert(&self, state: &[T]) -> (StateRef, bool) {
+    pub(crate) fn insert(&self, state: &[T]) -> (StateHandle, bool) {
         self.insert_with(state, &mut SequenceForestContext::new())
     }
 
     /// Inserts `state` like [`DiscoveredSet::insert`], reusing the scratch
     /// buffers in `context`.
-    pub(crate) fn insert_with(&self, state: &[T], context: &mut SequenceForestContext) -> (StateRef, bool) {
+    pub(crate) fn insert_with(&self, state: &[T], context: &mut SequenceForestContext) -> (StateHandle, bool) {
         let root = self.forest.insert_with(state, context);
         let (index, is_new) = self.states.insert(root);
-        (StateRef(index), is_new)
+        (StateHandle(index), is_new)
     }
 
     /// Returns the handle of `state` if it is present, or `None` otherwise.
@@ -79,15 +79,15 @@ where
     /// to compare against, `state` is interned into the backing forest, which
     /// is append-only. As a result, failures also grow the forest.
     #[allow(dead_code)]
-    pub(crate) fn index(&self, state: &[T]) -> Option<StateRef> {
+    pub(crate) fn index(&self, state: &[T]) -> Option<StateHandle> {
         self.index_with(state, &mut SequenceForestContext::new())
     }
 
     /// Looks up `state` like [`DiscoveredSet::index`], reusing the scratch buffers in `context`.
     #[allow(dead_code)]
-    pub(crate) fn index_with(&self, state: &[T], context: &mut SequenceForestContext) -> Option<StateRef> {
+    pub(crate) fn index_with(&self, state: &[T], context: &mut SequenceForestContext) -> Option<StateHandle> {
         let root = self.forest.insert_with(state, context);
-        self.states.index(&root).map(StateRef)
+        self.states.index(&root).map(StateHandle)
     }
 
     /// Returns true if `state` is present in the set. Like
@@ -99,8 +99,7 @@ where
 
     /// Reconstructs the state vector for `reference` into the freshly cleared
     /// `out` buffer, returning whether `reference` was present.
-    #[allow(dead_code)]
-    pub(crate) fn get_into(&self, reference: StateRef, out: &mut Vec<T>) -> bool {
+    pub(crate) fn get_into(&self, reference: StateHandle, out: &mut Vec<T>) -> bool {
         out.clear();
         let Some(&tree) = self.states.get_by_index(reference.index()) else {
             return false;
@@ -114,13 +113,13 @@ where
     ///
     /// Prefer [`DiscoveredSet::get_into`] on hot paths to reuse a buffer.
     #[allow(dead_code)]
-    pub(crate) fn get(&self, reference: StateRef) -> Option<Vec<T>> {
+    pub(crate) fn get(&self, reference: StateHandle) -> Option<Vec<T>> {
         let &tree = self.states.get_by_index(reference.index())?;
         Some(self.forest.iter(tree).collect())
     }
 
     /// Removes all states, invalidating every previously returned
-    /// [`StateRef`].
+    /// [`StateHandle`].
     #[allow(dead_code)]
     pub(crate) fn clear(&mut self) {
         self.forest.clear();
@@ -166,7 +165,7 @@ mod tests {
     use merc_utilities::random_test_threads;
 
     use super::DiscoveredSet;
-    use super::StateRef;
+    use super::StateHandle;
 
     #[test]
     #[cfg_attr(miri, ignore)]
@@ -175,7 +174,7 @@ mod tests {
             // Inserts random states and checks deduplication, handle stability and
             // reconstruction against a HashMap reference.
             let set: DiscoveredSet<usize> = DiscoveredSet::new();
-            let mut seen: HashMap<Vec<usize>, StateRef> = HashMap::new();
+            let mut seen: HashMap<Vec<usize>, StateHandle> = HashMap::new();
             let mut out = Vec::new();
 
             for _ in 0..200 {
@@ -202,7 +201,7 @@ mod tests {
         // Inserts random states concurrently and checks that equal states share a
         // handle across threads.
         let set: Arc<DiscoveredSet<usize>> = Arc::new(DiscoveredSet::new());
-        let seen: Arc<Mutex<HashMap<Vec<usize>, StateRef>>> = Arc::new(Mutex::new(HashMap::new()));
+        let seen: Arc<Mutex<HashMap<Vec<usize>, StateHandle>>> = Arc::new(Mutex::new(HashMap::new()));
 
         random_test_threads(
             200,

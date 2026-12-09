@@ -1,13 +1,13 @@
 // Authors: Maurice Laveaux, Flip van Spaendonck and Jan Friso Groote
 
 use std::cell::Cell;
-use std::error::Error;
 use std::ops::Deref;
 use std::ops::DerefMut;
 
 use crate::BfSharedMutex;
 use crate::BfSharedMutexReadGuard;
 use crate::BfSharedMutexWriteGuard;
+use crate::LockPoisoned;
 
 /// An extension of the [BfSharedMutex] that allows recursive read locking without deadlocks.
 ///
@@ -73,7 +73,7 @@ impl<T> RecursiveLock<T> {
     /// Panics when called inside a read or write section. In that case the underlying mutex
     /// would not wait for this thread's own lock, handing out `&mut T` while a `&T` or another
     /// `&mut T` is live.
-    pub fn write(&self) -> Result<RecursiveLockWriteGuard<'_, T>, Box<dyn Error + '_>> {
+    pub fn write(&self) -> Result<RecursiveLockWriteGuard<'_, T>, LockPoisoned> {
         assert!(
             self.recursive_depth.get() == 0,
             "Cannot call write() inside an existing read or write section"
@@ -93,7 +93,7 @@ impl<T> RecursiveLock<T> {
     /// Panics when called inside a read or write section. In that case the underlying mutex
     /// would not wait for this thread's own lock, handing out `&mut T` while a `&T` or another
     /// `&mut T` is live.
-    pub fn try_write(&self) -> Result<Option<RecursiveLockWriteGuard<'_, T>>, Box<dyn Error + '_>> {
+    pub fn try_write(&self) -> Result<Option<RecursiveLockWriteGuard<'_, T>>, LockPoisoned> {
         assert!(
             self.recursive_depth.get() == 0,
             "Cannot call try_write() inside an existing read or write section"
@@ -118,7 +118,7 @@ impl<T> RecursiveLock<T> {
     ///
     /// Panics when called inside a read or write section; the raw read lock is not reentrant.
     /// Use [`RecursiveLock::read_recursive`] instead.
-    pub fn read(&self) -> Result<BfSharedMutexReadGuard<'_, T>, Box<dyn Error + '_>> {
+    pub fn read(&self) -> Result<BfSharedMutexReadGuard<'_, T>, LockPoisoned> {
         assert!(
             self.recursive_depth.get() == 0,
             "Cannot call read() inside an existing read or write section"
@@ -131,7 +131,7 @@ impl<T> RecursiveLock<T> {
     /// May also be called inside a write section: the returned guard then borrows the write
     /// lock instead of acquiring the underlying mutex. While such a guard is alive, mutating
     /// through the [`RecursiveLockWriteGuard`] panics.
-    pub fn read_recursive<'a>(&'a self) -> Result<RecursiveLockReadGuard<'a, T>, Box<dyn Error + 'a>> {
+    pub fn read_recursive<'a>(&'a self) -> Result<RecursiveLockReadGuard<'a, T>, LockPoisoned> {
         if self.recursive_depth.get() == 0 {
             // Not yet holding a read lock: acquire the shared protocol lock without
             // materialising a guard, so the busy flag stays set until our own guard
