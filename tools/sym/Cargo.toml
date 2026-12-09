@@ -10,6 +10,8 @@ rust-version.workspace = true
 metrics = ["merc_symbolic/metrics"]
 # Allow `--backend sylvan`.
 sylvan = ["merc_symbolic/sylvan"]
+# Use the pointer-based oxidd manager, see the feature of the same name in merc_symbolic.
+oxidd-pointer = ["merc_symbolic/oxidd-pointer"]
 
 [dependencies]
 merc_io.workspace = true

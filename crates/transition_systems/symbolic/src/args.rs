@@ -203,14 +203,32 @@ mod cli {
         cache_entry: usize,
     }
 
+    /// Node: 16 byte node + 8 byte slot. Cache entry: 4 + 4 * 4.
+    #[cfg(not(feature = "oxidd-pointer"))]
     const BDD_TABLE_BYTES: TableBytes = TableBytes {
         node: 25,
         cache_entry: 20,
     };
 
+    /// Node: 16 byte node + 8 byte slot. Cache entry: 4 + 6 * 4.
+    #[cfg(not(feature = "oxidd-pointer"))]
     const LDD_TABLE_BYTES: TableBytes = TableBytes {
         node: 25,
         cache_entry: 28,
+    };
+
+    /// Node: 32 byte node + 16 byte slot. Cache entry: 8 + 4 * 8.
+    #[cfg(feature = "oxidd-pointer")]
+    const BDD_TABLE_BYTES: TableBytes = TableBytes {
+        node: 49,
+        cache_entry: 40,
+    };
+
+    /// Node: 32 byte node + 16 byte slot. Cache entry: 8 + 6 * 8.
+    #[cfg(feature = "oxidd-pointer")]
+    const LDD_TABLE_BYTES: TableBytes = TableBytes {
+        node: 49,
+        cache_entry: 56,
     };
 
     impl TableBytes {

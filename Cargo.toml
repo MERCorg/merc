@@ -198,9 +198,9 @@ merc_pest_consume = { version = "2.1", git = "https://github.com/MERCorg/pest_co
 
 # Use a fork of oxidd until the saturation branch is integrated.
 [patch.crates-io]
-oxidd = { git = "https://github.com/mlaveaux/oxidd", rev = "ba2bdce7c2cbc8184341f0604673c68952388904" }
-oxidd-core = { git = "https://github.com/mlaveaux/oxidd", rev = "ba2bdce7c2cbc8184341f0604673c68952388904" }
-oxidd-dump = { git = "https://github.com/mlaveaux/oxidd", rev = "ba2bdce7c2cbc8184341f0604673c68952388904" }
-oxidd-reorder = { git = "https://github.com/mlaveaux/oxidd", rev = "ba2bdce7c2cbc8184341f0604673c68952388904" }
-oxidd-rules-bdd = { git = "https://github.com/mlaveaux/oxidd", rev = "ba2bdce7c2cbc8184341f0604673c68952388904" }
-oxidd-rules-ldd = { git = "https://github.com/mlaveaux/oxidd", rev = "ba2bdce7c2cbc8184341f0604673c68952388904" }
+oxidd = { git = "https://github.com/mlaveaux/oxidd", rev = "766f525bb6a254fa79d6284e066cd4b7c36ab8c6" }
+oxidd-core = { git = "https://github.com/mlaveaux/oxidd", rev = "766f525bb6a254fa79d6284e066cd4b7c36ab8c6" }
+oxidd-dump = { git = "https://github.com/mlaveaux/oxidd", rev = "766f525bb6a254fa79d6284e066cd4b7c36ab8c6" }
+oxidd-reorder = { git = "https://github.com/mlaveaux/oxidd", rev = "766f525bb6a254fa79d6284e066cd4b7c36ab8c6" }
+oxidd-rules-bdd = { git = "https://github.com/mlaveaux/oxidd", rev = "766f525bb6a254fa79d6284e066cd4b7c36ab8c6" }
+oxidd-rules-ldd = { git = "https://github.com/mlaveaux/oxidd", rev = "766f525bb6a254fa79d6284e066cd4b7c36ab8c6" }

@@ -15,6 +15,8 @@ doc = false
 metrics = ["merc_lps/metrics"]
 # Allow `--backend sylvan` for symbolic exploration.
 sylvan = ["merc_symbolic/sylvan"]
+# Use the pointer-based oxidd manager, see the feature of the same name in merc_symbolic.
+oxidd-pointer = ["merc_symbolic/oxidd-pointer"]
 
 [dependencies]
 mcrl2 = { workspace = true, features = ["clap"] }
