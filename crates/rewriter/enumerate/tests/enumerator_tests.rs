@@ -230,14 +230,15 @@ fn test_enumerate_is_fair_across_two_infinite_variables() {
 #[test]
 #[cfg_attr(miri, ignore)]
 fn test_simplify_one_point_then_enumerate_normalized_matches_direct_enumeration() {
-    // `b == true` narrows `b` to a single substitution instead of a search
-    // over `Bool`, leaving only the (still genuinely searched) `n < 3` over
-    // `D`.
+    // `m == 1` narrows `m` to a single substitution instead of a search
+    // over `D`, leaving only the (still genuinely searched) `n < 3` over
+    // `D`. The equation has a variable on one side, which the rewriter
+    // cannot simplify, so it survives normalisation.
     let spec = lower(
-        "map goal: Bool # D -> Bool;
-         var b: Bool;
+        "map goal: D # D -> Bool;
+         var m: D;
              n: D;
-         eqn goal(b, n) = (b == true) && lt(n, dsucc(dsucc(dsucc(dzero))));", // b == true && n < 3
+         eqn goal(m, n) = (m == dsucc(dzero)) && lt(n, dsucc(dsucc(dsucc(dzero))));", // m == 1 && n < 3
     );
     let rewrite_spec = RewriteSpecification::from_data_specification(&spec);
     let mut rewriter = InnermostRewriter::new(&rewrite_spec);
@@ -245,19 +246,18 @@ fn test_simplify_one_point_then_enumerate_normalized_matches_direct_enumeration(
 
     let (vars, body) = goal(&spec, "goal");
     let normalized_body = rewriter.rewrite(&body);
-    let b = vars[0].clone();
+    let m = vars[0].clone();
 
     let mut condition = normalized_body;
     let (remaining_vars, eliminated) = simplify_one_point(&mut rewriter, QuantifierKind::Exists, &vars, &mut condition);
-    let other = rewriter.rewrite_with(&DataExpression::from(b.clone()), &eliminated);
+    let other = rewriter.rewrite_with(&DataExpression::from(m.clone()), &eliminated);
 
-    let true_literal = merc_data::DataExpression::bool_literal(true);
-    assert_eq!(other, true_literal, "`b` must be eliminated with the value `true`");
+    assert_eq!(other, numeral(1), "`m` must be eliminated with the value 1");
 
     assert_eq!(
         remaining_vars.iter().map(|v| v.name().to_string()).collect::<Vec<_>>(),
         vec!["n"],
-        "only `n` should remain once `b` is eliminated"
+        "only `n` should remain once `m` is eliminated"
     );
 
     let enumerator = Enumerator::new(plans, generator_for(&vars));

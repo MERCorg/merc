@@ -66,60 +66,37 @@ fn test_parse_ifthen() {
     }
 }
 
-// `ProcExprNoIf` — the grammar rule bounding an if-then(-else)'s `then`/`else` branch — now
-// deliberately does reuse the same infix operator set as a plain `ProcExpr` (`+`/`||`/`||_`
-// included), so `cond -> a + b <> c` parses without requiring `cond -> (a + b) <> c`. This test is
-// commented out, not `#[ignore]`d, because this project's full suite runs with `--include-ignored`
-// (see CLAUDE.md): that widening measurably reintroduces the exponential backtracking this test
-// used to guard against (confirmed by hand — a 40-summand `+`-chain with no `<>` took well over a
-// minute instead of the sub-second the assertion below expects).
-//
-// #[test]
-// fn test_ifthen_does_not_backtrack_exponentially_over_choice() {
-//     use std::time::Duration;
-//     use std::time::Instant;
-//
-//     use merc_syntax::ProcessExprKind;
-//
-//     // A plain `if` (no `<>`) must stop its `then` branch at `+`, leaving the next summand outside it.
-//     let spec = UntypedProcessSpecification::parse("init true -> a + b;").expect("must parse");
-//     match spec.init.expect("init is present").node {
-//         ProcessExprKind::Binary { op, lhs, .. } => {
-//             assert_eq!(op, merc_syntax::ProcExprBinaryOp::Choice);
-//             assert!(
-//                 matches!(lhs.node, ProcessExprKind::Condition { .. }),
-//                 "`true -> a` must be the left-hand side of the choice, not swallow `+ b`"
-//             );
-//         }
-//         other => panic!("expected `(true -> a) + b`, got {other:?}"),
-//     }
-//
-//     // An if-then-else must likewise stop its `else` branch at `+`.
-//     let spec = UntypedProcessSpecification::parse("init true -> a <> b + c;").expect("must parse");
-//     match spec.init.expect("init is present").node {
-//         ProcessExprKind::Binary { op, lhs, .. } => {
-//             assert_eq!(op, merc_syntax::ProcExprBinaryOp::Choice);
-//             assert!(
-//                 matches!(lhs.node, ProcessExprKind::Condition { else_: Some(_), .. }),
-//                 "`true -> a <> b` must be the left-hand side of the choice, not swallow `+ c`"
-//             );
-//         }
-//         other => panic!("expected `(true -> a <> b) + c`, got {other:?}"),
-//     }
-//
-//     // Many `+`-joined `sum ... . cond -> action` summands with no `<>` anywhere: exponential
-//     // backtracking here previously made this take minutes even for ~25 summands.
-//     let summands: Vec<String> = (0..40).map(|i| format!("sum x{i}: Bool. (x{i}) -> a{i}")).collect();
-//     let spec = format!("init {};", summands.join(" + "));
-//
-//     let start = Instant::now();
-//     UntypedProcessSpecification::parse(&spec).expect("must parse");
-//     let elapsed = start.elapsed();
-//     assert!(
-//         elapsed < Duration::from_secs(1),
-//         "parsing 40 `+`-joined `sum ... . cond -> action` summands took {elapsed:?}, expected well under 1s"
-//     );
-// }
+/// `->` binds tighter than `+`: a `then` branch stops at `+` unless an `else` follows, and the
+/// `else` branch stops at `+` too.
+#[test]
+fn test_if_then_else_binds_tighter_than_choice() {
+    let parse = |text: &str| {
+        UntypedProcessSpecification::parse(text)
+            .expect("must parse")
+            .to_string()
+    };
+
+    assert_eq!(parse("init true -> a + b;"), "\ninit ((true -> (a)) + b);\n");
+    assert_eq!(
+        parse("init true -> a <> b + c;"),
+        "\ninit ((true -> (a) <> (b)) + c);\n"
+    );
+    assert_eq!(
+        parse("init true -> a + b <> c;"),
+        "\ninit (true -> ((a + b)) <> (c));\n"
+    );
+}
+
+/// A long chain of `+`-joined conditional summands parses in linear time. An exponential
+/// backtracking grammar makes this test run for minutes instead of failing, so it relies on the
+/// test timeout.
+#[test]
+fn test_long_choice_of_conditions_parses() {
+    let summands: Vec<String> = (0..40).map(|i| format!("sum x{i}: Bool. (x{i}) -> a{i}")).collect();
+
+    let spec = UntypedProcessSpecification::parse(&format!("init {};", summands.join(" + "))).expect("must parse");
+    assert_eq!(spec.to_string().matches("sum ").count(), 40);
+}
 
 #[test]
 #[cfg_attr(miri, ignore)] // pest calls into psm, which miri does not support.

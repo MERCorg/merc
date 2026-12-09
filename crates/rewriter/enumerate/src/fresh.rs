@@ -58,8 +58,9 @@ impl FreshVariableGenerator {
     }
 
     /// Generates a fresh variable of `sort`, named `prefix` suffixed with
-    /// the smallest natural number, no smaller than any this generator has
-    /// already tried, that keeps it out of the used set.
+    /// an index one larger than every index of that form in the used set
+    /// and than every index generated since the last [`Self::reset`], so it
+    /// never collides with either.
     pub fn generate(&mut self, sort: SortExpressionRef<'_>) -> DataVariable {
         let index = self.next_index;
         self.next_index += 1;

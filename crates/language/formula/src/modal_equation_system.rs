@@ -111,7 +111,6 @@ impl ModalEquationSystem {
     }
 
     /// Returns true if the system contains no equations.
-    #[allow(dead_code)]
     pub fn is_empty(&self) -> bool {
         self.equations.is_empty()
     }
