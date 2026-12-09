@@ -26,15 +26,6 @@ impl<B: LddBackend> AttractorLayers<B> {
         self.layers.push(layer);
     }
 
-    /// Removes the vertices of `excluded` from every layer `L₁, …, L_k`, keeping the target `L₀`
-    /// intact.
-    pub fn without_sources(mut self, manager: &B, excluded: &B::Ldd) -> Result<Self, MercError> {
-        for layer in &mut self.layers {
-            *layer = manager.difference(layer, excluded)?;
-        }
-        Ok(self)
-    }
-
     /// Returns the target `L₀` of the piece.
     pub fn target(&self) -> &B::Ldd {
         &self.target
