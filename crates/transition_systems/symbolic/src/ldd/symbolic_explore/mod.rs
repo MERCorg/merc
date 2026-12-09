@@ -1,4 +1,5 @@
 use std::ops::ControlFlow;
+use std::time::Duration;
 
 use oxidd::ldd::LDDManagerRef;
 
@@ -50,7 +51,7 @@ pub enum ExplorationStrategy {
     /// Saturation (van Dijk, Meijer, van de Pol, TACAS 2019), as `lpsreach --recursive-saturation`:
     /// every node is closed under the groups that start at its level and below, bottom-up, and the
     /// groups learn their transitions inside the saturation, at their top position. Always caches
-    /// the learned domains.
+    /// the learned domains. It can learn in rounds, see the saturation rounds option.
     Saturation,
 }
 
@@ -70,6 +71,14 @@ pub struct ReachabilityOptions {
     /// Whether every transition group caches the domain of its learned relation, so that it only
     /// learns the successors of read projections it has not seen before.
     pub cached: bool,
+
+    /// Saturation in rounds, for [`ExplorationStrategy::Saturation`] only: every pass learns on the
+    /// fly for at most this long. When that time is up and the pass has learned something, the
+    /// pass stops, and the states reached so far are saturated with the relations learned so far,
+    /// fixed, to their fixpoint, which saves the projections that learning needs. The next pass
+    /// learns again. Only a pass that finishes can end the exploration, so the reachable states are
+    /// the same as without rounds. `None` saturates without rounds.
+    pub saturation_rounds: Option<Duration>,
 }
 
 /// The result of a reachability run.
@@ -146,6 +155,14 @@ pub fn reachability_with_callback<L: SymbolicLPS + Sync, F: FnMut(usize, &LddOf<
     timing: &Timing,
     on_iteration: F,
 ) -> Result<ReachabilityResult<L::Backend>, MercError> {
+    if options.saturation_rounds.is_some() && options.strategy != ExplorationStrategy::Saturation {
+        return Err(format!(
+            "saturation rounds require the saturation strategy, not {:?}",
+            options.strategy
+        )
+        .into());
+    }
+
     let learner = lts.group_learner(storage);
 
     // Saturation always caches the domains: without it, a group would enumerate the same

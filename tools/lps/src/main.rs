@@ -240,6 +240,7 @@ fn handle_explore_symbolic(
         strategy: args.exploration.strategy,
         detect_deadlocks: args.deadlocks,
         cached: args.cached,
+        saturation_rounds: args.exploration.saturation_rounds(),
     };
 
     let encoding = SymbolicLpsOptions {

@@ -89,6 +89,7 @@ fn explore_fixture<B: LddBackend>(
         detect_deadlocks: false,
         // The groups of a Sylvan fixture are fully explored, so there is nothing to cache.
         cached: false,
+        saturation_rounds: None,
     };
     let states = reach(ldd_manager, &lts, &options).states;
 
@@ -192,6 +193,7 @@ fn check_reachability_callback<B: LddBackend>(manager: &B) {
             strategy,
             detect_deadlocks: true,
             cached: false,
+            saturation_rounds: None,
         };
 
         // Without stopping, every iteration is reported once, in order, and the sets only grow.
@@ -379,6 +381,7 @@ fn explore<B: LddBackend>(manager: &B, lts: &TestLts<B>, strategy: ExplorationSt
         strategy,
         detect_deadlocks: true,
         cached: false,
+        saturation_rounds: None,
     };
     reach(manager, lts, &options)
 }
@@ -692,6 +695,7 @@ fn check_reachability_detect_deadlocks<B: LddBackend>(manager: &B) {
             strategy,
             detect_deadlocks: true,
             cached: false,
+            saturation_rounds: None,
         };
         let result = reachability_with_options(manager, &lts, &options, &Timing::new())
             .expect("Reachability should work correctly");
@@ -715,6 +719,7 @@ fn check_reachability_without_groups<B: LddBackend>(manager: &B) {
                 strategy,
                 detect_deadlocks,
                 cached: false,
+                saturation_rounds: None,
             };
             let result =
                 reachability_with_options(manager, &lts, &options, &Timing::new()).expect("reachability succeeds");
