@@ -75,7 +75,9 @@ unsafe extern "C-unwind" fn host_data_function_symbol(node: *const c_void) -> *c
     unsafe {
         let index = node_to_index(node);
         let term = ATermRef::from_index(&index);
-        node_of(&DataExpressionRef::from(term).data_function_symbol())
+        DataExpressionRef::from(term)
+            .try_data_function_symbol()
+            .map_or(std::ptr::null(), |symbol| node_of(&symbol))
     }
 }
 

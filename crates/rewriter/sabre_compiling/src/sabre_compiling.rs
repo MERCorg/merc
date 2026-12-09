@@ -145,11 +145,15 @@ impl SabreCompilingRewriter {
 
 #[cfg(test)]
 mod tests {
-    use test_log::test;
-
+    use ahash::AHashSet;
+    use merc_data::DataExpression;
     use merc_data::to_untyped_data_expression;
     use merc_rec_tests::load_rec_from_strings;
+    use merc_sabre::InnermostRewriter;
     use merc_sabre::RewriteEngine;
+    use merc_sabre::RewriteSpecification;
+    use merc_sabre::Rule;
+    use test_log::test;
 
     use super::SabreCompilingRewriter;
 
@@ -178,5 +182,100 @@ mod tests {
                 "The rewritten result does not match the expected result"
             );
         }
+    }
+
+    /// On closed terms with symbols that occur in no rule, at positions that only some rules inspect,
+    /// the compiled rewriter computes the normal forms written out here, which are also those of the
+    /// interpreted innermost rewriter.
+    #[test]
+    #[cfg_attr(miri, ignore)] // Miri does not support FFI.
+    fn test_sabre_compiling_symbols_without_rules() {
+        let spec = fallback_spec();
+        // Compile into a fresh temporary directory, so that it does not share `./tmp` with another
+        // test running at the same time.
+        let mut rewriter = SabreCompilingRewriter::new(&spec, true, false).unwrap();
+        let mut oracle = InnermostRewriter::new(&spec);
+
+        let cases = [
+            // Both rules match `f(a, b)` and the rewriters need not pick the same one, so the inputs
+            // avoid it. `k` and `g` occur in no rule, only `f(x, b)` matches.
+            ("f(k, b)", "c2"),
+            ("f(g(k), b)", "c2"),
+            ("f(g(p(a)), p(a))", "f(g(pb), pb)"),
+            ("f(k, a)", "f(k, a)"),
+            // `f` with another number of arguments occurs in no rule.
+            ("f(p(a))", "f(pb)"),
+            ("f(k, b, b)", "f(k, b, b)"),
+            // Below symbols without rules.
+            ("g(p(a))", "g(pb)"),
+            ("g(k, g(p(a)))", "g(k, g(pb))"),
+            // The occurrences of `x` only agree after rewriting `c`.
+            ("q(c, h(a))", "r"),
+            ("q(a, h(c))", "r"),
+            ("q(k, h(a))", "q(k, h(a))"),
+        ];
+
+        let mut mismatches = Vec::new();
+        for (input, expected) in cases {
+            let input = term(input, &[]);
+            let expected = term(expected, &[]);
+            assert_eq!(oracle.rewrite(&input), expected, "innermost on {input}");
+
+            let result = rewriter.rewrite(&input);
+            if result != expected {
+                mismatches.push(format!("{input} gives {result}, expected {expected}"));
+            }
+        }
+        assert_eq!(mismatches, Vec::<String>::new());
+    }
+
+    /// A variable in the input matches only rules that do not inspect its position, and is otherwise
+    /// left alone.
+    #[test]
+    #[cfg_attr(miri, ignore)] // Miri does not support FFI.
+    fn test_sabre_compiling_variables_in_input() {
+        let spec = fallback_spec();
+        // Compile into a fresh temporary directory, so that it does not share `./tmp` with another
+        // test running at the same time.
+        let mut rewriter = SabreCompilingRewriter::new(&spec, true, false).unwrap();
+        let mut oracle = InnermostRewriter::new(&spec);
+
+        let cases = [
+            ("f(y, b)", "c2"),
+            ("f(b, y)", "f(b, y)"),
+            ("g(y, p(a))", "g(y, pb)"),
+            ("q(y, h(y))", "r"),
+            ("y", "y"),
+        ];
+
+        let mut mismatches = Vec::new();
+        for (input, expected) in cases {
+            let input = term(input, &["y"]);
+            let expected = term(expected, &["y"]);
+            assert_eq!(oracle.rewrite(&input), expected, "innermost on {input}");
+
+            let result = rewriter.rewrite(&input);
+            if result != expected {
+                mismatches.push(format!("{input} gives {result}, expected {expected}"));
+            }
+        }
+        assert_eq!(mismatches, Vec::<String>::new());
+    }
+
+    fn term(input: &str, variables: &[&str]) -> DataExpression {
+        let variables = AHashSet::from_iter(variables.iter().map(|v| v.to_string()));
+        DataExpression::from_string_untyped(input, &variables).unwrap()
+    }
+
+    /// `f(x, b)` does not inspect its first argument, `p(a)` only occurs below symbols without rules
+    /// in the inputs, and `q(x, h(x))` is non-linear.
+    fn fallback_spec() -> RewriteSpecification {
+        RewriteSpecification::new(vec![
+            Rule::new(term("f(a, b)", &[]), term("c1", &[])),
+            Rule::new(term("f(x, b)", &["x"]), term("c2", &[])),
+            Rule::new(term("p(a)", &[]), term("pb", &[])),
+            Rule::new(term("q(x, h(x))", &["x"]), term("r", &[])),
+            Rule::new(term("c", &[]), term("a", &[])),
+        ])
     }
 }

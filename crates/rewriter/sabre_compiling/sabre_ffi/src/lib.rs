@@ -37,7 +37,8 @@ pub struct SabreRewriteVTable {
     pub arity: unsafe extern "C-unwind" fn(node: *const c_void) -> usize,
     /// Returns the `index`-th data argument of the term.
     pub data_arg: unsafe extern "C-unwind" fn(node: *const c_void, index: usize) -> *const c_void,
-    /// Returns the head data function symbol of the term.
+    /// Returns the head data function symbol of the term, or null for a term without one (a
+    /// variable).
     pub data_function_symbol: unsafe extern "C-unwind" fn(node: *const c_void) -> *const c_void,
     /// Returns the operation identifier of a data function symbol.
     pub operation_id: unsafe extern "C-unwind" fn(node: *const c_void) -> usize,
@@ -180,8 +181,21 @@ impl<'a> DataExpressionRefFFI<'a> {
     }
 
     /// Returns the head data function symbol of this expression.
+    ///
+    /// # Panics
+    ///
+    /// Panics for a term without a head symbol, such as a variable.
     pub fn data_function_symbol(&self) -> DataFunctionSymbolRefFFI<'a> {
-        DataFunctionSymbolRefFFI::from_raw(unsafe { (vtable().data_function_symbol)(self.node) })
+        self.try_data_function_symbol()
+            .expect("data_function_symbol is not defined for a term without a head symbol")
+    }
+
+    /// Returns the head data function symbol of this expression, or `None` for a term without
+    /// one, such as a variable.
+    pub fn try_data_function_symbol(&self) -> Option<DataFunctionSymbolRefFFI<'a>> {
+        // SAFETY: `self.node` is a live term node for `'a`, as for every other vtable call here.
+        let symbol = unsafe { (vtable().data_function_symbol)(self.node) };
+        (!symbol.is_null()).then(|| DataFunctionSymbolRefFFI::from_raw(symbol))
     }
 
     /// Protects this expression, returning an owned handle.

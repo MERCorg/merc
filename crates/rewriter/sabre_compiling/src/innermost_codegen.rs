@@ -219,17 +219,23 @@ pub fn generate(spec: &RewriteSpecification, source_dir: &Path) -> Result<(), Me
             "let arg = get_data_position_{}(t);",
             UnderscoreFormatter(state.label())
         )?;
-        writeln!(&mut formatter, "let symbol = arg.data_function_symbol();")?;
-
         positions.insert(state.label().clone());
 
+        // A label that holds a variable, or a symbol without a transition here (also a symbol of
+        // the rules with another number of arguments), matches no pattern that inspects it. The
+        // match goals that do not inspect it remain, and the fallback leads to them.
+        writeln!(
+            &mut formatter,
+            "if let Some(symbol) = arg.try_data_function_symbol() {{"
+        )?;
+        let if_indent = formatter.indent();
         writeln!(&mut formatter, "match symbol.operation_id() {{")?;
 
         let match_indent = formatter.indent();
         for (from, symbol, transition) in &sorted_transitions {
             // Consider only transitions that match the current state index
             if *from == index {
-                writeln!(&mut formatter, "{symbol} => {{")?;
+                writeln!(&mut formatter, "{symbol} if arg.arity() == {} => {{", transition.arity)?;
 
                 // Indent the case block
                 let case_indent = formatter.indent();
@@ -246,21 +252,19 @@ pub fn generate(spec: &RewriteSpecification, source_dir: &Path) -> Result<(), Me
                     let condition_indent = formatter.indent();
                     writeln!(
                         &mut formatter,
-                        "return rewrite_term_stack_{index}_{symbol}_{ann_idx}(t)"
+                        "return rewrite_term_stack_{index}_{symbol}_{ann_idx}(t);"
                     )?;
                     drop(condition_indent);
 
                     writeln!(&mut formatter, "}}")?;
                 }
 
-                if transition.destinations.is_empty() {
-                    writeln!(&mut formatter, "t.protect()")?;
-                }
-
-                for (position, to) in &transition.destinations {
-                    positions.insert(position.clone());
-
-                    writeln!(&mut formatter, "match_{to}(&t)",)?;
+                match transition.destinations.first() {
+                    Some((position, to)) => {
+                        positions.insert(position.clone());
+                        writeln!(&mut formatter, "return match_{to}(t);")?;
+                    }
+                    None => writeln!(&mut formatter, "return t.protect();")?,
                 }
 
                 drop(case_indent);
@@ -268,19 +272,19 @@ pub fn generate(spec: &RewriteSpecification, source_dir: &Path) -> Result<(), Me
             }
         }
 
-        // No match
-        writeln!(&mut formatter, "_ => {{")?;
-
-        // Indent the default case
-        {
-            let _default_indent = formatter.indent();
-            writeln!(&mut formatter, "t.protect()")?;
-        }
-
-        writeln!(&mut formatter, "}}")?;
-
+        writeln!(&mut formatter, "_ => {{}}")?;
         drop(match_indent);
         writeln!(&mut formatter, "}}")?;
+        drop(if_indent);
+        writeln!(&mut formatter, "}}")?;
+
+        match apma.fallback_destinations(index).first() {
+            Some((position, to)) => {
+                positions.insert(position.clone());
+                writeln!(&mut formatter, "match_{to}(t)")?;
+            }
+            None => writeln!(&mut formatter, "t.protect()")?,
+        }
 
         drop(indent);
         writeln!(&mut formatter, "}}")?;
