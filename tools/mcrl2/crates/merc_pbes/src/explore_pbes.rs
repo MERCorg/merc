@@ -1,6 +1,8 @@
 use std::collections::HashMap;
 use std::collections::HashSet;
+use std::convert::Infallible;
 use std::iter;
+use std::ops::ControlFlow;
 use std::ops::Range;
 use std::sync::Arc;
 
@@ -8,8 +10,8 @@ use std::sync::Arc;
 use itertools::Itertools;
 
 use mcrl2::_aterm;
+use mcrl2::ATermRef;
 use mcrl2::ATermStringRef;
-use mcrl2::DataExpression;
 use mcrl2::DataExpressionRef;
 use mcrl2::DataRewriter;
 use mcrl2::DataSpecification;
@@ -17,6 +19,7 @@ use mcrl2::DataVariable;
 use mcrl2::Pbes;
 use mcrl2::PbesConnective;
 use mcrl2::PbesExpression;
+use mcrl2::PbesExpressionKind;
 use mcrl2::PbesExpressionRef;
 use mcrl2::PbesExpressionVisitor;
 use mcrl2::PbesFlattenStack;
@@ -29,7 +32,7 @@ use mcrl2::is_pbes_or;
 use mcrl2::is_pbes_propositional_variable_instantiation;
 use mcrl2::is_pbes_true;
 use mcrl2::is_variable;
-use mcrl2::variable_occurrences_data_expression;
+use mcrl2::visit_data_expr;
 use merc_explore::ExplorationStrategy;
 use merc_explore::LPS;
 use merc_explore::OwnedStateEffect;
@@ -38,7 +41,9 @@ use merc_explore::Summand;
 use merc_unsafety::ConcurrentIndexedSet;
 use merc_utilities::ChainIter;
 use merc_utilities::MercError;
+use merc_utilities::Step;
 use merc_utilities::Timing;
+use merc_utilities::Visit;
 use merc_vpg::PGBuilder;
 use merc_vpg::Player;
 use merc_vpg::Priority;
@@ -804,8 +809,7 @@ pub fn explore_pbes_parallel<B: PGBuilder>(
 /// value has to be part of the cache key, whereas a positional effect replays it
 /// from the live source state.
 fn formula_positions(formula: &mcrl2::PbesExpression, params: &[*const _aterm]) -> (Vec<usize>, OwnedStateEffect) {
-    // Single-pass visitor: collect read-variable addresses and the write-position
-    // mask simultaneously, visiting each PVI argument exactly once.
+    // Single pass: collect the read-variable addresses and the write-position mask together.
     struct FormulaPositions<'p> {
         /// Variables occurring anywhere other than as an identity PVI argument.
         var_addrs: HashSet<*const _aterm>,
@@ -814,31 +818,71 @@ fn formula_positions(formula: &mcrl2::PbesExpression, params: &[*const _aterm]) 
         /// Parameter positions some PVI argument writes a non-identity value to.
         write_mask: Vec<bool>,
         params: &'p [*const _aterm],
+        /// The subterms visited so far. Terms are shared, and visiting a subterm again adds
+        /// nothing, so the repeats are pruned.
+        seen: HashSet<*const _aterm>,
     }
 
-    impl PbesExpressionVisitor for FormulaPositions<'_> {
-        fn visit_propositional_variable_instantiation(
-            &mut self,
-            inst: &PbesPropositionalVariableInstantiationRef<'_>,
-        ) -> Option<mcrl2::PbesExpression> {
-            for (k, (arg, &param_addr)) in inst.arguments().iter().zip(self.params.iter()).enumerate() {
-                if is_variable(&arg.copy()) && arg.address() == param_addr {
-                    self.identity_var_addrs.insert(param_addr);
-                    continue;
+    impl FormulaPositions<'_> {
+        /// Adds the variables occurring in `expr` to `var_addrs`.
+        fn read(&mut self, expr: &DataExpressionRef<'_>) {
+            let FormulaPositions { var_addrs, seen, .. } = self;
+            visit_data_expr(expr, (), |expr, ()| {
+                if !seen.insert(expr.address()) {
+                    return ControlFlow::<Infallible, _>::Continue(Step::Prune);
                 }
-                for v in variable_occurrences_data_expression(&arg.copy()) {
-                    self.var_addrs.insert(v.address());
+                if is_variable(expr) {
+                    var_addrs.insert(expr.address());
                 }
-                self.write_mask[k] = true;
-            }
-            None
+                ControlFlow::Continue(Step::Into(()))
+            });
         }
 
-        fn visit_data_expression(&mut self, expr: &DataExpressionRef<'_>) -> Option<DataExpression> {
-            for v in variable_occurrences_data_expression(expr) {
-                self.var_addrs.insert(v.address());
+        /// Descends into `term` unless it has been visited before.
+        fn step(&mut self, term: &ATermRef<'_>) -> Visit<Infallible, (), Infallible, Infallible> {
+            if self.seen.insert(term.address()) {
+                Ok(ControlFlow::Continue(Step::Into(())))
+            } else {
+                Ok(ControlFlow::Continue(Step::Prune))
             }
-            None
+        }
+    }
+
+    impl<'a> PbesExpressionVisitor<'a> for FormulaPositions<'_> {
+        type Context = ();
+        type Break = Infallible;
+        type Error = Infallible;
+
+        fn visit_node(
+            &mut self,
+            kind: &PbesExpressionKind<'a>,
+            (): (),
+        ) -> Visit<Infallible, (), Infallible, Infallible> {
+            match kind {
+                PbesExpressionKind::Instantiation(inst) => {
+                    if self.seen.insert(inst.address()) {
+                        for (k, (arg, &param_addr)) in inst.arguments().iter().zip(self.params.iter()).enumerate() {
+                            if is_variable(&arg.copy()) && arg.address() == param_addr {
+                                self.identity_var_addrs.insert(param_addr);
+                                continue;
+                            }
+                            self.read(&arg.copy());
+                            self.write_mask[k] = true;
+                        }
+                    }
+                    Ok(ControlFlow::Continue(Step::Into(())))
+                }
+                PbesExpressionKind::Data(expr) => {
+                    self.read(expr);
+                    Ok(ControlFlow::Continue(Step::Into(())))
+                }
+                PbesExpressionKind::Not(not) => self.step(not),
+                PbesExpressionKind::And(and) => self.step(and),
+                PbesExpressionKind::Or(or) => self.step(or),
+                PbesExpressionKind::Imp(imp) => self.step(imp),
+                PbesExpressionKind::Forall(forall) => self.step(forall),
+                PbesExpressionKind::Exists(exists) => self.step(exists),
+            }
         }
     }
 
@@ -847,8 +891,9 @@ fn formula_positions(formula: &mcrl2::PbesExpression, params: &[*const _aterm]) 
         identity_var_addrs: HashSet::new(),
         write_mask: vec![false; params.len()],
         params,
+        seen: HashSet::new(),
     };
-    collector.visit(&formula.copy());
+    collector.visit(&formula.copy(), ());
 
     // Rewriting a propositional variable instantiation rewrites its arguments but
     // cannot change its shape, so this is the one case with a positional effect.
@@ -877,4 +922,48 @@ fn formula_positions(formula: &mcrl2::PbesExpression, params: &[*const _aterm]) 
     };
 
     (read_positions, effect)
+}
+
+#[cfg(test)]
+mod tests {
+    use mcrl2::DataVariable;
+    use mcrl2::Pbes;
+    use merc_explore::OwnedStateEffect;
+
+    use super::formula_positions;
+
+    /// The read positions and effect of every equation of `spec`, whose equations share their
+    /// parameters.
+    fn positions(spec: &str) -> Vec<(Vec<usize>, OwnedStateEffect)> {
+        let pbes = Pbes::from_text(spec).unwrap();
+        let equations = pbes.equations();
+        let parameters: Vec<DataVariable> = equations[0].variable().parameters().to_vec();
+        let addresses: Vec<_> = parameters.iter().map(|parameter| parameter.address()).collect();
+        equations
+            .iter()
+            .map(|equation| formula_positions(&equation.formula(), &addresses))
+            .collect()
+    }
+
+    #[test]
+    fn test_formula_positions() {
+        let result = positions(
+            "pbes
+               nu X(n: Nat, m: Nat, b: Bool, c: Bool) = Y(n, m + 1, b, c);
+               mu Y(n: Nat, m: Nat, b: Bool, c: Bool) = (val(n < m) && X(n, n, b, c)) || (exists k: Nat. X(k, m, b, c));
+               nu Z(n: Nat, m: Nat, b: Bool, c: Bool) = val(n > 0) || X(n, n, true, true);
+               nu V(n: Nat, m: Nat, b: Bool, c: Bool) = X(n + 1, n + 1, b, c);
+             init X(0, 0, true, true);",
+        );
+        assert_eq!(
+            result,
+            [
+                (vec![0, 2], OwnedStateEffect::Positions(vec![0, 2])),
+                (vec![0, 1, 2, 3, 4], OwnedStateEffect::Opaque),
+                (vec![0, 1], OwnedStateEffect::Opaque),
+                // The shared argument `n + 1` writes both positions.
+                (vec![0, 1], OwnedStateEffect::Positions(vec![0, 1, 2])),
+            ]
+        );
+    }
 }

@@ -1,324 +1,420 @@
-use std::marker::PhantomData;
+use std::convert::Infallible;
 use std::ops::ControlFlow;
 
 use merc_utilities::BinaryChain;
 use merc_utilities::ChainIter;
 use merc_utilities::ChainStack;
+use merc_utilities::Step;
+use merc_utilities::Visit;
 
 use crate::ATermRef;
-use crate::DataAbstractionRef;
 use crate::DataApplicationRef;
 use crate::DataExpression;
+use crate::DataExpressionKind;
 use crate::DataExpressionRef;
-use crate::DataFunctionSymbolRef;
-use crate::DataMachineNumberRef;
-use crate::DataUntypedIdentifierRef;
 use crate::DataVariable;
 use crate::DataVariableRef;
-use crate::DataWhereClauseRef;
-use crate::PbesAndRef;
-use crate::PbesExistsRef;
 use crate::PbesExpression;
+use crate::PbesExpressionKind;
 use crate::PbesExpressionRef;
-use crate::PbesForallRef;
-use crate::PbesImpRef;
-use crate::PbesNotRef;
-use crate::PbesOrRef;
 use crate::PbesPropositionalVariableInstantiation;
-use crate::PbesPropositionalVariableInstantiationRef;
-use crate::is_abstraction;
-use crate::is_application;
-use crate::is_data_expression;
-use crate::is_function_symbol;
-use crate::is_machine_number;
 use crate::is_pbes_and;
-use crate::is_pbes_exists;
-use crate::is_pbes_forall;
-use crate::is_pbes_imp;
-use crate::is_pbes_not;
 use crate::is_pbes_or;
-use crate::is_pbes_propositional_variable_instantiation;
-use crate::is_untyped_identifier;
-use crate::is_variable;
-use crate::is_where_clause;
 
-/// Visits a data expression of the mCRL2 term library.
-///
-/// This visitor has no context and no early exit. New visitors follow
-/// `merc_data::DataExpressionVisitor`, which is built on `merc_utilities::Step`.
-pub trait DataExpressionVisitor {
-    fn visit_variable(&mut self, _var: &DataVariableRef<'_>) -> Option<DataExpression> {
-        None
-    }
-
-    fn visit_application(&mut self, appl: &DataApplicationRef<'_>) -> Option<DataExpression> {
-        let _head = self.visit(&appl.data_function_symbol().into());
-
-        appl.data_arguments().for_each(|arg| {
-            self.visit(&arg.into());
-        });
-
-        None
-    }
-
-    fn visit_abstraction(&mut self, abstraction: &DataAbstractionRef<'_>) -> Option<DataExpression> {
-        let _body = self.visit(&abstraction.body());
-        None
-    }
-
-    fn visit_function_symbol(&mut self, _function_symbol: &DataFunctionSymbolRef<'_>) -> Option<DataExpression> {
-        None
-    }
-
-    fn visit_where_clause(&mut self, where_: &DataWhereClauseRef<'_>) -> Option<DataExpression> {
-        for decl in where_.declarations().iter() {
-            let rhs = DataExpression::new(decl.arg(1).protect());
-            self.visit(&rhs.copy());
-        }
-        self.visit(&where_.body());
-        None
-    }
-
-    fn visit_machine_number(&mut self, _number: &DataMachineNumberRef<'_>) -> Option<DataExpression> {
-        None
-    }
-
-    fn visit_untyped_identifier(&mut self, _identifier: &DataUntypedIdentifierRef<'_>) -> Option<DataExpression> {
-        None
-    }
-
-    fn visit(&mut self, expr: &DataExpressionRef<'_>) -> Option<DataExpression> {
-        if is_variable(&expr.copy()) {
-            self.visit_variable(&DataVariableRef::from(expr.copy()))
-        } else if is_application(&expr.copy()) {
-            self.visit_application(&DataApplicationRef::from(expr.copy()))
-        } else if is_abstraction(&expr.copy()) {
-            self.visit_abstraction(&DataAbstractionRef::from(expr.copy()))
-        } else if is_function_symbol(&expr.copy()) {
-            self.visit_function_symbol(&DataFunctionSymbolRef::from(expr.copy()))
-        } else if is_where_clause(&expr.copy()) {
-            self.visit_where_clause(&DataWhereClauseRef::from(expr.copy()))
-        } else if is_machine_number(&expr.copy()) {
-            self.visit_machine_number(&DataMachineNumberRef::from(expr.copy()))
-        } else if is_untyped_identifier(&expr.copy()) {
-            self.visit_untyped_identifier(&DataUntypedIdentifierRef::from(expr.copy()))
-        } else {
-            unreachable!("Unknown data expression type");
-        }
-    }
+/// The `index`-th argument of `term`, borrowed for as long as `term` is.
+fn subterm<'a>(term: ATermRef<'a>, index: usize) -> ATermRef<'a> {
+    // SAFETY: the argument is a subterm of `term`, which is live for 'a, so it is live for 'a too.
+    unsafe { ATermRef::new(term.arg(index).address()) }
 }
 
-pub trait PbesExpressionVisitor {
-    fn visit_propositional_variable_instantiation(
+/// The `(variable, value)` pairs declared by the where clause `clause`, in order.
+fn where_declarations<'a>(clause: ATermRef<'a>) -> Vec<(ATermRef<'a>, ATermRef<'a>)> {
+    // The declarations form a list of `DataVarIdInit(variable, value)`.
+    let mut declarations = Vec::new();
+    let mut list = subterm(clause, 1);
+    while !list.is_empty_list() {
+        let declaration = subterm(list, 0);
+        declarations.push((subterm(declaration, 0), subterm(declaration, 1)));
+        list = subterm(list, 1);
+    }
+    declarations
+}
+
+/// A top-down traversal over data expressions that threads a context down the term.
+///
+/// A visitor implements [DataExpressionVisitor::visit_node], which is called with the
+/// [DataExpressionKind] of every node and matches on the kinds it cares about; the remaining ones
+/// keep descending by returning [Step::Into]. Every call returns a [Visit]: [ControlFlow::Break]
+/// stops the traversal, [Step::Prune] skips the children of the node and [Step::Into] descends
+/// into them with the given context. [Step::Replace] is uninhabited, since the traversal only
+/// inspects terms.
+///
+/// Terms are maximally shared, so a visitor whose work per node is not trivial should remember
+/// the nodes it has seen and prune the repeats, which keeps the traversal linear in the size of
+/// the term graph. Every node is a subterm of the visited expression and is passed with its
+/// lifetime `'a`.
+///
+/// The children of a node are the head and the arguments of an application, the body of a
+/// binder, and the values of the declarations of a where clause followed by its body. The other
+/// kinds have none, so the [Step] returned for them is ignored. The variables bound by binders
+/// and where clauses are not visited as variables, only their occurrences are, so a visitor that
+/// needs to tell bound occurrences from free ones handles [DataExpressionKind::Abstraction] and
+/// [DataExpressionKind::WhereClause] itself.
+pub trait DataExpressionVisitor<'a> {
+    /// Threaded from a node to its children.
+    type Context: Copy;
+
+    /// Produced when the traversal stops early.
+    type Break;
+
+    type Error;
+
+    /// Called on every node that is reached, before its children.
+    fn visit_node(
         &mut self,
-        _inst: &PbesPropositionalVariableInstantiationRef<'_>,
-    ) -> Option<PbesExpression> {
-        None
+        kind: &DataExpressionKind<'a>,
+        context: Self::Context,
+    ) -> Visit<Infallible, Self::Context, Self::Break, Self::Error>;
+
+    /// Visits `expr` and, unless [DataExpressionVisitor::visit_node] breaks or prunes, its
+    /// subexpressions.
+    fn try_visit(
+        &mut self,
+        expr: &DataExpressionRef<'a>,
+        context: Self::Context,
+    ) -> Result<Option<Self::Break>, Self::Error> {
+        traverse_data(expr, context, |_expr, kind, context| self.visit_node(kind, context))
     }
 
-    fn visit_not(&mut self, not: &PbesNotRef<'_>) -> Option<PbesExpression> {
-        self.visit(&not.body());
-        None
-    }
-
-    fn visit_and(&mut self, and: &PbesAndRef<'_>) -> Option<PbesExpression> {
-        self.visit(&and.lhs());
-        self.visit(&and.rhs());
-        None
-    }
-
-    fn visit_or(&mut self, or: &PbesOrRef<'_>) -> Option<PbesExpression> {
-        self.visit(&or.lhs());
-        self.visit(&or.rhs());
-        None
-    }
-
-    fn visit_imp(&mut self, imp: &PbesImpRef<'_>) -> Option<PbesExpression> {
-        self.visit(&imp.lhs());
-        self.visit(&imp.rhs());
-        None
-    }
-
-    fn visit_forall(&mut self, forall: &PbesForallRef<'_>) -> Option<PbesExpression> {
-        self.visit(&forall.body());
-        None
-    }
-
-    fn visit_exists(&mut self, exists: &PbesExistsRef<'_>) -> Option<PbesExpression> {
-        self.visit(&exists.body());
-        None
-    }
-
-    /// Visits a data expression. By default, this does nothing, but it can be overridden to also visit data expressions when visiting PBES expressions.
-    fn visit_data_expression(&mut self, _expr: &DataExpressionRef<'_>) -> Option<DataExpression> {
-        None
-    }
-
-    fn visit(&mut self, expr: &PbesExpressionRef<'_>) -> Option<PbesExpression> {
-        if is_pbes_propositional_variable_instantiation(&expr.copy()) {
-            self.visit_propositional_variable_instantiation(&PbesPropositionalVariableInstantiationRef::from(
-                expr.copy(),
-            ))
-        } else if is_pbes_not(&expr.copy()) {
-            self.visit_not(&PbesNotRef::from(expr.copy()))
-        } else if is_pbes_and(&expr.copy()) {
-            self.visit_and(&PbesAndRef::from(expr.copy()))
-        } else if is_pbes_or(&expr.copy()) {
-            self.visit_or(&PbesOrRef::from(expr.copy()))
-        } else if is_pbes_imp(&expr.copy()) {
-            self.visit_imp(&PbesImpRef::from(expr.copy()))
-        } else if is_pbes_forall(&expr.copy()) {
-            self.visit_forall(&PbesForallRef::from(expr.copy()))
-        } else if is_pbes_exists(&expr.copy()) {
-            self.visit_exists(&PbesExistsRef::from(expr.copy()))
-        } else if is_data_expression(&expr.copy()) {
-            self.visit_data_expression(&expr.copy().into())
-                .map(|inner| inner.into())
-        } else {
-            unreachable!("Unknown pbes expression type");
+    /// See [DataExpressionVisitor::try_visit], for visitors that cannot fail.
+    fn visit(&mut self, expr: &DataExpressionRef<'a>, context: Self::Context) -> Option<Self::Break>
+    where
+        Self: DataExpressionVisitor<'a, Error = Infallible>,
+    {
+        match self.try_visit(expr, context) {
+            Ok(result) => result,
+            Err(error) => match error {},
         }
     }
 }
 
-/// Returns all the PVIs occurring in the given PBES expression.
-pub fn pbes_expression_pvi(expr: &PbesExpressionRef<'_>) -> Vec<PbesPropositionalVariableInstantiation> {
-    let mut result = Vec::new();
-
-    /// Local struct that is used to collect PVI occurrences.
-    struct PviOccurrences<'a> {
-        result: &'a mut Vec<PbesPropositionalVariableInstantiation>,
-    }
-
-    impl PbesExpressionVisitor for PviOccurrences<'_> {
-        fn visit_propositional_variable_instantiation(
-            &mut self,
-            inst: &PbesPropositionalVariableInstantiationRef<'_>,
-        ) -> Option<PbesExpression> {
-            self.result.push(inst.protect());
-            None
-        }
-    }
-
-    let mut occurrences = PviOccurrences { result: &mut result };
-    occurrences.visit(expr);
-    result
-}
-
-/// Returns all the variables occurring in the given data expression.
+/// Visits `expr` and its subexpressions top-down, calling `visitor` on every node.
 ///
-/// This returns occurrences, so a variable that appears multiple times is listed
-/// multiple times; deduplicate at the call site if a set is required.
-pub fn variable_occurrences_data_expression(expr: &DataExpressionRef<'_>) -> Vec<DataVariable> {
-    let mut result = Vec::new();
-
-    /// Local struct that is used to collect variable occurrences.
-    struct VariableOccurrences<'a> {
-        result: &'a mut Vec<DataVariable>,
-    }
-
-    impl DataExpressionVisitor for VariableOccurrences<'_> {
-        fn visit_variable(&mut self, var: &DataVariableRef<'_>) -> Option<DataExpression> {
-            self.result.push(var.protect());
-            None
-        }
-    }
-
-    let mut occurrences = VariableOccurrences { result: &mut result };
-    occurrences.visit(expr);
-    result
+/// See [DataExpressionVisitor] for the meaning of the context and the return value; implement
+/// that trait directly when the node kinds need to be treated differently.
+pub fn try_visit_data_expr<'a, C, T, E, F>(
+    expr: &DataExpressionRef<'a>,
+    context: C,
+    mut visitor: F,
+) -> Result<Option<T>, E>
+where
+    C: Copy,
+    F: FnMut(&DataExpressionRef<'a>, C) -> Visit<Infallible, C, T, E>,
+{
+    traverse_data(expr, context, |expr, _kind, context| visitor(expr, context))
 }
 
-/// Returns all the variables occurring in the given PBES expression.
-///
-/// This covers variables in propositional variable instantiation arguments and
-/// in any data sub-expressions.  Occurrences are listed as many times as they
-/// appear; deduplicate at the call site if a set is required.
-pub fn variable_occurrences_pbes_expression(expr: &PbesExpressionRef<'_>) -> Vec<DataVariable> {
-    let mut result = Vec::new();
-
-    struct PbesVarCollector<'a> {
-        result: &'a mut Vec<DataVariable>,
+/// See [try_visit_data_expr], for visitors that cannot fail.
+pub fn visit_data_expr<'a, C, T, F>(expr: &DataExpressionRef<'a>, context: C, mut visitor: F) -> Option<T>
+where
+    C: Copy,
+    F: FnMut(&DataExpressionRef<'a>, C) -> ControlFlow<T, Step<Infallible, C>>,
+{
+    match try_visit_data_expr::<C, T, Infallible, _>(expr, context, |expr, context| Ok(visitor(expr, context))) {
+        Ok(result) => result,
+        Err(error) => match error {},
     }
+}
 
-    impl PbesExpressionVisitor for PbesVarCollector<'_> {
-        fn visit_propositional_variable_instantiation(
-            &mut self,
-            inst: &PbesPropositionalVariableInstantiationRef<'_>,
-        ) -> Option<PbesExpression> {
-            for arg in inst.arguments().iter() {
-                for v in variable_occurrences_data_expression(&arg.copy()) {
-                    self.result.push(v);
+/// The single traversal behind [DataExpressionVisitor] and [try_visit_data_expr]. It keeps its
+/// own worklist rather than using the call stack, so long chains such as those produced by
+/// quantifier enumeration are traversed without overflowing it.
+fn traverse_data<'a, C, T, E, F>(expr: &DataExpressionRef<'a>, context: C, mut visitor: F) -> Result<Option<T>, E>
+where
+    C: Copy,
+    F: FnMut(&DataExpressionRef<'a>, &DataExpressionKind<'a>, C) -> Visit<Infallible, C, T, E>,
+{
+    let mut stack: Vec<(DataExpressionRef<'a>, C)> = vec![(*expr, context)];
+
+    while let Some((expr, context)) = stack.pop() {
+        let kind = expr.kind();
+        let context = match visitor(&expr, &kind, context)? {
+            ControlFlow::Break(result) => return Ok(Some(result)),
+            ControlFlow::Continue(Step::Prune) => continue,
+            ControlFlow::Continue(Step::Replace(replacement)) => match replacement {},
+            ControlFlow::Continue(Step::Into(context)) => context,
+        };
+
+        // The children are pushed in reverse, so that they are visited left to right.
+        let term: ATermRef<'a> = *expr;
+        match kind {
+            DataExpressionKind::Variable(_)
+            | DataExpressionKind::FunctionSymbol(_)
+            | DataExpressionKind::MachineNumber(_)
+            | DataExpressionKind::UntypedIdentifier(_) => {}
+            DataExpressionKind::Application(_) => {
+                // The head is the first argument of the term, so it is visited before the arguments.
+                for index in (0..term.get_head_symbol().arity()).rev() {
+                    stack.push((subterm(term, index).into(), context));
                 }
             }
-            None
-        }
-
-        fn visit_data_expression(&mut self, expr: &DataExpressionRef<'_>) -> Option<DataExpression> {
-            for v in variable_occurrences_data_expression(expr) {
-                self.result.push(v);
+            DataExpressionKind::Abstraction(_) => stack.push((subterm(term, 2).into(), context)),
+            DataExpressionKind::WhereClause(_) => {
+                stack.push((subterm(term, 0).into(), context));
+                for (_, value) in where_declarations(term).into_iter().rev() {
+                    stack.push((value.into(), context));
+                }
             }
-            None
         }
     }
 
-    PbesVarCollector { result: &mut result }.visit(expr);
+    Ok(None)
+}
+
+/// A top-down traversal over PBES expressions that threads a context down the expression.
+///
+/// The same as [DataExpressionVisitor], but over the PBES operators. Data expressions are leaves:
+/// use a [DataExpressionVisitor] on [PbesExpressionKind::Data] to look inside them. The arguments
+/// of an instantiation are not visited either. The operands of a node are those of a negation,
+/// a conjunction, a disjunction or an implication, and the body of a quantifier.
+pub trait PbesExpressionVisitor<'a> {
+    /// Threaded from a node to its operands.
+    type Context: Copy;
+
+    /// Produced when the traversal stops early.
+    type Break;
+
+    type Error;
+
+    /// Called on every node that is reached, before its operands.
+    fn visit_node(
+        &mut self,
+        kind: &PbesExpressionKind<'a>,
+        context: Self::Context,
+    ) -> Visit<Infallible, Self::Context, Self::Break, Self::Error>;
+
+    /// Visits `expr` and, unless [PbesExpressionVisitor::visit_node] breaks or prunes, its
+    /// operands.
+    fn try_visit(
+        &mut self,
+        expr: &PbesExpressionRef<'a>,
+        context: Self::Context,
+    ) -> Result<Option<Self::Break>, Self::Error> {
+        traverse_pbes(expr, context, |_expr, kind, context| self.visit_node(kind, context))
+    }
+
+    /// See [PbesExpressionVisitor::try_visit], for visitors that cannot fail.
+    fn visit(&mut self, expr: &PbesExpressionRef<'a>, context: Self::Context) -> Option<Self::Break>
+    where
+        Self: PbesExpressionVisitor<'a, Error = Infallible>,
+    {
+        match self.try_visit(expr, context) {
+            Ok(result) => result,
+            Err(error) => match error {},
+        }
+    }
+}
+
+/// Visits `expr` and its subexpressions top-down, calling `visitor` on every node.
+///
+/// See [PbesExpressionVisitor] for the meaning of the context and the return value; implement
+/// that trait directly when the node kinds need to be treated differently.
+pub fn try_visit_pbes_expr<'a, C, T, E, F>(
+    expr: &PbesExpressionRef<'a>,
+    context: C,
+    mut visitor: F,
+) -> Result<Option<T>, E>
+where
+    C: Copy,
+    F: FnMut(&PbesExpressionRef<'a>, C) -> Visit<Infallible, C, T, E>,
+{
+    traverse_pbes(expr, context, |expr, _kind, context| visitor(expr, context))
+}
+
+/// See [try_visit_pbes_expr], for visitors that cannot fail.
+pub fn visit_pbes_expr<'a, C, T, F>(expr: &PbesExpressionRef<'a>, context: C, mut visitor: F) -> Option<T>
+where
+    C: Copy,
+    F: FnMut(&PbesExpressionRef<'a>, C) -> ControlFlow<T, Step<Infallible, C>>,
+{
+    match try_visit_pbes_expr::<C, T, Infallible, _>(expr, context, |expr, context| Ok(visitor(expr, context))) {
+        Ok(result) => result,
+        Err(error) => match error {},
+    }
+}
+
+/// The single traversal behind [PbesExpressionVisitor] and [try_visit_pbes_expr], with its own
+/// worklist like [traverse_data].
+fn traverse_pbes<'a, C, T, E, F>(expr: &PbesExpressionRef<'a>, context: C, mut visitor: F) -> Result<Option<T>, E>
+where
+    C: Copy,
+    F: FnMut(&PbesExpressionRef<'a>, &PbesExpressionKind<'a>, C) -> Visit<Infallible, C, T, E>,
+{
+    let mut stack: Vec<(PbesExpressionRef<'a>, C)> = vec![(*expr, context)];
+
+    while let Some((expr, context)) = stack.pop() {
+        let kind = expr.kind();
+        let context = match visitor(&expr, &kind, context)? {
+            ControlFlow::Break(result) => return Ok(Some(result)),
+            ControlFlow::Continue(Step::Prune) => continue,
+            ControlFlow::Continue(Step::Replace(replacement)) => match replacement {},
+            ControlFlow::Continue(Step::Into(context)) => context,
+        };
+
+        // The operands, pushed in reverse so that they are visited left to right.
+        let operands: &[usize] = match kind {
+            PbesExpressionKind::Instantiation(_) | PbesExpressionKind::Data(_) => &[],
+            PbesExpressionKind::Not(_) => &[0],
+            PbesExpressionKind::And(_) | PbesExpressionKind::Or(_) | PbesExpressionKind::Imp(_) => &[1, 0],
+            PbesExpressionKind::Forall(_) | PbesExpressionKind::Exists(_) => &[1],
+        };
+        let term: ATermRef<'a> = *expr;
+        stack.extend(operands.iter().map(|&index| (subterm(term, index).into(), context)));
+    }
+
+    Ok(None)
+}
+
+/// Returns the propositional variable instantiations in `expr`, in order, once per occurrence.
+pub fn pbes_expression_pvi(expr: &PbesExpressionRef<'_>) -> Vec<PbesPropositionalVariableInstantiation> {
+    let mut result = Vec::new();
+    visit_pbes_expr(expr, (), |expr, ()| {
+        if let PbesExpressionKind::Instantiation(instantiation) = expr.kind() {
+            result.push(instantiation.protect());
+        }
+        ControlFlow::<Infallible, _>::Continue(Step::Into(()))
+    });
     result
 }
 
-/// Returns all the free variables of the given data expression.
-///
-/// This returns occurrences, so a free variable that appears multiple times is
-/// listed multiple times; deduplicate at the call site if a set is required.
-pub fn free_variables_data_expression(expr: &DataExpressionRef<'_>) -> Vec<DataVariable> {
+/// Appends the variables occurring in `expr` to `result`, in order, once per occurrence.
+fn push_variable_occurrences(expr: &DataExpressionRef<'_>, result: &mut Vec<DataVariable>) {
+    visit_data_expr(expr, (), |expr, ()| {
+        if let DataExpressionKind::Variable(variable) = expr.kind() {
+            result.push(variable.protect());
+        }
+        ControlFlow::<Infallible, _>::Continue(Step::Into(()))
+    });
+}
+
+/// Returns the variables occurring in `expr`, in order, once per occurrence. The variables
+/// declared by a binder or where clause are only listed where they occur.
+pub fn variable_occurrences_data_expression(expr: &DataExpressionRef<'_>) -> Vec<DataVariable> {
     let mut result = Vec::new();
-
-    /// Local struct that is used to collect variable occurrences.
-    struct FreeVariableOccurrences<'a> {
-        result: &'a mut Vec<DataVariable>,
-
-        /// Keeps track of variables that are bound in the context, since these are not free.
-        context: Vec<DataVariable>,
-    }
-
-    impl DataExpressionVisitor for FreeVariableOccurrences<'_> {
-        fn visit_abstraction(&mut self, abstraction: &DataAbstractionRef<'_>) -> Option<DataExpression> {
-            let prev_len = self.context.len();
-            self.context.extend(abstraction.variables().iter());
-            self.visit(&abstraction.body());
-            self.context.truncate(prev_len);
-            None
-        }
-
-        fn visit_where_clause(&mut self, where_: &DataWhereClauseRef<'_>) -> Option<DataExpression> {
-            // Where clauses are non-recursive: RHS expressions see the outer scope.
-            for decl in where_.declarations().iter() {
-                let rhs = DataExpression::new(decl.arg(1).protect());
-                self.visit(&rhs.copy());
-            }
-            // The body sees the outer scope extended with the declared variables.
-            let prev_len = self.context.len();
-            for decl in where_.declarations().iter() {
-                self.context.push(DataVariable::new(decl.arg(0).protect()));
-            }
-            self.visit(&where_.body());
-            self.context.truncate(prev_len);
-            None
-        }
-
-        fn visit_variable(&mut self, var: &DataVariableRef<'_>) -> Option<DataExpression> {
-            if !self.context.contains(&var.protect()) {
-                self.result.push(var.protect());
-            }
-            None
-        }
-    }
-
-    let mut occurrences = FreeVariableOccurrences {
-        result: &mut result,
-        context: Vec::new(),
-    };
-    occurrences.visit(expr);
+    push_variable_occurrences(expr, &mut result);
     result
+}
+
+/// Returns the variables occurring in the data expressions and instantiation arguments of
+/// `expr`, in order, once per occurrence.
+pub fn variable_occurrences_pbes_expression(expr: &PbesExpressionRef<'_>) -> Vec<DataVariable> {
+    struct Occurrences {
+        result: Vec<DataVariable>,
+    }
+
+    impl<'a> PbesExpressionVisitor<'a> for Occurrences {
+        type Context = ();
+        type Break = Infallible;
+        type Error = Infallible;
+
+        fn visit_node(
+            &mut self,
+            kind: &PbesExpressionKind<'a>,
+            (): (),
+        ) -> Visit<Infallible, (), Infallible, Infallible> {
+            match kind {
+                PbesExpressionKind::Data(expr) => push_variable_occurrences(expr, &mut self.result),
+                PbesExpressionKind::Instantiation(instantiation) => {
+                    for argument in instantiation.arguments().iter() {
+                        push_variable_occurrences(&argument.copy(), &mut self.result);
+                    }
+                }
+                _ => {}
+            }
+            Ok(ControlFlow::Continue(Step::Into(())))
+        }
+    }
+
+    let mut occurrences = Occurrences { result: Vec::new() };
+    occurrences.visit(expr, ());
+    occurrences.result
+}
+
+/// Returns the free variables of `expr`, in order, once per occurrence: the occurrences bound by
+/// an enclosing binder or where clause are skipped.
+pub fn free_variables_data_expression(expr: &DataExpressionRef<'_>) -> Vec<DataVariable> {
+    /// The context is the innermost scope, an index into `scopes`, which forms a linked list of
+    /// the variables bound around the visited node.
+    struct FreeVariables {
+        scopes: Vec<(DataVariable, Option<usize>)>,
+        result: Vec<DataVariable>,
+    }
+
+    impl FreeVariables {
+        fn bind(&mut self, variable: DataVariable, scope: Option<usize>) -> Option<usize> {
+            self.scopes.push((variable, scope));
+            Some(self.scopes.len() - 1)
+        }
+
+        fn is_bound(&self, variable: &DataVariableRef<'_>, mut scope: Option<usize>) -> bool {
+            while let Some(index) = scope {
+                let (bound, parent) = &self.scopes[index];
+                if bound.copy() == *variable {
+                    return true;
+                }
+                scope = *parent;
+            }
+            false
+        }
+    }
+
+    impl<'a> DataExpressionVisitor<'a> for FreeVariables {
+        type Context = Option<usize>;
+        type Break = Infallible;
+        type Error = Infallible;
+
+        fn visit_node(
+            &mut self,
+            kind: &DataExpressionKind<'a>,
+            mut scope: Option<usize>,
+        ) -> Visit<Infallible, Option<usize>, Infallible, Infallible> {
+            match kind {
+                DataExpressionKind::Variable(variable) => {
+                    if !self.is_bound(variable, scope) {
+                        self.result.push(variable.protect());
+                    }
+                }
+                DataExpressionKind::Abstraction(binder) => {
+                    for variable in binder.variables() {
+                        scope = self.bind(variable, scope);
+                    }
+                }
+                DataExpressionKind::WhereClause(clause) => {
+                    // The declared values are in the enclosing scope, only the body is in the scope
+                    // of the declared variables, so the two are visited here with different contexts.
+                    let declarations = where_declarations(**clause);
+                    for (_, value) in &declarations {
+                        self.visit(&(*value).into(), scope);
+                    }
+                    let mut body_scope = scope;
+                    for (variable, _) in declarations {
+                        body_scope = self.bind(variable.protect().into(), body_scope);
+                    }
+                    self.visit(&subterm(**clause, 0).into(), body_scope);
+                    return Ok(ControlFlow::Continue(Step::Prune));
+                }
+                _ => {}
+            }
+            Ok(ControlFlow::Continue(Step::Into(scope)))
+        }
+    }
+
+    let mut visitor = FreeVariables {
+        scopes: Vec::new(),
+        result: Vec::new(),
+    };
+    visitor.visit(expr, None);
+    visitor.result
 }
 
 /// The binary connective whose chain is flattened.
@@ -404,484 +500,429 @@ where
     }
 }
 
-/// Controls how [`DataExpressionContextVisitor::try_visit`] and
-/// [`PbesExpressionContextVisitor::try_visit`] proceed below the current node.
-pub enum Descend<C> {
-    /// Visit children with this context.
-    Descend(C),
-    /// Do not visit children.
-    Prune,
-}
+#[cfg(test)]
+mod tests {
+    use std::collections::HashSet;
+    use std::convert::Infallible;
+    use std::ops::ControlFlow;
 
-/// Outcome of visiting a single node: either break out of the traversal with a value of type
-/// `T`, or continue with a [`Descend`] decision carrying context `C`.
-pub type VisitResult<T, C, E> = Result<ControlFlow<T, Descend<C>>, E>;
+    use merc_utilities::Step;
+    use merc_utilities::Visit;
 
-/// Context-threading traversal over data expressions. Override the `visit_*` methods, for example
-/// [`visit_application`], to inspect each node; the provided [`try_visit`] drives recursion into
-/// children automatically.
-///
-/// Use [`ClosureVisitor`] or call [`try_visit_data_expr_with`] to drive traversal from a closure.
-///
-/// [`visit_application`]: DataExpressionContextVisitor::visit_application
-/// [`try_visit`]: DataExpressionContextVisitor::try_visit
-pub trait DataExpressionContextVisitor {
-    type Context: Copy;
-    type Break;
-    type Error;
+    use crate::ATerm;
+    use crate::DataExpression;
+    use crate::DataExpressionKind;
+    use crate::DataExpressionRef;
+    use crate::DataExpressionVisitor;
+    use crate::DataVariable;
+    use crate::Pbes;
+    use crate::PbesExpression;
+    use crate::PbesExpressionRef;
+    use crate::PbesPropositionalVariableInstantiation;
+    use crate::Symbol;
+    use crate::free_variables_data_expression;
+    use crate::is_abstraction;
+    use crate::is_function_symbol;
+    use crate::is_pbes_forall;
+    use crate::is_pbes_propositional_variable_instantiation;
+    use crate::is_variable;
+    use crate::pbes_expression_pvi;
+    use crate::try_visit_data_expr;
+    use crate::variable_occurrences_data_expression;
+    use crate::variable_occurrences_pbes_expression;
+    use crate::visit_data_expr;
+    use crate::visit_pbes_expr;
 
-    fn visit_variable(
-        &mut self,
-        _var: &DataVariableRef<'_>,
-        ctx: Self::Context,
-    ) -> VisitResult<Self::Break, Self::Context, Self::Error> {
-        Ok(ControlFlow::Continue(Descend::Descend(ctx)))
+    #[test]
+    fn test_variable_occurrences_under_binder() {
+        // The variables bound by `exists` are only listed where they occur in the body.
+        assert_eq!(
+            data_occurrences("U"),
+            ["x: Nat", "i: Nat", "j: Nat", "i: Nat", "j: Nat"]
+        );
+        assert_eq!(data_free_variables("U"), ["i: Nat", "j: Nat", "i: Nat", "j: Nat"]);
     }
 
-    fn visit_application(
-        &mut self,
-        _appl: &DataApplicationRef<'_>,
-        ctx: Self::Context,
-    ) -> VisitResult<Self::Break, Self::Context, Self::Error> {
-        Ok(ControlFlow::Continue(Descend::Descend(ctx)))
+    #[test]
+    fn test_variable_occurrences_shadowed_binder() {
+        assert_eq!(data_occurrences("V"), ["z: Nat", "i: Nat", "i: Nat", "j: Nat"]);
+        // The inner `i` is bound by `exists`, the outer one is free.
+        assert_eq!(data_free_variables("V"), ["i: Nat", "j: Nat"]);
     }
 
-    fn visit_abstraction(
-        &mut self,
-        _abstraction: &DataAbstractionRef<'_>,
-        ctx: Self::Context,
-    ) -> VisitResult<Self::Break, Self::Context, Self::Error> {
-        Ok(ControlFlow::Continue(Descend::Descend(ctx)))
+    #[test]
+    fn test_variable_occurrences_where_clause() {
+        // The declared values come first, then the body.
+        assert_eq!(
+            data_occurrences("W"),
+            ["y: Nat", "j: Nat", "i: Nat", "y: Nat", "j: Nat"]
+        );
+        // The `y` in the declared value is the free parameter, the `y` in the body is the declared one.
+        assert_eq!(data_free_variables("W"), ["y: Nat", "j: Nat", "i: Nat", "j: Nat"]);
     }
 
-    fn visit_function_symbol(
-        &mut self,
-        _function_symbol: &DataFunctionSymbolRef<'_>,
-        ctx: Self::Context,
-    ) -> VisitResult<Self::Break, Self::Context, Self::Error> {
-        Ok(ControlFlow::Continue(Descend::Descend(ctx)))
+    #[test]
+    fn test_variable_occurrences_lambda_head() {
+        // The head of an application can be any expression, here a lambda; it comes before the
+        // arguments.
+        assert_eq!(data_occurrences("Y"), ["x: Nat", "i: Nat", "j: Nat", "i: Nat"]);
+        assert_eq!(data_free_variables("Y"), ["i: Nat", "j: Nat", "i: Nat"]);
     }
 
-    fn visit_where_clause(
-        &mut self,
-        _where_: &DataWhereClauseRef<'_>,
-        ctx: Self::Context,
-    ) -> VisitResult<Self::Break, Self::Context, Self::Error> {
-        Ok(ControlFlow::Continue(Descend::Descend(ctx)))
+    #[test]
+    fn test_pbes_variable_occurrences() {
+        // Data leaves and instantiation arguments, left to right; quantified variables only where
+        // they occur.
+        assert_eq!(
+            pbes_occurrences("X"),
+            [
+                "m: Nat", "n: Nat", "m: Nat", "n: Nat", "n: Nat", "k: Nat", "n: Nat", "n: Nat", "b: Bool", "b: Bool"
+            ]
+        );
+        assert_eq!(pbes_occurrences("Z"), ["n: Nat", "n: Nat", "k: Nat", "l: Nat"]);
+        assert_eq!(
+            pbes_occurrences("U"),
+            ["x: Nat", "i: Nat", "j: Nat", "i: Nat", "j: Nat"]
+        );
     }
 
-    fn visit_machine_number(
-        &mut self,
-        _number: &DataMachineNumberRef<'_>,
-        ctx: Self::Context,
-    ) -> VisitResult<Self::Break, Self::Context, Self::Error> {
-        Ok(ControlFlow::Continue(Descend::Descend(ctx)))
+    #[test]
+    fn test_pvis_nested() {
+        assert_eq!(pvis("X"), ["Y(m + n, n)", "Y(k, n)", "X(n, b)"]);
+        assert_eq!(pvis("Z"), ["Z(n)", "Z(n + 1)", "Z(k + l)"]);
+        assert_eq!(pvis("U"), [] as [&str; 0]);
     }
 
-    fn visit_untyped_identifier(
-        &mut self,
-        _identifier: &DataUntypedIdentifierRef<'_>,
-        ctx: Self::Context,
-    ) -> VisitResult<Self::Break, Self::Context, Self::Error> {
-        Ok(ControlFlow::Continue(Descend::Descend(ctx)))
+    #[test]
+    fn test_shared_subterm_is_listed_per_occurrence() {
+        // `S(n + n)` is one shared term that occurs three times.
+        assert_eq!(pvis("S"), ["S(n + n)", "S(n + n)", "S(n + n)"]);
+        assert_eq!(pbes_occurrences("S"), ["n: Nat"; 8]);
     }
 
-    fn try_visit(
-        &mut self,
-        expr: &DataExpressionRef<'_>,
-        ctx: Self::Context,
-    ) -> Result<Option<Self::Break>, Self::Error> {
-        if is_variable(&expr.copy()) {
-            let var = DataVariableRef::from(expr.copy());
-            match self.visit_variable(&var, ctx)? {
-                ControlFlow::Break(result) => return Ok(Some(result)),
-                ControlFlow::Continue(_) => {} // leaf
+    #[test]
+    fn test_visit_data_expr_order() {
+        let formula = formula("Y");
+        let mut visited = Vec::new();
+        let result = visit_data_expr(&DataExpressionRef::from(formula.copy()), (), |expr, ()| {
+            visited.push(print_data(expr));
+            ControlFlow::<Infallible, _>::Continue(Step::Into(()))
+        });
+        assert_eq!(result, None);
+        assert_eq!(
+            visited,
+            [
+                "(lambda x: Nat. x + i)(j) > i",
+                ">",
+                "(lambda x: Nat. x + i)(j)",
+                "lambda x: Nat. x + i",
+                "x + i",
+                "+",
+                "x",
+                "i",
+                "j",
+                "i"
+            ]
+        );
+    }
+
+    #[test]
+    fn test_visit_data_expr_break() {
+        let formula = formula("Y");
+        let mut visited = 0;
+        let result = visit_data_expr(&DataExpressionRef::from(formula.copy()), (), |expr, ()| {
+            visited += 1;
+            if is_variable(expr) {
+                ControlFlow::Break(print_data(expr))
+            } else {
+                ControlFlow::Continue(Step::Into(()))
             }
-        } else if is_application(&expr.copy()) {
-            let appl = DataApplicationRef::from(expr.copy());
-            let ctx = match self.visit_application(&appl, ctx)? {
-                ControlFlow::Break(result) => return Ok(Some(result)),
-                ControlFlow::Continue(Descend::Prune) => return Ok(None),
-                ControlFlow::Continue(Descend::Descend(ctx)) => ctx,
-            };
-            for arg in appl.data_arguments() {
-                let arg_ref: DataExpressionRef<'_> = arg.into();
-                if let Some(result) = self.try_visit(&arg_ref, ctx)? {
-                    return Ok(Some(result));
+        });
+        assert_eq!(result.as_deref(), Some("x"));
+        assert_eq!(visited, 7);
+    }
+
+    #[test]
+    fn test_visit_data_expr_prune() {
+        let formula = formula("Y");
+        let mut variables = Vec::new();
+        visit_data_expr(&DataExpressionRef::from(formula.copy()), (), |expr, ()| {
+            if is_abstraction(expr) {
+                return ControlFlow::<Infallible, _>::Continue(Step::Prune);
+            }
+            if is_variable(expr) {
+                variables.push(print_data(expr));
+            }
+            ControlFlow::Continue(Step::Into(()))
+        });
+        assert_eq!(variables, ["j", "i"]);
+    }
+
+    #[test]
+    fn test_visit_data_expr_context_is_depth() {
+        let formula = formula("Y");
+        let mut variables = Vec::new();
+        visit_data_expr(&DataExpressionRef::from(formula.copy()), 0, |expr, depth| {
+            if is_variable(expr) {
+                variables.push((print_data(expr), depth));
+            }
+            ControlFlow::<Infallible, _>::Continue(Step::Into(depth + 1))
+        });
+        assert_eq!(
+            variables,
+            [
+                ("x".to_string(), 4),
+                ("i".to_string(), 4),
+                ("j".to_string(), 2),
+                ("i".to_string(), 1)
+            ]
+        );
+    }
+
+    #[test]
+    fn test_try_visit_data_expr_error() {
+        let formula = formula("Y");
+        let mut visited = Vec::new();
+        let result: Result<Option<Infallible>, String> =
+            try_visit_data_expr(&DataExpressionRef::from(formula.copy()), (), |expr, ()| {
+                visited.push(print_data(expr));
+                if is_abstraction(expr) {
+                    Err(format!("binder {}", print_data(expr)))
+                } else {
+                    Ok(ControlFlow::Continue(Step::Into(())))
+                }
+            });
+        assert_eq!(result, Err("binder lambda x: Nat. x + i".to_string()));
+        assert_eq!(visited.len(), 4);
+    }
+
+    /// Counts the variables bound by binders above each variable occurrence; the context is the
+    /// number of enclosing binders.
+    #[test]
+    fn test_data_expression_visitor_trait() {
+        struct BinderDepth {
+            variables: Vec<(String, usize)>,
+        }
+
+        impl<'a> DataExpressionVisitor<'a> for BinderDepth {
+            type Context = usize;
+            type Break = Infallible;
+            type Error = Infallible;
+
+            fn visit_node(
+                &mut self,
+                kind: &DataExpressionKind<'a>,
+                binders: usize,
+            ) -> Visit<Infallible, usize, Infallible, Infallible> {
+                match kind {
+                    DataExpressionKind::Variable(variable) => {
+                        self.variables.push((variable.protect().to_string(), binders));
+                        Ok(ControlFlow::Continue(Step::Into(binders)))
+                    }
+                    DataExpressionKind::Abstraction(_) => Ok(ControlFlow::Continue(Step::Into(binders + 1))),
+                    _ => Ok(ControlFlow::Continue(Step::Into(binders))),
                 }
             }
-        } else if is_abstraction(&expr.copy()) {
-            let abstraction = DataAbstractionRef::from(expr.copy());
-            let ctx = match self.visit_abstraction(&abstraction, ctx)? {
-                ControlFlow::Break(result) => return Ok(Some(result)),
-                ControlFlow::Continue(Descend::Prune) => return Ok(None),
-                ControlFlow::Continue(Descend::Descend(ctx)) => ctx,
-            };
-            if let Some(result) = self.try_visit(&abstraction.body(), ctx)? {
-                return Ok(Some(result));
-            }
-        } else if is_function_symbol(&expr.copy()) {
-            let fs = DataFunctionSymbolRef::from(expr.copy());
-            match self.visit_function_symbol(&fs, ctx)? {
-                ControlFlow::Break(result) => return Ok(Some(result)),
-                ControlFlow::Continue(_) => {} // leaf
-            }
-        } else if is_where_clause(&expr.copy()) {
-            let where_ = DataWhereClauseRef::from(expr.copy());
-            let ctx = match self.visit_where_clause(&where_, ctx)? {
-                ControlFlow::Break(result) => return Ok(Some(result)),
-                ControlFlow::Continue(Descend::Prune) => return Ok(None),
-                ControlFlow::Continue(Descend::Descend(ctx)) => ctx,
-            };
-            for decl in where_.declarations().iter() {
-                let rhs = DataExpression::new(decl.arg(1).protect());
-                if let Some(result) = self.try_visit(&rhs.copy(), ctx)? {
-                    return Ok(Some(result));
-                }
-            }
-            if let Some(result) = self.try_visit(&where_.body(), ctx)? {
-                return Ok(Some(result));
-            }
-        } else if is_machine_number(&expr.copy()) {
-            let number = DataMachineNumberRef::from(expr.copy());
-            match self.visit_machine_number(&number, ctx)? {
-                ControlFlow::Break(result) => return Ok(Some(result)),
-                ControlFlow::Continue(_) => {} // leaf
-            }
-        } else if is_untyped_identifier(&expr.copy()) {
-            let identifier = DataUntypedIdentifierRef::from(expr.copy());
-            match self.visit_untyped_identifier(&identifier, ctx)? {
-                ControlFlow::Break(result) => return Ok(Some(result)),
-                ControlFlow::Continue(_) => {} // leaf
-            }
-        } else {
-            unreachable!("Unknown data expression type");
         }
 
-        Ok(None)
+        let formula = formula("V");
+        let mut visitor = BinderDepth { variables: Vec::new() };
+        assert_eq!(visitor.visit(&DataExpressionRef::from(formula.copy()), 0), None);
+        assert_eq!(
+            visitor.variables,
+            [
+                ("z: Nat".to_string(), 1),
+                ("i: Nat".to_string(), 1),
+                ("i: Nat".to_string(), 2),
+                ("j: Nat".to_string(), 2)
+            ]
+        );
     }
-}
 
-/// Adapts a `FnMut` closure into a [`DataExpressionContextVisitor`].
-pub struct ClosureVisitor<C, T, E, F> {
-    f: F,
-    _marker: PhantomData<fn(C) -> (T, E)>,
-}
+    #[test]
+    fn test_visit_data_expr_prunes_shared_chain() {
+        let depth = 100_000;
+        let term = shared_chain(depth);
 
-impl<C, T, E, F> ClosureVisitor<C, T, E, F> {
-    pub fn new(f: F) -> Self {
-        ClosureVisitor {
-            f,
-            _marker: PhantomData,
+        // Pruning the subterms seen before visits every distinct subterm once: the applications,
+        // `+` and `n`; every application has three children.
+        let mut seen = HashSet::new();
+        let mut calls = 0;
+        let mut variables = 0;
+        visit_data_expr(&term.copy(), (), |expr, ()| {
+            calls += 1;
+            if !seen.insert(expr.address()) {
+                return ControlFlow::<Infallible, _>::Continue(Step::Prune);
+            }
+            if is_variable(expr) {
+                variables += 1;
+            }
+            ControlFlow::Continue(Step::Into(()))
+        });
+        assert_eq!(seen.len(), depth + 2);
+        assert_eq!(calls, 1 + 3 * depth);
+        assert_eq!(variables, 1);
+
+        // The first function symbol is the head of the outermost application, found without
+        // walking the rest of the chain.
+        let mut calls = 0;
+        let head = visit_data_expr(&term.copy(), (), |expr, ()| {
+            calls += 1;
+            if is_function_symbol(expr) {
+                ControlFlow::Break(print_data(expr))
+            } else {
+                ControlFlow::Continue(Step::Into(()))
+            }
+        });
+        assert_eq!(head.as_deref(), Some("+"));
+        assert_eq!(calls, 2);
+    }
+
+    #[test]
+    fn test_visit_pbes_expr_order_prune_and_context() {
+        let formula = formula("X");
+        let mut visited = Vec::new();
+        visit_pbes_expr(&formula.copy(), 0, |expr, depth| {
+            visited.push((print_pbes(expr), depth));
+            ControlFlow::<Infallible, _>::Continue(Step::Into(depth + 1))
+        });
+        assert_eq!(
+            visited,
+            [
+                (
+                    "(forall m: Nat. val(m < n) && Y(m + n, n)) && (exists k: Nat. Y(k, n) || !X(n, b)) && val(b)",
+                    0
+                ),
+                ("forall m: Nat. val(m < n) && Y(m + n, n)", 1),
+                ("val(m < n) && Y(m + n, n)", 2),
+                ("m < n", 3),
+                ("Y(m + n, n)", 3),
+                ("(exists k: Nat. Y(k, n) || !X(n, b)) && val(b)", 1),
+                ("exists k: Nat. Y(k, n) || !X(n, b)", 2),
+                ("Y(k, n) || !X(n, b)", 3),
+                ("Y(k, n)", 4),
+                ("!X(n, b)", 4),
+                ("X(n, b)", 5),
+                ("b", 2),
+            ]
+            .map(|(expr, depth)| (expr.to_string(), depth))
+        );
+
+        // Skipping the quantifiers leaves the instantiation below `!` and the data leaf `b`.
+        let mut visited = Vec::new();
+        visit_pbes_expr(&formula.copy(), (), |expr, ()| {
+            if is_pbes_forall(expr) {
+                return ControlFlow::<Infallible, _>::Continue(Step::Prune);
+            }
+            visited.push(print_pbes(expr));
+            ControlFlow::Continue(Step::Into(()))
+        });
+        assert_eq!(
+            visited,
+            [
+                "(forall m: Nat. val(m < n) && Y(m + n, n)) && (exists k: Nat. Y(k, n) || !X(n, b)) && val(b)",
+                "(exists k: Nat. Y(k, n) || !X(n, b)) && val(b)",
+                "exists k: Nat. Y(k, n) || !X(n, b)",
+                "Y(k, n) || !X(n, b)",
+                "Y(k, n)",
+                "!X(n, b)",
+                "X(n, b)",
+                "b",
+            ]
+        );
+    }
+
+    #[test]
+    fn test_visit_pbes_expr_break() {
+        let formula = formula("Z");
+        let mut calls = 0;
+        let first = visit_pbes_expr(&formula.copy(), (), |expr, ()| {
+            calls += 1;
+            if is_pbes_propositional_variable_instantiation(expr) {
+                ControlFlow::Break(print_pbes(expr))
+            } else {
+                ControlFlow::Continue(Step::Into(()))
+            }
+        });
+        assert_eq!(first.as_deref(), Some("Z(n)"));
+        assert_eq!(calls, 3);
+    }
+
+    /// One equation per case; a right-hand side is looked up by the name of its equation. A
+    /// right-hand side `val(e)` is the data expression `e`.
+    const SPEC: &str = "
+pbes
+  nu X(n: Nat, b: Bool) = (forall m: Nat. val(m < n) && Y(m + n, n)) && ((exists k: Nat. Y(k, n) || !X(n, b)) && val(b));
+  mu Y(i: Nat, j: Nat) = val((lambda x: Nat. x + i)(j) > i);
+  mu U(i: Nat, j: Nat) = val((exists x: Nat. x + i > j) && i < j);
+  nu W(i: Nat, j: Nat, y: Nat) = val(i + y < j whr y = y + j end);
+  nu V(i: Nat, j: Nat) = val(forall z: Nat. z < i || (exists i: Nat. i < j));
+  nu S(n: Nat) = (S(n + n) && S(n + n)) || (S(n + n) && val(n + n > 0));
+  mu Z(n: Nat) = (Z(n) => !Z(n + 1)) || (exists k: Nat. forall l: Nat. Z(k + l));
+  nu P(n: Nat) = val(n + n > 0);
+init X(0, true);
+";
+
+    /// The right-hand side of the equation for `name` in [SPEC].
+    fn formula(name: &str) -> PbesExpression {
+        let pbes = Pbes::from_text(SPEC).unwrap();
+        pbes.equations()
+            .iter()
+            .find(|equation| equation.variable().name().str() == name)
+            .unwrap_or_else(|| panic!("no equation for {name}"))
+            .formula()
+    }
+
+    fn names(variables: Vec<DataVariable>) -> Vec<String> {
+        variables.iter().map(|variable| variable.to_string()).collect()
+    }
+
+    fn instantiations(pvis: Vec<PbesPropositionalVariableInstantiation>) -> Vec<String> {
+        pvis.into_iter()
+            .map(|pvi| PbesExpression::from(pvi).to_string())
+            .collect()
+    }
+
+    fn data_occurrences(name: &str) -> Vec<String> {
+        let formula = formula(name);
+        names(variable_occurrences_data_expression(&DataExpressionRef::from(
+            formula.copy(),
+        )))
+    }
+
+    fn data_free_variables(name: &str) -> Vec<String> {
+        let formula = formula(name);
+        names(free_variables_data_expression(&DataExpressionRef::from(formula.copy())))
+    }
+
+    fn pbes_occurrences(name: &str) -> Vec<String> {
+        names(variable_occurrences_pbes_expression(&formula(name).copy()))
+    }
+
+    fn pvis(name: &str) -> Vec<String> {
+        instantiations(pbes_expression_pvi(&formula(name).copy()))
+    }
+
+    fn print_data(expr: &DataExpressionRef<'_>) -> String {
+        expr.protect().pretty_print()
+    }
+
+    fn print_pbes(expr: &PbesExpressionRef<'_>) -> String {
+        expr.protect().to_string()
+    }
+
+    /// `t(0) = n` and `t(k + 1) = t(k) + t(k)`: a chain of `depth` shared applications that unfolds to
+    /// a tree with `2^depth` leaves.
+    fn shared_chain(depth: usize) -> DataExpression {
+        let formula = formula("P");
+        // `n + n > 0` is `DataAppl(>, n + n, 0)` and `n + n` is `DataAppl(+, n, n)`.
+        let sum = formula.arg(1);
+        let plus = sum.arg(0).protect();
+        let mut term: ATerm = sum.arg(1).protect();
+        let application = Symbol::new("DataAppl", 3);
+        for _ in 0..depth {
+            term = ATerm::with_args(&application, &[plus.copy(), term.copy(), term.copy()]);
         }
+        DataExpression::from(term)
     }
-}
-
-impl<C, T, E, F> DataExpressionContextVisitor for ClosureVisitor<C, T, E, F>
-where
-    C: Copy,
-    F: FnMut(&DataExpressionRef<'_>, C) -> VisitResult<T, C, E>,
-{
-    type Context = C;
-    type Break = T;
-    type Error = E;
-
-    fn visit_variable(&mut self, var: &DataVariableRef<'_>, ctx: C) -> VisitResult<T, C, E> {
-        (self.f)(&DataExpressionRef::from(var.copy()), ctx)
-    }
-
-    fn visit_application(&mut self, appl: &DataApplicationRef<'_>, ctx: C) -> VisitResult<T, C, E> {
-        (self.f)(&DataExpressionRef::from(appl.copy()), ctx)
-    }
-
-    fn visit_abstraction(&mut self, abstraction: &DataAbstractionRef<'_>, ctx: C) -> VisitResult<T, C, E> {
-        (self.f)(&DataExpressionRef::from(abstraction.copy()), ctx)
-    }
-
-    fn visit_function_symbol(&mut self, fs: &DataFunctionSymbolRef<'_>, ctx: C) -> VisitResult<T, C, E> {
-        (self.f)(&DataExpressionRef::from(fs.copy()), ctx)
-    }
-
-    fn visit_where_clause(&mut self, where_: &DataWhereClauseRef<'_>, ctx: C) -> VisitResult<T, C, E> {
-        (self.f)(&DataExpressionRef::from(where_.copy()), ctx)
-    }
-
-    fn visit_machine_number(&mut self, number: &DataMachineNumberRef<'_>, ctx: C) -> VisitResult<T, C, E> {
-        (self.f)(&DataExpressionRef::from(number.copy()), ctx)
-    }
-
-    fn visit_untyped_identifier(&mut self, identifier: &DataUntypedIdentifierRef<'_>, ctx: C) -> VisitResult<T, C, E> {
-        (self.f)(&DataExpressionRef::from(identifier.copy()), ctx)
-    }
-}
-
-/// Visits subexpressions of a data expression top-down, routing through [`DataExpressionContextVisitor`].
-pub fn try_visit_data_expr_with<C, T, E, F>(expr: &DataExpressionRef<'_>, ctx: C, visitor: F) -> Result<Option<T>, E>
-where
-    C: Copy,
-    F: FnMut(&DataExpressionRef<'_>, C) -> VisitResult<T, C, E>,
-{
-    ClosureVisitor::<C, T, E, F>::new(visitor).try_visit(expr, ctx)
-}
-
-/// Non-fallible convenience wrapper for [`try_visit_data_expr_with`].
-pub fn visit_data_expr_with<T, C, F>(expr: &DataExpressionRef<'_>, ctx: C, mut visitor: F) -> Option<T>
-where
-    C: Copy,
-    F: FnMut(&DataExpressionRef<'_>, C) -> ControlFlow<T, Descend<C>>,
-{
-    use std::convert::Infallible;
-    try_visit_data_expr_with(expr, ctx, |e, c| -> Result<_, Infallible> { Ok(visitor(e, c)) }).expect("infallible")
-}
-
-/// Adapts a `FnMut` closure into a [`PbesExpressionContextVisitor`].
-pub struct PbesClosureVisitor<C, T, E, F> {
-    f: F,
-    _marker: PhantomData<fn(C) -> (T, E)>,
-}
-
-impl<C, T, E, F> PbesClosureVisitor<C, T, E, F> {
-    pub fn new(f: F) -> Self {
-        PbesClosureVisitor {
-            f,
-            _marker: PhantomData,
-        }
-    }
-}
-
-/// Context-threading traversal over PBES expressions, consistent with [`DataExpressionContextVisitor`].
-///
-/// Data-expression leaves (e.g. condition terms) are passed to [`visit_data_expression`] but their
-/// subterms are **not** recursed into automatically; use [`try_visit_data_expr_with`]
-/// from inside [`visit_data_expression`] to continue into data subterms if desired.
-///
-/// [`visit_data_expression`]: PbesExpressionContextVisitor::visit_data_expression
-pub trait PbesExpressionContextVisitor {
-    type Context: Copy;
-    type Break;
-    type Error;
-
-    fn visit_propositional_variable_instantiation(
-        &mut self,
-        _inst: &PbesPropositionalVariableInstantiationRef<'_>,
-        ctx: Self::Context,
-    ) -> VisitResult<Self::Break, Self::Context, Self::Error> {
-        Ok(ControlFlow::Continue(Descend::Descend(ctx)))
-    }
-
-    fn visit_not(
-        &mut self,
-        _not: &PbesNotRef<'_>,
-        ctx: Self::Context,
-    ) -> VisitResult<Self::Break, Self::Context, Self::Error> {
-        Ok(ControlFlow::Continue(Descend::Descend(ctx)))
-    }
-
-    fn visit_and(
-        &mut self,
-        _and: &PbesAndRef<'_>,
-        ctx: Self::Context,
-    ) -> VisitResult<Self::Break, Self::Context, Self::Error> {
-        Ok(ControlFlow::Continue(Descend::Descend(ctx)))
-    }
-
-    fn visit_or(
-        &mut self,
-        _or: &PbesOrRef<'_>,
-        ctx: Self::Context,
-    ) -> VisitResult<Self::Break, Self::Context, Self::Error> {
-        Ok(ControlFlow::Continue(Descend::Descend(ctx)))
-    }
-
-    fn visit_imp(
-        &mut self,
-        _imp: &PbesImpRef<'_>,
-        ctx: Self::Context,
-    ) -> VisitResult<Self::Break, Self::Context, Self::Error> {
-        Ok(ControlFlow::Continue(Descend::Descend(ctx)))
-    }
-
-    fn visit_forall(
-        &mut self,
-        _forall: &PbesForallRef<'_>,
-        ctx: Self::Context,
-    ) -> VisitResult<Self::Break, Self::Context, Self::Error> {
-        Ok(ControlFlow::Continue(Descend::Descend(ctx)))
-    }
-
-    fn visit_exists(
-        &mut self,
-        _exists: &PbesExistsRef<'_>,
-        ctx: Self::Context,
-    ) -> VisitResult<Self::Break, Self::Context, Self::Error> {
-        Ok(ControlFlow::Continue(Descend::Descend(ctx)))
-    }
-
-    /// Visits a data expression leaf. By default does not recurse into data subterms;
-    /// use [`try_visit_data_expr_with`] inside this method to do so.
-    fn visit_data_expression(
-        &mut self,
-        _expr: &DataExpressionRef<'_>,
-        ctx: Self::Context,
-    ) -> VisitResult<Self::Break, Self::Context, Self::Error> {
-        Ok(ControlFlow::Continue(Descend::Descend(ctx)))
-    }
-
-    fn try_visit(
-        &mut self,
-        expr: &PbesExpressionRef<'_>,
-        ctx: Self::Context,
-    ) -> Result<Option<Self::Break>, Self::Error> {
-        if is_pbes_propositional_variable_instantiation(&expr.copy()) {
-            let inst = PbesPropositionalVariableInstantiationRef::from(expr.copy());
-            match self.visit_propositional_variable_instantiation(&inst, ctx)? {
-                ControlFlow::Break(result) => return Ok(Some(result)),
-                ControlFlow::Continue(_) => {} // leaf
-            }
-        } else if is_data_expression(&expr.copy()) {
-            let data_expr: DataExpressionRef<'_> = expr.copy().into();
-            match self.visit_data_expression(&data_expr, ctx)? {
-                ControlFlow::Break(result) => return Ok(Some(result)),
-                ControlFlow::Continue(_) => {} // leaf
-            }
-        } else if is_pbes_and(&expr.copy()) {
-            let and = PbesAndRef::from(expr.copy());
-            let ctx = match self.visit_and(&and, ctx)? {
-                ControlFlow::Break(result) => return Ok(Some(result)),
-                ControlFlow::Continue(Descend::Prune) => return Ok(None),
-                ControlFlow::Continue(Descend::Descend(ctx)) => ctx,
-            };
-            if let Some(result) = self.try_visit(&and.lhs(), ctx)? {
-                return Ok(Some(result));
-            }
-            if let Some(result) = self.try_visit(&and.rhs(), ctx)? {
-                return Ok(Some(result));
-            }
-        } else if is_pbes_or(&expr.copy()) {
-            let or = PbesOrRef::from(expr.copy());
-            let ctx = match self.visit_or(&or, ctx)? {
-                ControlFlow::Break(result) => return Ok(Some(result)),
-                ControlFlow::Continue(Descend::Prune) => return Ok(None),
-                ControlFlow::Continue(Descend::Descend(ctx)) => ctx,
-            };
-            if let Some(result) = self.try_visit(&or.lhs(), ctx)? {
-                return Ok(Some(result));
-            }
-            if let Some(result) = self.try_visit(&or.rhs(), ctx)? {
-                return Ok(Some(result));
-            }
-        } else if is_pbes_imp(&expr.copy()) {
-            let imp = PbesImpRef::from(expr.copy());
-            let ctx = match self.visit_imp(&imp, ctx)? {
-                ControlFlow::Break(result) => return Ok(Some(result)),
-                ControlFlow::Continue(Descend::Prune) => return Ok(None),
-                ControlFlow::Continue(Descend::Descend(ctx)) => ctx,
-            };
-            if let Some(result) = self.try_visit(&imp.lhs(), ctx)? {
-                return Ok(Some(result));
-            }
-            if let Some(result) = self.try_visit(&imp.rhs(), ctx)? {
-                return Ok(Some(result));
-            }
-        } else if is_pbes_not(&expr.copy()) {
-            let not = PbesNotRef::from(expr.copy());
-            let ctx = match self.visit_not(&not, ctx)? {
-                ControlFlow::Break(result) => return Ok(Some(result)),
-                ControlFlow::Continue(Descend::Prune) => return Ok(None),
-                ControlFlow::Continue(Descend::Descend(ctx)) => ctx,
-            };
-            if let Some(result) = self.try_visit(&not.body(), ctx)? {
-                return Ok(Some(result));
-            }
-        } else if is_pbes_forall(&expr.copy()) {
-            let forall = PbesForallRef::from(expr.copy());
-            let ctx = match self.visit_forall(&forall, ctx)? {
-                ControlFlow::Break(result) => return Ok(Some(result)),
-                ControlFlow::Continue(Descend::Prune) => return Ok(None),
-                ControlFlow::Continue(Descend::Descend(ctx)) => ctx,
-            };
-            if let Some(result) = self.try_visit(&forall.body(), ctx)? {
-                return Ok(Some(result));
-            }
-        } else if is_pbes_exists(&expr.copy()) {
-            let exists = PbesExistsRef::from(expr.copy());
-            let ctx = match self.visit_exists(&exists, ctx)? {
-                ControlFlow::Break(result) => return Ok(Some(result)),
-                ControlFlow::Continue(Descend::Prune) => return Ok(None),
-                ControlFlow::Continue(Descend::Descend(ctx)) => ctx,
-            };
-            if let Some(result) = self.try_visit(&exists.body(), ctx)? {
-                return Ok(Some(result));
-            }
-        } else {
-            unreachable!("Unknown PBES expression type");
-        }
-
-        Ok(None)
-    }
-}
-
-impl<C, T, E, F> PbesExpressionContextVisitor for PbesClosureVisitor<C, T, E, F>
-where
-    C: Copy,
-    F: FnMut(&PbesExpressionRef<'_>, C) -> VisitResult<T, C, E>,
-{
-    type Context = C;
-    type Break = T;
-    type Error = E;
-
-    fn visit_propositional_variable_instantiation(
-        &mut self,
-        inst: &PbesPropositionalVariableInstantiationRef<'_>,
-        ctx: C,
-    ) -> VisitResult<T, C, E> {
-        (self.f)(&PbesExpressionRef::from(inst.copy()), ctx)
-    }
-
-    fn visit_not(&mut self, not: &PbesNotRef<'_>, ctx: C) -> VisitResult<T, C, E> {
-        (self.f)(&PbesExpressionRef::from(not.copy()), ctx)
-    }
-
-    fn visit_and(&mut self, and: &PbesAndRef<'_>, ctx: C) -> VisitResult<T, C, E> {
-        (self.f)(&PbesExpressionRef::from(and.copy()), ctx)
-    }
-
-    fn visit_or(&mut self, or: &PbesOrRef<'_>, ctx: C) -> VisitResult<T, C, E> {
-        (self.f)(&PbesExpressionRef::from(or.copy()), ctx)
-    }
-
-    fn visit_imp(&mut self, imp: &PbesImpRef<'_>, ctx: C) -> VisitResult<T, C, E> {
-        (self.f)(&PbesExpressionRef::from(imp.copy()), ctx)
-    }
-
-    fn visit_forall(&mut self, forall: &PbesForallRef<'_>, ctx: C) -> VisitResult<T, C, E> {
-        (self.f)(&PbesExpressionRef::from(forall.copy()), ctx)
-    }
-
-    fn visit_exists(&mut self, exists: &PbesExistsRef<'_>, ctx: C) -> VisitResult<T, C, E> {
-        (self.f)(&PbesExpressionRef::from(exists.copy()), ctx)
-    }
-
-    fn visit_data_expression(&mut self, expr: &DataExpressionRef<'_>, ctx: C) -> VisitResult<T, C, E> {
-        (self.f)(&PbesExpressionRef::from(expr.copy()), ctx)
-    }
-}
-
-/// Visits subexpressions of a PBES expression top-down, routing through [`PbesExpressionContextVisitor`].
-pub fn try_visit_pbes_expr_with<C, T, E, F>(expr: &PbesExpressionRef<'_>, ctx: C, visitor: F) -> Result<Option<T>, E>
-where
-    C: Copy,
-    F: FnMut(&PbesExpressionRef<'_>, C) -> VisitResult<T, C, E>,
-{
-    PbesClosureVisitor::<C, T, E, F>::new(visitor).try_visit(expr, ctx)
-}
-
-/// Non-fallible convenience wrapper for [`try_visit_pbes_expr_with`].
-pub fn visit_pbes_expr_with<T, C, F>(expr: &PbesExpressionRef<'_>, ctx: C, mut visitor: F) -> Option<T>
-where
-    C: Copy,
-    F: FnMut(&PbesExpressionRef<'_>, C) -> ControlFlow<T, Descend<C>>,
-{
-    use std::convert::Infallible;
-    try_visit_pbes_expr_with(expr, ctx, |e, c| -> Result<_, Infallible> { Ok(visitor(e, c)) }).expect("infallible")
 }

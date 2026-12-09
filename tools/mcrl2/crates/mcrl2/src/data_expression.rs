@@ -145,6 +145,7 @@ mod inner {
     use crate::Markable;
     use crate::Todo;
 
+    use super::DataExpressionKind;
     use super::is_abstraction;
     use super::is_application;
     use super::is_bag_comprehension_binder;
@@ -187,14 +188,14 @@ mod inner {
         ///     - function symbol                  f -> f
         ///     - application       f(t_0, ..., t_n) -> f
         pub fn data_function_symbol(&self) -> DataFunctionSymbolRef<'_> {
-            if is_application(&self.term) {
-                // SAFETY: `arg(0)` is a direct subterm of `self.term`, so it is
-                // a parent term.
-                unsafe { self.term.arg(0).upgrade(&self.term) }.into()
-            } else if is_function_symbol(&self.term) {
-                self.term.copy().into()
-            } else {
-                panic!("data_function_symbol not implemented for {}", self);
+            match self.kind() {
+                DataExpressionKind::Application(_) => {
+                    // SAFETY: `arg(0)` is a direct subterm of `self.term`, so it is
+                    // a parent term.
+                    unsafe { self.term.arg(0).upgrade(&self.term) }.into()
+                }
+                DataExpressionKind::FunctionSymbol(_) => self.term.copy().into(),
+                _ => panic!("data_function_symbol not implemented for {}", self),
             }
         }
 
@@ -202,14 +203,14 @@ mod inner {
         ///     - function symbol                  f -> []
         ///     - application       f(t_0, ..., t_n) -> [t_0, ..., t_n]
         pub fn data_arguments(&self) -> ATermArgs<'_> {
-            if is_application(&self.term) {
-                let mut result = self.term.arguments();
-                result.next();
-                result
-            } else if is_function_symbol(&self.term) {
-                Default::default()
-            } else {
-                panic!("data_arguments not implemented for {}", self);
+            match self.kind() {
+                DataExpressionKind::Application(_) => {
+                    let mut result = self.term.arguments();
+                    result.next();
+                    result
+                }
+                DataExpressionKind::FunctionSymbol(_) => Default::default(),
+                _ => panic!("data_arguments not implemented for {}", self),
             }
         }
 
@@ -217,12 +218,10 @@ mod inner {
         ///     - function symbol                  f -> []
         ///     - application       f(t_0, ..., t_n) -> [t_0, ..., t_n]
         pub fn data_sort(&self) -> SortExpression {
-            if is_function_symbol(&self.term) {
-                DataFunctionSymbolRef::from(self.term.copy()).sort().protect()
-            } else if is_variable(&self.term) {
-                DataVariableRef::from(self.term.copy()).sort().protect()
-            } else {
-                panic!("data_sort not implemented for {}", self);
+            match self.kind() {
+                DataExpressionKind::FunctionSymbol(symbol) => symbol.sort().protect(),
+                DataExpressionKind::Variable(variable) => variable.sort().protect(),
+                _ => panic!("data_sort not implemented for {}", self),
             }
         }
 
@@ -234,16 +233,14 @@ mod inner {
 
     impl fmt::Display for DataExpression {
         fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-            if is_function_symbol(&self.term) {
-                write!(f, "{}", DataFunctionSymbolRef::from(self.term.copy()))
-            } else if is_application(&self.term) {
-                write!(f, "{}", DataApplicationRef::from(self.term.copy()))
-            } else if is_variable(&self.term) {
-                write!(f, "{}", DataVariableRef::from(self.term.copy()))
-            } else if is_machine_number(&self.term) {
-                write!(f, "{}", DataMachineNumberRef::from(self.term.copy()))
-            } else {
-                write!(f, "{}", self.term)
+            match self.kind() {
+                DataExpressionKind::FunctionSymbol(symbol) => write!(f, "{symbol}"),
+                DataExpressionKind::Application(application) => write!(f, "{application}"),
+                DataExpressionKind::Variable(variable) => write!(f, "{variable}"),
+                DataExpressionKind::MachineNumber(number) => write!(f, "{number}"),
+                DataExpressionKind::UntypedIdentifier(_)
+                | DataExpressionKind::Abstraction(_)
+                | DataExpressionKind::WhereClause(_) => write!(f, "{}", self.term),
             }
         }
     }
@@ -523,6 +520,57 @@ impl Clone for DataExpressionRef<'_> {
 
 impl Copy for DataExpressionRef<'_> {}
 
+/// The top-level shape of a [DataExpression], borrowing its subterms.
+pub enum DataExpressionKind<'a> {
+    Variable(DataVariableRef<'a>),
+    FunctionSymbol(DataFunctionSymbolRef<'a>),
+    MachineNumber(DataMachineNumberRef<'a>),
+    UntypedIdentifier(DataUntypedIdentifierRef<'a>),
+    /// An application `h(t_0, ..., t_n)`.
+    Application(DataApplicationRef<'a>),
+    /// A lambda, quantifier or set/bag comprehension.
+    Abstraction(DataAbstractionRef<'a>),
+    WhereClause(DataWhereClauseRef<'a>),
+}
+
+impl DataExpression {
+    /// The top-level shape of this expression, see [DataExpressionRef::kind].
+    pub fn kind(&self) -> DataExpressionKind<'_> {
+        self.copy().kind()
+    }
+}
+
+impl<'a> DataExpressionRef<'a> {
+    /// The top-level shape of this expression. The subterms live as long as this reference, so
+    /// that a traversal can keep them on an explicit stack.
+    ///
+    /// # Panics
+    ///
+    /// Panics if the term is not a data expression, which the conversion into one only checks
+    /// in debug builds.
+    pub fn kind(&self) -> DataExpressionKind<'a> {
+        let term: ATermRef<'a> = **self;
+        // The kinds are disjoint, so the most common ones are tested first.
+        if is_application(&term) {
+            DataExpressionKind::Application(term.into())
+        } else if is_function_symbol(&term) {
+            DataExpressionKind::FunctionSymbol(term.into())
+        } else if is_variable(&term) {
+            DataExpressionKind::Variable(term.into())
+        } else if is_machine_number(&term) {
+            DataExpressionKind::MachineNumber(term.into())
+        } else if is_untyped_identifier(&term) {
+            DataExpressionKind::UntypedIdentifier(term.into())
+        } else if is_abstraction(&term) {
+            DataExpressionKind::Abstraction(term.into())
+        } else if is_where_clause(&term) {
+            DataExpressionKind::WhereClause(term.into())
+        } else {
+            panic!("not a data expression: {term}")
+        }
+    }
+}
+
 impl DataExpressionRef<'static> {
     /// Creates a `'static` reference to a data expression from its raw maximally
     /// shared term address.
@@ -764,7 +812,8 @@ impl serde::Serialize for DataExpressionRef<'_> {
 
         let mut state = serializer.serialize_struct("DataExpression", 3)?;
 
-        if is_function_symbol(&self.term) || is_application(&self.term) {
+        let kind = self.kind();
+        if let DataExpressionKind::FunctionSymbol(_) | DataExpressionKind::Application(_) = kind {
             // A function symbol `f` or an application `f(t_0, ..., t_n)`: emit
             // the head symbol, its sort and recursively serialize the arguments.
             let function_symbol = self.data_function_symbol();
@@ -773,10 +822,9 @@ impl serde::Serialize for DataExpressionRef<'_> {
 
             let arguments: Vec<DataExpressionRef<'_>> = self.data_arguments().map(DataExpressionRef::from).collect();
             state.serialize_field("args", &arguments)?;
-        } else if is_variable(&self.term) {
+        } else if let DataExpressionKind::Variable(variable) = kind {
             // A variable: emit just its name as the symbol and its sort
             // separately.
-            let variable = DataVariableRef::from(self.term.copy());
             state.serialize_field("symbol", &variable.name().to_string())?;
             state.serialize_field("sort", &variable.sort().to_string())?;
             state.serialize_field("args", &[(); 0])?;

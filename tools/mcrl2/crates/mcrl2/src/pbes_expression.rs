@@ -6,6 +6,7 @@ use mcrl2_sys::pbes::ffi::mcrl2_pbes_is_propositional_variable_instantiation;
 use crate::ATermRef;
 use crate::DataExpression;
 use crate::DataExpressionRef;
+use crate::is_data_expression;
 
 /// Returns true iff the given term is a PBES expression.
 pub(crate) fn is_pbes_expression(term: &ATermRef<'_>) -> bool {
@@ -224,6 +225,51 @@ pub use inner::PbesOr;
 pub use inner::PbesOrRef;
 pub use inner::PbesPropositionalVariableInstantiation;
 pub use inner::PbesPropositionalVariableInstantiationRef;
+
+/// The top-level shape of a [PbesExpression], borrowing its operands.
+pub enum PbesExpressionKind<'a> {
+    Instantiation(PbesPropositionalVariableInstantiationRef<'a>),
+    /// A data expression of sort `Bool`, including `true` and `false`.
+    Data(DataExpressionRef<'a>),
+    Not(PbesNotRef<'a>),
+    And(PbesAndRef<'a>),
+    Or(PbesOrRef<'a>),
+    Imp(PbesImpRef<'a>),
+    Forall(PbesForallRef<'a>),
+    Exists(PbesExistsRef<'a>),
+}
+
+impl<'a> PbesExpressionRef<'a> {
+    /// The top-level shape of this expression. The operands live as long as this reference, so
+    /// that a traversal can keep them on an explicit stack.
+    ///
+    /// # Panics
+    ///
+    /// Panics if the term is not a PBES expression, which the conversion into one only checks
+    /// in debug builds.
+    pub fn kind(&self) -> PbesExpressionKind<'a> {
+        let term: ATermRef<'a> = **self;
+        if is_pbes_propositional_variable_instantiation(&term) {
+            PbesExpressionKind::Instantiation(term.into())
+        } else if is_data_expression(&term) {
+            PbesExpressionKind::Data(term.into())
+        } else if is_pbes_not(&term) {
+            PbesExpressionKind::Not(term.into())
+        } else if is_pbes_and(&term) {
+            PbesExpressionKind::And(term.into())
+        } else if is_pbes_or(&term) {
+            PbesExpressionKind::Or(term.into())
+        } else if is_pbes_imp(&term) {
+            PbesExpressionKind::Imp(term.into())
+        } else if is_pbes_forall(&term) {
+            PbesExpressionKind::Forall(term.into())
+        } else if is_pbes_exists(&term) {
+            PbesExpressionKind::Exists(term.into())
+        } else {
+            panic!("not a PBES expression: {term}")
+        }
+    }
+}
 
 impl From<PbesPropositionalVariableInstantiation> for PbesExpression {
     fn from(inst: PbesPropositionalVariableInstantiation) -> Self {
