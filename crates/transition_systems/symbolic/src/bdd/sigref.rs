@@ -672,7 +672,7 @@ fn check_partition_function_edge<'id>(
 }
 
 /// Checks if the given BDD is a cube, i.e., it represents a single bitvector.
-/// 
+///
 /// Note that we ignore variables, so the function only checks the structure of
 /// the BDD, .e.g, `x` is a cube over the variables `{x, y}` even though it
 /// represents two assignments.

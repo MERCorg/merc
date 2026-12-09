@@ -162,7 +162,7 @@ merc_number = { version = "3.0", path = "crates/core/number" }
 merc_sharedmutex = { version = "3.0", path = "crates/core/sharedmutex" }
 merc_tools = { version = "2.0", path = "crates/core/tools" }
 merc_unsafety = { version = "3.0", path = "crates/core/unsafety" }
-merc_utilities = { version = "3.0", path = "crates/core/utilities" }
+merc_utilities = { version = "4.0", path = "crates/core/utilities" }
 
 merc_data = { version = "3.0", path = "crates/rewriter/data" }
 merc_enumerate = { version = "1.0", path = "crates/rewriter/enumerate" }
