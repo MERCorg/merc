@@ -108,3 +108,17 @@ fn test_nonlinear_rule_compares_normal_forms() {
     assert_all_engines(&spec, "f(c, h(b))", "f(a, h(b))");
     assert_all_engines(&spec, "f(f(c, h(a)), h(g(a)))", "g(g(a))");
 }
+
+/// The rules `g(f) -> b` and `f(a) -> c` use `f` both as a constant and applied, as the set
+/// equations do with `@false_`. Such a symbol cannot be indexed with one arity, so the rules that
+/// mention it are not used, but the other rules still are.
+#[test]
+fn test_symbol_with_two_arities_disables_only_its_rules() {
+    let spec = RewriteSpecification::new(vec![
+        create_rewrite_rule("g(f)", "b", &[]).unwrap(),
+        create_rewrite_rule("f(a)", "c", &[]).unwrap(),
+        create_rewrite_rule("h(a)", "d", &[]).unwrap(),
+    ]);
+
+    assert_all_engines(&spec, "h(a)", "d");
+}

@@ -147,25 +147,21 @@ impl<M> SetAutomaton<M> {
         let mut state_counter: usize = 1;
 
         // Remove rules that we cannot deal with
-        let supported_rules: Vec<Rule> = spec
+        let mut supported_rules: Vec<Rule> = spec
             .rewrite_rules()
             .iter()
             .filter(|rule| is_supported_rule_with(rule, binders))
             .map(Rule::clone)
             .collect();
 
+        remove_rules_with_conflicting_arities(spec, &mut supported_rules);
+
         // Find the indices of all the function symbols.
         let symbols = {
             let mut symbols = HashMap::default();
 
             for rule in &supported_rules {
-                find_symbols(&rule.lhs.copy(), &mut symbols);
-                find_symbols(&rule.rhs.copy(), &mut symbols);
-
-                for cond in &rule.conditions {
-                    find_symbols(&cond.lhs.copy(), &mut symbols);
-                    find_symbols(&cond.rhs.copy(), &mut symbols);
-                }
+                rule_symbols(rule, &mut |symbol, arity| add_symbol(symbol, arity, &mut symbols));
             }
 
             // The term being rewritten may contain machine numbers even when no
@@ -900,14 +896,62 @@ fn free_variables_occur_in_rhs(rule: &Rule) -> bool {
     true
 }
 
-/// Finds all data symbols in the term and adds them to the symbol index.
-fn find_symbols(t: &DataExpressionRef<'_>, symbols: &mut HashMap<DataFunctionSymbol, usize>) {
-    /// Collects the head symbol of every node, with the arity it occurs with.
-    struct FindSymbols<'a> {
-        symbols: &'a mut HashMap<DataFunctionSymbol, usize>,
+/// Removes from `rules` every rule that mentions a function symbol that occurs with more than one
+/// arity, among `rules`, the native symbols of `spec` and the machine number symbol.
+///
+/// The automaton indexes every function symbol with one arity. A symbol that occurs with two, such
+/// as `@false_` of the set equations both as a constant and applied, cannot be indexed, so terms
+/// with it are then left as they are, rather than the construction failing.
+fn remove_rules_with_conflicting_arities(spec: &RewriteSpecification, rules: &mut Vec<Rule>) {
+    let mut arities: HashMap<DataFunctionSymbol, HashSet<usize>> = HashMap::default();
+    for rule in rules.iter() {
+        rule_symbols(rule, &mut |symbol, arity| {
+            arities.entry(symbol).or_default().insert(arity);
+        });
+    }
+    arities.entry(machine_number_symbol()).or_default().insert(0);
+    for (symbol, op) in spec.native_symbols() {
+        arities.entry(symbol.clone()).or_default().insert(op.arity());
     }
 
-    impl<'a> DataExpressionVisitor<'a> for FindSymbols<'_> {
+    let conflicting: HashSet<DataFunctionSymbol> = arities
+        .into_iter()
+        .filter(|(_, arities)| arities.len() > 1)
+        .map(|(symbol, _)| symbol)
+        .collect();
+    if conflicting.is_empty() {
+        return;
+    }
+
+    rules.retain(|rule| {
+        let mut mentions = false;
+        rule_symbols(rule, &mut |symbol, _| mentions |= conflicting.contains(&symbol));
+        if mentions {
+            warn!("{rule} is not used, since it mentions a function symbol that occurs with different arities");
+        }
+        !mentions
+    });
+}
+
+/// Calls `record` with every function symbol of `rule`, in its left- and right-hand side and its
+/// conditions, and the arity that it occurs with.
+fn rule_symbols<F: FnMut(DataFunctionSymbol, usize)>(rule: &Rule, record: &mut F) {
+    find_symbols(&rule.lhs.copy(), record);
+    find_symbols(&rule.rhs.copy(), record);
+    for cond in &rule.conditions {
+        find_symbols(&cond.lhs.copy(), record);
+        find_symbols(&cond.rhs.copy(), record);
+    }
+}
+
+/// Calls `record` with every data symbol in the term, and the arity that it occurs with.
+fn find_symbols<F: FnMut(DataFunctionSymbol, usize)>(t: &DataExpressionRef<'_>, record: &mut F) {
+    /// Collects the head symbol of every node, with the arity it occurs with.
+    struct FindSymbols<'f, F> {
+        record: &'f mut F,
+    }
+
+    impl<'a, F: FnMut(DataFunctionSymbol, usize)> DataExpressionVisitor<'a> for FindSymbols<'_, F> {
         type Context = ();
         type Break = Infallible;
         type Error = Infallible;
@@ -919,7 +963,7 @@ fn find_symbols(t: &DataExpressionRef<'_>, symbols: &mut HashMap<DataFunctionSym
         ) -> Visit<Infallible, (), Infallible, Infallible> {
             match kind {
                 DataExpressionKind::FunctionSymbol(function_symbol) => {
-                    add_symbol(function_symbol.protect(), 0, self.symbols);
+                    (self.record)(function_symbol.protect(), 0);
                 }
                 DataExpressionKind::Application(application) => {
                     // REC specifications should never contain this so it can be a debug error.
@@ -928,16 +972,15 @@ fn find_symbols(t: &DataExpressionRef<'_>, symbols: &mut HashMap<DataFunctionSym
                         "Error in term {application}, higher order term rewrite systems are not supported"
                     );
 
-                    add_symbol(
+                    (self.record)(
                         application.data_function_symbol().protect(),
                         application.data_arguments().len(),
-                        self.symbols,
                     );
                 }
                 DataExpressionKind::MachineNumber(_) => {
                     // A machine number has no function symbol of its own, so it is
                     // represented by the shared stand-in symbol; see [machine_number_symbol].
-                    add_symbol(machine_number_symbol(), 0, self.symbols);
+                    (self.record)(machine_number_symbol(), 0);
                 }
                 // Variables carry no symbol.
                 DataExpressionKind::Variable(_)
@@ -948,7 +991,7 @@ fn find_symbols(t: &DataExpressionRef<'_>, symbols: &mut HashMap<DataFunctionSym
         }
     }
 
-    FindSymbols { symbols }.visit(t, ());
+    FindSymbols { record }.visit(t, ());
 }
 
 #[cfg(test)]
