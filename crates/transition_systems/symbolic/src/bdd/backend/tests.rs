@@ -10,12 +10,12 @@ use merc_utilities::random_test;
 use crate::BddBackend;
 use crate::BddOps;
 use crate::LddBackend;
-use crate::test_backends::bdd_backend_tests;
+use crate::ldd_bdd_backend_tests;
 
 /// The number of variables of the random functions.
 const NUM_VARS: usize = 4;
 
-bdd_backend_tests!(
+ldd_bdd_backend_tests!(
     test_random_operations => check_random_operations,
     test_random_quantification => check_random_quantification,
     test_random_nodes => check_random_nodes,
@@ -66,8 +66,8 @@ fn random_function<O: BddOps + ?Sized, R: Rng>(ops: &O, rng: &mut R, vars: &[Var
 }
 
 /// Returns a backend with [NUM_VARS] variables, and their numbers.
-fn with_vars<B: BddBackend>(new_backend: fn() -> B) -> (B, Vec<VarNo>) {
-    let backend = new_backend();
+fn with_vars<B: BddBackend>(new_bdd_backend: fn() -> B) -> (B, Vec<VarNo>) {
+    let backend = new_bdd_backend();
     let vars = backend
         .add_vars((0..NUM_VARS).map(|i| format!("x{i}")).collect())
         .unwrap()
@@ -75,8 +75,8 @@ fn with_vars<B: BddBackend>(new_backend: fn() -> B) -> (B, Vec<VarNo>) {
     (backend, vars)
 }
 
-fn check_random_operations<L: LddBackend, B: BddBackend>(_ldd: &L, new_backend: fn() -> B) {
-    let (backend, vars) = with_vars(new_backend);
+fn check_random_operations<L: LddBackend, B: BddBackend>(_ldd: &L, new_bdd_backend: fn() -> B) {
+    let (backend, vars) = with_vars(new_bdd_backend);
     random_test(100, |rng| {
         let a = random_function(&backend, rng, &vars);
         let b = random_function(&backend, rng, &vars);
@@ -110,8 +110,8 @@ fn check_random_operations<L: LddBackend, B: BddBackend>(_ldd: &L, new_backend: 
     });
 }
 
-fn check_random_quantification<L: LddBackend, B: BddBackend>(_ldd: &L, new_backend: fn() -> B) {
-    let (backend, vars) = with_vars(new_backend);
+fn check_random_quantification<L: LddBackend, B: BddBackend>(_ldd: &L, new_bdd_backend: fn() -> B) {
+    let (backend, vars) = with_vars(new_bdd_backend);
     random_test(100, |rng| {
         let a = random_function(&backend, rng, &vars);
         let b = random_function(&backend, rng, &vars);
@@ -162,8 +162,8 @@ fn check_random_quantification<L: LddBackend, B: BddBackend>(_ldd: &L, new_backe
     });
 }
 
-fn check_random_nodes<L: LddBackend, B: BddBackend>(_ldd: &L, new_backend: fn() -> B) {
-    let (backend, vars) = with_vars(new_backend);
+fn check_random_nodes<L: LddBackend, B: BddBackend>(_ldd: &L, new_bdd_backend: fn() -> B) {
+    let (backend, vars) = with_vars(new_bdd_backend);
     random_test(100, |rng| {
         let a = random_function(&backend, rng, &vars);
 
@@ -187,8 +187,8 @@ fn check_random_nodes<L: LddBackend, B: BddBackend>(_ldd: &L, new_backend: fn() 
     assert!(node == expected);
 }
 
-fn check_random_cubes<L: LddBackend, B: BddBackend>(_ldd: &L, new_backend: fn() -> B) {
-    let (backend, vars) = with_vars(new_backend);
+fn check_random_cubes<L: LddBackend, B: BddBackend>(_ldd: &L, new_bdd_backend: fn() -> B) {
+    let (backend, vars) = with_vars(new_bdd_backend);
     random_test(100, |rng| {
         let a = random_function(&backend, rng, &vars);
         match backend.pick_cube(&a) {
@@ -204,9 +204,9 @@ fn check_random_cubes<L: LddBackend, B: BddBackend>(_ldd: &L, new_backend: fn() 
     });
 }
 
-fn check_add_vars<L: LddBackend, B: BddBackend>(_ldd: &L, new_backend: fn() -> B) {
+fn check_add_vars<L: LddBackend, B: BddBackend>(_ldd: &L, new_bdd_backend: fn() -> B) {
     // The variables need not start at zero, since a backend can share them with other backends.
-    let backend = new_backend();
+    let backend = new_bdd_backend();
     let first = backend.add_vars(vec!["a".into(), "b".into()]).unwrap();
     let second = backend.add_vars(vec!["c".into()]).unwrap();
     assert_eq!(first.len(), 2);
