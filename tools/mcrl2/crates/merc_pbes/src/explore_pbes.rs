@@ -21,7 +21,6 @@ use mcrl2::PbesConnective;
 use mcrl2::PbesExpression;
 use mcrl2::PbesExpressionKind;
 use mcrl2::PbesExpressionRef;
-use mcrl2::PbesExpressionVisitor;
 use mcrl2::PbesFlattenStack;
 use mcrl2::PbesPropositionalVariableInstantiationRef;
 use mcrl2::PbesRewriteContext;
@@ -32,7 +31,6 @@ use mcrl2::is_pbes_or;
 use mcrl2::is_pbes_propositional_variable_instantiation;
 use mcrl2::is_pbes_true;
 use mcrl2::is_variable;
-use mcrl2::visit_data_expr;
 use merc_explore::ExplorationStrategy;
 use merc_explore::LPS;
 use merc_explore::OwnedStateEffect;
@@ -42,8 +40,8 @@ use merc_unsafety::ConcurrentIndexedSet;
 use merc_utilities::ChainIter;
 use merc_utilities::MercError;
 use merc_utilities::Step;
+use merc_utilities::TermTraverse;
 use merc_utilities::Timing;
-use merc_utilities::Visit;
 use merc_vpg::PGBuilder;
 use merc_vpg::Player;
 use merc_vpg::Priority;
@@ -827,9 +825,9 @@ fn formula_positions(formula: &mcrl2::PbesExpression, params: &[*const _aterm]) 
         /// Adds the variables occurring in `expr` to `var_addrs`.
         fn read(&mut self, expr: &DataExpressionRef<'_>) {
             let FormulaPositions { var_addrs, seen, .. } = self;
-            visit_data_expr(expr, (), |expr, ()| {
+            let _: Option<Infallible> = expr.visit_with((), |expr, ()| {
                 if !seen.insert(expr.address()) {
-                    return ControlFlow::<Infallible, _>::Continue(Step::Prune);
+                    return ControlFlow::Continue(Step::Prune);
                 }
                 if is_variable(expr) {
                     var_addrs.insert(expr.address());
@@ -839,26 +837,17 @@ fn formula_positions(formula: &mcrl2::PbesExpression, params: &[*const _aterm]) 
         }
 
         /// Descends into `term` unless it has been visited before.
-        fn step(&mut self, term: &ATermRef<'_>) -> Visit<Infallible, (), Infallible, Infallible> {
+        fn step(&mut self, term: &ATermRef<'_>) -> ControlFlow<Infallible, Step<Infallible, ()>> {
             if self.seen.insert(term.address()) {
-                Ok(ControlFlow::Continue(Step::Into(())))
+                ControlFlow::Continue(Step::Into(()))
             } else {
-                Ok(ControlFlow::Continue(Step::Prune))
+                ControlFlow::Continue(Step::Prune)
             }
         }
-    }
 
-    impl<'a> PbesExpressionVisitor<'a> for FormulaPositions<'_> {
-        type Context = ();
-        type Break = Infallible;
-        type Error = Infallible;
-
-        fn visit_node(
-            &mut self,
-            kind: &PbesExpressionKind<'a>,
-            (): (),
-        ) -> Visit<Infallible, (), Infallible, Infallible> {
-            match kind {
+        /// Collects the positions of the node `expr`, and descends unless it was visited before.
+        fn visit_node(&mut self, expr: &PbesExpressionRef<'_>) -> ControlFlow<Infallible, Step<Infallible, ()>> {
+            match expr.kind() {
                 PbesExpressionKind::Instantiation(inst) => {
                     if self.seen.insert(inst.address()) {
                         for (k, (arg, &param_addr)) in inst.arguments().iter().zip(self.params.iter()).enumerate() {
@@ -870,18 +859,18 @@ fn formula_positions(formula: &mcrl2::PbesExpression, params: &[*const _aterm]) 
                             self.write_mask[k] = true;
                         }
                     }
-                    Ok(ControlFlow::Continue(Step::Into(())))
+                    ControlFlow::Continue(Step::Into(()))
                 }
                 PbesExpressionKind::Data(expr) => {
-                    self.read(expr);
-                    Ok(ControlFlow::Continue(Step::Into(())))
+                    self.read(&expr);
+                    ControlFlow::Continue(Step::Into(()))
                 }
-                PbesExpressionKind::Not(not) => self.step(not),
-                PbesExpressionKind::And(and) => self.step(and),
-                PbesExpressionKind::Or(or) => self.step(or),
-                PbesExpressionKind::Imp(imp) => self.step(imp),
-                PbesExpressionKind::Forall(forall) => self.step(forall),
-                PbesExpressionKind::Exists(exists) => self.step(exists),
+                PbesExpressionKind::Not(not) => self.step(&not),
+                PbesExpressionKind::And(and) => self.step(&and),
+                PbesExpressionKind::Or(or) => self.step(&or),
+                PbesExpressionKind::Imp(imp) => self.step(&imp),
+                PbesExpressionKind::Forall(forall) => self.step(&forall),
+                PbesExpressionKind::Exists(exists) => self.step(&exists),
             }
         }
     }
@@ -893,7 +882,7 @@ fn formula_positions(formula: &mcrl2::PbesExpression, params: &[*const _aterm]) 
         params,
         seen: HashSet::new(),
     };
-    collector.visit(&formula.copy(), ());
+    let _: Option<Infallible> = formula.copy().visit_with((), |expr, ()| collector.visit_node(expr));
 
     // Rewriting a propositional variable instantiation rewrites its arguments but
     // cannot change its shape, so this is the one case with a positional effect.

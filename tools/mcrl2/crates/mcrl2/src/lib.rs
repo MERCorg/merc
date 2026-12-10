@@ -141,18 +141,12 @@ pub use pbes_expression::is_pbes_or;
 pub use pbes_expression::is_pbes_propositional_variable_instantiation;
 pub use pbes_expression::is_pbes_true;
 
-pub use visitor::DataExpressionVisitor;
 pub use visitor::PbesConnective;
-pub use visitor::PbesExpressionVisitor;
 pub use visitor::PbesFlattenStack;
 pub use visitor::flatten_associative;
 pub use visitor::flatten_pbes_and_into;
 pub use visitor::flatten_pbes_or_into;
 pub use visitor::free_variables_data_expression;
 pub use visitor::pbes_expression_pvi;
-pub use visitor::try_visit_data_expr;
-pub use visitor::try_visit_pbes_expr;
 pub use visitor::variable_occurrences_data_expression;
 pub use visitor::variable_occurrences_pbes_expression;
-pub use visitor::visit_data_expr;
-pub use visitor::visit_pbes_expr;
