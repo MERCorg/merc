@@ -33,10 +33,6 @@ type Value = u32;
 /// The number of tasks per worker that the projected states are split into when learning, to balance the load.
 const TASKS_PER_WORKER: usize = 4;
 
-/// The number of values that a learning task buffers before it unites the cubes into its relation: 4 MiB per
-/// task.
-const CUBE_BUFFER_LIMIT: usize = 1 << 20;
-
 /// A symbolic LDD view of any [`merc_explore::LPS`].
 ///
 /// This adapts the explicit-exploration abstraction (an `LPS` exposing summands
@@ -401,19 +397,23 @@ impl<B: LddBackend> SymbolicLpsGroup<B> {
     }
 }
 
-/// Enumerates the successors of one projected `short_state`, and appends the relation vector of
-/// every transition to `cubes`.
+/// Enumerates the successors of one projected `short_state`, and unites the relation vector of
+/// every transition into `relation` with [`LddOps::union_cube`].
 ///
-/// Nothing here touches the decision diagrams: the enumeration context is thread-affine and is held
-/// while this runs, and a diagram operation of a backend with work stealing could start another
-/// task on this thread that needs the same context. The cubes are united into a relation afterwards.
+/// The enumeration context is thread-affine and is held while this runs, so `union_cube` must not
+/// run other work of the pool, which could need the same context.
+#[expect(
+    clippy::too_many_arguments,
+    reason = "the enumeration state is borrowed separately from the relation"
+)]
 fn enumerate_state<L: LPS, B: LddBackend>(
     lps: &L,
     group: &SymbolicLpsGroup<B>,
     scratch: &mut LearnScratch<L>,
     enumerate: &mut <L::Summand as Summand>::Context,
     interning: &Interning<L>,
-    cubes: &mut Vec<Value>,
+    ops: &dyn LddOps<Ldd = B::Ldd>,
+    relation: &mut B::Ldd,
     short_state: &[Value],
 ) -> Result<(), MercError> {
     debug_assert_eq!(
@@ -465,7 +465,7 @@ fn enumerate_state<L: LPS, B: LddBackend>(
                 interleaved[action_position] = *label_index as Value;
             }
 
-            cubes.extend_from_slice(interleaved);
+            *relation = ops.union_cube(relation, interleaved)?;
             Ok(())
         })?;
     }
@@ -541,28 +541,27 @@ where
         let learn_task = |task: usize| {
             let range = task * count / tasks..(task + 1) * count / tasks;
 
-            // The cubes are united into the relation whenever the buffer is full, which bounds its memory. That
-            // happens outside the enumeration context, see `enumerate_state`.
             let mut relation = ops.empty_set();
-            let mut cubes = Vec::new();
-            let mut next = range.start;
-            while next < range.end {
-                self.contexts.local.with(
-                    || lps.create_context(),
-                    |context| {
-                        let mut scratch = LearnScratch::new(lps, vector_len, group.indices.len());
-                        while next < range.end && cubes.len() < CUBE_BUFFER_LIMIT {
-                            let short_state = &states[next * stride..(next + 1) * stride];
-                            enumerate_state(lps, group, &mut scratch, context, interning, &mut cubes, short_state)?;
-                            next += 1;
-                        }
-                        Ok::<_, MercError>(())
-                    },
-                )?;
-
-                relation = ops.union_cubes(&relation, &cubes, vector_len)?;
-                cubes.clear();
-            }
+            self.contexts.local.with(
+                || lps.create_context(),
+                |context| {
+                    let mut scratch = LearnScratch::new(lps, vector_len, group.indices.len());
+                    for state in range {
+                        let short_state = &states[state * stride..(state + 1) * stride];
+                        enumerate_state(
+                            lps,
+                            group,
+                            &mut scratch,
+                            context,
+                            interning,
+                            ops,
+                            &mut relation,
+                            short_state,
+                        )?;
+                    }
+                    Ok::<_, MercError>(())
+                },
+            )?;
             Ok(relation)
         };
         parallel_map_reduce(pool, 0..tasks, &learn_task, &|a, b| ops.union(&a, &b))
