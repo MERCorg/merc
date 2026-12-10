@@ -3,13 +3,14 @@ use std::collections::HashSet;
 
 use merc_aterm::ATerm;
 use merc_aterm::Term;
-use merc_data::DataApplication;
-use merc_data::DataExpression;
-use merc_data::DataFunctionSymbol;
-use merc_data::Mcrl2DataSpecification;
-use merc_data::SortArrow;
-use merc_data::SortExpression;
-use merc_data::is_function_sort;
+
+use crate::DataApplication;
+use crate::DataExpression;
+use crate::DataFunctionSymbol;
+use crate::Mcrl2DataSpecification;
+use crate::SortArrow;
+use crate::SortExpression;
+use crate::is_function_sort;
 
 /// Generates an arbitrary element of a sort, following the representative generator of mCRL2.
 pub struct RepresentativeGenerator<'a> {

@@ -13,7 +13,6 @@ mod preprocess;
 mod remove_unused_parameters;
 mod remove_unused_variables;
 mod replace_constants_by_variables;
-mod representative_generator;
 mod resolve_name_clashes;
 
 pub use complete_data_specification::complete_data_specification;

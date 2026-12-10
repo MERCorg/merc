@@ -1,9 +1,9 @@
 use merc_data::Mcrl2DataSpecification;
+use merc_data::RepresentativeGenerator;
 use merc_sabre::utilities::VecSubstitution;
 use merc_utilities::MercError;
 
 use crate::LinearProcessSpecification;
-use crate::transformations::representative_generator::RepresentativeGenerator;
 
 /// Replaces every global variable by a representative of its sort, returning the value that was
 /// chosen for every variable. This is [merc_equations::instantiate_global_variables] with a
