@@ -1,10 +1,17 @@
+use std::collections::HashSet;
 use std::fmt;
+use std::ops::ControlFlow;
 
+use merc_data::DataExpression;
 use merc_data::DataVariable;
 use merc_data::Mcrl2DataSpecification;
+use merc_utilities::MercError;
+use merc_utilities::Step;
+use merc_utilities::TermTraverse;
 
 use crate::FixpointSymbol;
 use crate::PbesExpression;
+use crate::PbesKind;
 use crate::PropositionalVariable;
 use crate::PropositionalVariableInstantiation;
 use crate::fmt_variables;
@@ -39,6 +46,51 @@ impl PbesEquation {
 }
 
 impl Pbes {
+    /// Returns the data specification of this PBES extended with the system defined part, from
+    /// which a rewriter can be built. This is [merc_lowering::complete_data_specification] with the
+    /// data expressions of the equations, the global variables and the initial state as its
+    /// context. A `.pbes` file of the toolset stores only the user defined part.
+    ///
+    /// # Preconditions
+    ///
+    /// - The sorts of this PBES are normalised; otherwise the user defined part and the generated
+    ///   part use different symbols for the same operation.
+    ///
+    /// # Errors
+    ///
+    /// See [merc_lowering::complete_data_specification].
+    pub fn complete_data_specification(&self) -> Result<Mcrl2DataSpecification, MercError> {
+        let mut expressions: Vec<DataExpression> = self
+            .global_variables
+            .iter()
+            .cloned()
+            .map(DataExpression::from)
+            .collect();
+        expressions.extend(self.initial_state.arguments().iter());
+
+        // Every distinct subexpression is inspected once, however often it is shared.
+        let mut visited = HashSet::new();
+        for equation in &self.equations {
+            expressions.extend(equation.variable.parameters().iter().map(DataExpression::from));
+            let _: Option<()> = equation.formula.copy().visit_with((), |expr, ()| {
+                if !visited.insert(expr.protect()) {
+                    return ControlFlow::Continue(Step::Prune);
+                }
+                match expr.kind() {
+                    PbesKind::Data(data) => expressions.push(data.protect()),
+                    PbesKind::Instantiation(instantiation) => expressions.extend(instantiation.arguments().iter()),
+                    PbesKind::Forall(variables, _) | PbesKind::Exists(variables, _) => {
+                        expressions.extend(variables.iter().map(DataExpression::from))
+                    }
+                    _ => {}
+                }
+                ControlFlow::Continue(Step::Into(()))
+            });
+        }
+
+        merc_lowering::complete_data_specification(&self.data_specification, expressions, std::iter::empty())
+    }
+
     pub fn new(
         data_specification: Mcrl2DataSpecification,
         global_variables: Vec<DataVariable>,
