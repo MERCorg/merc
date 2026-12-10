@@ -7,10 +7,6 @@ use crate::lace::with_references;
 /// The value type of a single position of an LDD vector.
 pub type Value = u32;
 
-/// The empty set and the set containing only the empty vector, `lddmc_false` and `lddmc_true` in C.
-pub(crate) const LDD_FALSE: ffi::MDD = 0;
-pub(crate) const LDD_TRUE: ffi::MDD = 1;
-
 /// A set of vectors of equal length, or a meta description, as a protected node in the Sylvan table.
 ///
 /// Equal sets are equal nodes, so [`PartialEq`] and [`Hash`] are constant time.
@@ -34,7 +30,7 @@ impl Ldd {
     pub(crate) fn new(id: ffi::MDD) -> Ldd {
         // A constant needs no reference, and so not the lock of `with_references`, which waits for the operations of
         // other threads.
-        if id > LDD_TRUE {
+        if id > ffi::lddmc_true {
             // SAFETY: `id` is a valid node, and `with_references` excludes garbage collection while the reference
             // table changes.
             with_references(|| unsafe { ffi::lddmc_ref(id) });
@@ -119,7 +115,7 @@ impl Ldd {
 
     /// Returns true iff this is the empty set.
     pub fn is_empty(&self) -> bool {
-        self.id == LDD_FALSE
+        self.id == ffi::lddmc_false
     }
 
     /// Returns the number of vectors as a floating point number, which is approximate for large sets.
@@ -132,7 +128,7 @@ impl Ldd {
     pub fn node_count(&self) -> usize {
         // A constant owns no reference, so it can outlive Sylvan. `lddmc_nodecount` returns 0 for it, but only after
         // sizing its traversal bitmap from the node table, which no longer exists then.
-        if self.id <= LDD_TRUE {
+        if self.id <= ffi::lddmc_true {
             return 0;
         }
 
@@ -142,13 +138,21 @@ impl Ldd {
         unsafe { ffi::lddmc_nodecount(self.id) }
     }
 
+    /// Returns whether the root is a copy node, see [`Sylvan::make_copy_node`](crate::Sylvan::make_copy_node).
+    pub fn is_copy(&self) -> bool {
+        // SAFETY: Reads the root of a protected node, which allocates nothing.
+        self.id > ffi::lddmc_true && unsafe { ffi::lddmc_iscopy(self.id) } != 0
+    }
+
     /// Returns the value of the root node, and the sets of its `down` and `right` children, or
     /// `None` for the empty set and the empty vector.
+    ///
+    /// The value of a copy node, see [`Ldd::is_copy`], is meaningless.
     ///
     /// The `down` set holds the suffixes of the vectors that start with the value, and `right` the
     /// vectors that start with another (larger) value.
     pub fn node(&self) -> Option<(Value, Ldd, Ldd)> {
-        if self.id <= LDD_TRUE {
+        if self.id <= ffi::lddmc_true {
             return None;
         }
 
@@ -176,14 +180,14 @@ fn visit<F: FnMut(&[Value])>(root: ffi::MDD, prefix: &mut Vec<Value>, callback: 
     // SAFETY: All nodes that are reachable from a protected node are alive, and reading them does
     // not allocate, so no garbage collection can start.
     unsafe {
-        while current > LDD_TRUE {
+        while current > ffi::lddmc_true {
             prefix.push(ffi::lddmc_getvalue(current));
             visit(ffi::lddmc_getdown(current), prefix, callback);
             prefix.pop();
             current = ffi::lddmc_getright(current);
         }
     }
-    if current == LDD_TRUE {
+    if current == ffi::lddmc_true {
         callback(prefix);
     }
 }
@@ -196,7 +200,7 @@ impl Clone for Ldd {
 
 impl Drop for Ldd {
     fn drop(&mut self) {
-        if self.id > LDD_TRUE {
+        if self.id > ffi::lddmc_true {
             // SAFETY: Every `Ldd` that is not a constant owns exactly one reference, and `with_references` excludes
             // garbage collection while the reference table changes.
             with_references(|| unsafe { ffi::lddmc_deref(self.id) })

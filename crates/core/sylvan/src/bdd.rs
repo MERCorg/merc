@@ -62,7 +62,7 @@ impl Sylvan {
     /// Returns `None` when they would not fit below [`MAX_BDD_VARS`].
     pub fn add_bdd_vars(&self, count: Var) -> Option<Range<Var>> {
         let start = BDD_VARS
-            .fetch_update(Ordering::Relaxed, Ordering::Relaxed, |start| {
+            .try_update(Ordering::Relaxed, Ordering::Relaxed, |start| {
                 start.checked_add(count).filter(|&end| end <= MAX_BDD_VARS)
             })
             .ok()?;

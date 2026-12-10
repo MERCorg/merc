@@ -12,8 +12,6 @@ use crate::lace::lock_submit;
 use crate::lace::run;
 use crate::lace::run_value;
 use crate::lace::try_lock_submit;
-use crate::ldd::LDD_FALSE;
-use crate::ldd::LDD_TRUE;
 
 /// The meta value that ends a projection and quantifies the remaining positions.
 const PROJECT_END: Value = u32::MAX - 1;
@@ -44,13 +42,13 @@ impl Default for SylvanConfig {
 
 /// The state of the Sylvan instance. Sylvan is only started and stopped while this lock is held.
 static STATE: Mutex<State> = Mutex::new(State {
-    handles: Weak::new(),
+    shared_instance: Weak::new(),
     config: None,
 });
 
 struct State {
     /// The instance that the [`Sylvan`] handles share, when there are any.
-    handles: Weak<Instance>,
+    shared_instance: Weak<Instance>,
     /// The configuration that Sylvan was started with, while it runs.
     config: Option<SylvanConfig>,
 }
@@ -71,7 +69,7 @@ impl Drop for Instance {
 /// alive.
 fn stop_if_unused() {
     let mut state = STATE.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
-    if state.handles.strong_count() > 0 || !RUNNING.load(Ordering::Acquire) {
+    if state.shared_instance.strong_count() > 0 || !RUNNING.load(Ordering::Acquire) {
         // A new handle was created in the meantime, or Sylvan was already stopped.
         return;
     }
@@ -98,10 +96,7 @@ fn stop_if_unused() {
     //
     // The protected pointers are counted as well.
     let references = unsafe {
-        ffi::lddmc_count_refs()
-            + ffi::mtbdd_count_refs()
-            + ffi::lddmc_count_protected()
-            + ffi::mtbdd_count_protected()
+        ffi::lddmc_count_refs() + ffi::mtbdd_count_refs() + ffi::lddmc_count_protected() + ffi::mtbdd_count_protected()
     };
     if references > 0 {
         // Without operations, an existing set is the only way to obtain another one.
@@ -137,7 +132,7 @@ impl Sylvan {
     /// that is in effect.
     pub fn initialise(config: &SylvanConfig) -> Sylvan {
         let mut state = STATE.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
-        if let Some(instance) = state.handles.upgrade() {
+        if let Some(instance) = state.shared_instance.upgrade() {
             return Sylvan { instance };
         }
 
@@ -160,7 +155,7 @@ impl Sylvan {
         let instance = Arc::new(Instance {
             config: state.config.clone().expect("Sylvan is running"),
         });
-        state.handles = Arc::downgrade(&instance);
+        state.shared_instance = Arc::downgrade(&instance);
         Sylvan { instance }
     }
 
@@ -215,12 +210,12 @@ impl Sylvan {
 
     /// The empty set `∅`, which contains no vectors.
     pub fn empty_set(&self) -> Ldd {
-        Ldd::new(LDD_FALSE)
+        Ldd::new(ffi::lddmc_false)
     }
 
     /// The set `{ ⟨⟩ }` that contains only the empty vector.
     pub fn empty_vector(&self) -> Ldd {
-        Ldd::new(LDD_TRUE)
+        Ldd::new(ffi::lddmc_true)
     }
 
     /// Returns the set with the node `(value, down, right)` as its root: the vectors `value · d` for
@@ -231,7 +226,7 @@ impl Sylvan {
     /// Panics when `right` is the empty vector, or when the value of its root is not larger than `value`.
     pub fn make_node(&self, value: Value, down: &Ldd, right: &Ldd) -> Ldd {
         assert!(
-            right.id != LDD_TRUE,
+            right.id != ffi::lddmc_true,
             "the right sibling of a node cannot be the empty vector"
         );
         if let Some((right_value, _, _)) = right.node() {
@@ -251,6 +246,23 @@ impl Sylvan {
         let mut values = vector.to_vec();
         // SAFETY: `values` is a valid buffer of `values.len()` elements for the duration of the call.
         run(|| unsafe { ffi::lddmc_cube(values.as_mut_ptr(), values.len()) })
+    }
+
+    /// Returns a copy node, which only occurs in relations: at a read position it matches every value, and at a
+    /// write position it writes the value that was read. `down` is the rest of the relation for those vectors, and
+    /// `right` the other values at this position, which must not start with a copy node itself.
+    ///
+    /// A relation with copy nodes is not a set of vectors: only the relational products interpret it, see
+    /// [`Ldd::relational_successors`] and [`Ldd::relational_predecessors`].
+    pub fn make_copy_node(&self, down: &Ldd, right: &Ldd) -> Ldd {
+        assert!(
+            !right.is_copy(),
+            "the right sibling of a copy node cannot be a copy node"
+        );
+        let (down, right) = (down.id, right.id);
+        // SAFETY: Both children are protected by `down` and `right`, and the check above is the precondition of
+        // `lddmc_make_copynode`.
+        run(|| unsafe { ffi::lddmc_make_copynode(down, right) })
     }
 
     /// Returns the meta LDD for [`Ldd::project`] that keeps exactly the positions in `keep`.
@@ -292,36 +304,26 @@ impl Sylvan {
                     read_levels.push(level);
                     write_levels.push(level + 1);
                     level += 2;
-                    meta.extend([META_READ, META_WRITE]);
+                    meta.extend([ffi::LDDMC_META_READ, ffi::LDDMC_META_WRITE]);
                 }
                 (true, false) => {
                     read_levels.push(level);
                     level += 1;
-                    meta.push(META_ONLY_READ);
+                    meta.push(ffi::LDDMC_META_ONLY_READ);
                 }
                 (false, true) => {
                     write_levels.push(level);
                     level += 1;
-                    meta.push(META_ONLY_WRITE);
+                    meta.push(ffi::LDDMC_META_ONLY_WRITE);
                 }
-                (false, false) => meta.push(META_SKIP),
+                (false, false) => meta.push(ffi::LDDMC_META_SKIP),
             }
         }
 
         if label {
-            meta.push(META_LABEL);
+            meta.push(ffi::LDDMC_META_ACTION_LABEL);
         }
-        meta.push(META_END);
+        meta.push(ffi::LDDMC_META_END);
         (self.singleton(&meta), read_levels, write_levels)
     }
 }
-
-const META_SKIP: Value = 0;
-const META_READ: Value = 1;
-const META_WRITE: Value = 2;
-const META_ONLY_READ: Value = 3;
-const META_ONLY_WRITE: Value = 4;
-/// The action label that ends the vectors of a relation.
-const META_LABEL: Value = 5;
-/// Ends a relation meta: the remaining positions are not in the relation. `lddmc_relprev` requires it.
-const META_END: Value = u32::MAX;
