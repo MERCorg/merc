@@ -12,6 +12,11 @@ use crate::LinearProcessSpecification;
 /// Such a variable only multiplies the summand by the values of its sort, all with the same
 /// transition, so the result is strongly bisimilar to `lps`. It also avoids enumerating a sort
 /// that may be infinite or have no constructors.
+///
+/// # Preconditions
+///
+/// The sort of every removed summation variable is non-empty. A summand that sums over an empty
+/// sort has no transitions, while the summand without that variable has them.
 pub fn remove_unused_summation_variables(mut lps: LinearProcessSpecification) -> LinearProcessSpecification {
     for summand in &mut lps.action_summands {
         let occurring = occurring(summand);

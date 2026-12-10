@@ -1,4 +1,5 @@
 use std::collections::HashMap;
+use std::collections::HashSet;
 use std::convert::Infallible;
 use std::ops::ControlFlow;
 use std::rc::Rc;
@@ -10,6 +11,7 @@ use merc_equations::EquationIndex;
 use merc_equations::ParameterisedSystem;
 use merc_equations::Visitor;
 use merc_equations::retained;
+use merc_utilities::MercError;
 use merc_utilities::Step;
 use merc_utilities::TermTraverse;
 
@@ -42,25 +44,63 @@ pub struct IndexedPbes {
 
 impl IndexedPbes {
     /// Indexes the equations of `pbes`.
-    pub fn new(pbes: Pbes) -> Self {
-        let index = pbes
-            .equations
-            .iter()
-            .enumerate()
-            .map(|(index, equation)| (equation.variable.name().value().to_string(), index))
-            .collect();
-        let parameters = pbes
+    ///
+    /// # Errors
+    ///
+    /// Fails when two equations define the same propositional variable, or when the initial
+    /// instantiation or an instantiation in a formula has no equation or a number of arguments
+    /// that differs from the number of parameters of its equation.
+    pub fn new(pbes: Pbes) -> Result<Self, MercError> {
+        let mut index = HashMap::new();
+        for (position, equation) in pbes.equations.iter().enumerate() {
+            let name = equation.variable.name().value().to_string();
+            if index.insert(name.clone(), position).is_some() {
+                return Err(format!("The propositional variable {name} has two equations").into());
+            }
+        }
+        let parameters: Vec<Vec<DataVariable>> = pbes
             .equations
             .iter()
             .map(|equation| equation.variable.parameters().iter().collect())
             .collect();
+
+        let check = |name: &str, arguments: usize| -> Result<(), MercError> {
+            let equation = index
+                .get(name)
+                .ok_or_else(|| MercError::from(format!("The propositional variable {name} has no equation")))?;
+            if parameters[*equation].len() != arguments {
+                return Err(format!(
+                    "The propositional variable {name} has {} parameters, but is instantiated with {arguments} arguments",
+                    parameters[*equation].len()
+                )
+                .into());
+            }
+            Ok(())
+        };
+        check(
+            pbes.initial_state.name().value(),
+            pbes.initial_state.arguments().iter().count(),
+        )?;
+        let mut visited = HashSet::new();
+        for equation in &pbes.equations {
+            let _: Option<Infallible> = equation.formula.copy().try_visit_with((), |expr, kind, ()| {
+                if !visited.insert(expr.protect()) {
+                    return Ok(ControlFlow::Continue(Step::Prune));
+                }
+                if let PbesKind::Instantiation(instantiation) = kind {
+                    check(instantiation.name().value(), instantiation.arguments().iter().count())?;
+                }
+                Ok::<_, MercError>(ControlFlow::Continue(Step::Into(())))
+            })?;
+        }
+
         let initial = pbes.initial_state.arguments().iter().collect();
-        IndexedPbes {
+        Ok(IndexedPbes {
             pbes,
             index,
             parameters,
             initial,
-        }
+        })
     }
 
     /// Consumes `self`, returning the PBES.
@@ -74,7 +114,7 @@ impl IndexedPbes {
             *self
                 .index
                 .get(name)
-                .unwrap_or_else(|| panic!("the propositional variable {name} has no equation")),
+                .expect("IndexedPbes::new checks that every instantiated variable has an equation"),
         )
     }
 }
@@ -90,6 +130,7 @@ fn as_data(expr: &PbesExpressionRef<'_>) -> Option<DataExpression> {
 }
 
 /// A node on the path from the root of a formula, see [Walk].
+#[derive(Clone, PartialEq, Eq, Hash)]
 struct Frame {
     parent: Option<usize>,
     guard: Option<DataExpression>,
@@ -100,23 +141,37 @@ struct Frame {
 /// whose chain of parents gives the guards and bound variables on the path. A node passes one
 /// context to both of its operands; that is enough for the guards, since the guard of `c && φ` is
 /// the data operand `c`, which is a leaf without instantiations.
+///
+/// The frames are shared: equal guards and bound variables below the same frame give the same
+/// frame. A subformula is then visited once per frame in which it occurs, so a shared subformula
+/// under the same guards and binders is presented once, which the visitors do not distinguish
+/// from presenting it repeatedly.
 struct Walk<'a, V> {
     system: &'a IndexedPbes,
     visitor: &'a mut V,
     frames: Vec<Frame>,
+    /// The index of every frame in `frames`.
+    frame_index: HashMap<Frame, usize>,
+    /// The subformulas visited, with their frame.
+    visited: HashSet<(PbesExpression, usize)>,
 }
 
 impl<V> Walk<'_, V> {
-    /// A frame below `parent` with `guard` and `bound`, or `parent` itself when both are empty.
+    /// The frame below `parent` with `guard` and `bound`, or `parent` itself when both are empty.
     fn push(&mut self, parent: usize, guard: Option<DataExpression>, bound: Vec<DataVariable>) -> usize {
         if guard.is_none() && bound.is_empty() {
             return parent;
         }
-        self.frames.push(Frame {
+        let frame = Frame {
             parent: Some(parent),
             guard,
             bound,
-        });
+        };
+        if let Some(index) = self.frame_index.get(&frame) {
+            return *index;
+        }
+        self.frames.push(frame.clone());
+        self.frame_index.insert(frame, self.frames.len() - 1);
         self.frames.len() - 1
     }
 
@@ -165,6 +220,9 @@ impl<V: Visitor> Walk<'_, V> {
         kind: &PbesKind<'_>,
         context: usize,
     ) -> ControlFlow<Infallible, Step<Infallible, usize>> {
+        if !self.visited.insert((expr.protect(), context)) {
+            return ControlFlow::Continue(Step::Prune);
+        }
         match kind {
             PbesKind::Data(expr) => {
                 self.visitor.observe(&expr.protect());
@@ -233,6 +291,8 @@ impl ParameterisedSystem for IndexedPbes {
                 guard: None,
                 bound: Vec::new(),
             }],
+            frame_index: HashMap::new(),
+            visited: HashSet::new(),
         };
         let formula = &self.pbes.equations[equation.value()].formula;
         let _: Option<Infallible> = formula
@@ -245,37 +305,47 @@ impl ParameterisedSystem for IndexedPbes {
         F: FnMut(&[DataVariable], &DataExpression) -> DataExpression,
     {
         let formula = &mut self.pbes.equations[equation.value()].formula;
-        *formula = rebuild(formula, f, None);
+        *formula = rebuild(formula, f, &self.index, None);
     }
 
-    fn retain_parameters(&mut self, equation: EquationIndex, keep: &[bool]) {
-        let target = self.pbes.equations[equation.value()]
-            .variable
-            .name()
-            .value()
-            .to_string();
-        for other in &mut self.pbes.equations {
-            other.formula = rebuild(
-                &other.formula,
+    fn retain_parameters(&mut self, keep: &[Vec<bool>]) {
+        debug_assert_eq!(keep.len(), self.parameters.len(), "one entry per equation");
+        for equation in &mut self.pbes.equations {
+            equation.formula = rebuild(
+                &equation.formula,
                 &mut |_, expression: &DataExpression| expression.clone(),
-                Some((&target, keep)),
+                &self.index,
+                Some(keep),
             );
         }
 
-        let parameters = retained(std::mem::take(&mut self.parameters[equation.value()]), keep);
-        self.pbes.equations[equation.value()].variable = PropositionalVariable::new(&target, &parameters);
-        self.parameters[equation.value()] = parameters;
-        if self.pbes.initial_state.name().value() == target {
-            self.initial = retained(std::mem::take(&mut self.initial), keep);
-            self.pbes.initial_state = PropositionalVariableInstantiation::new(&target, &self.initial);
+        for (position, keep) in keep.iter().enumerate() {
+            let equation = &mut self.pbes.equations[position];
+            let name = equation.variable.name().value().to_string();
+            self.parameters[position] = retained(std::mem::take(&mut self.parameters[position]), keep);
+            equation.variable = PropositionalVariable::new(&name, &self.parameters[position]);
         }
+
+        let name = self.pbes.initial_state.name().value().to_string();
+        let keep = &keep[self.index[&name]];
+        self.initial = retained(std::mem::take(&mut self.initial), keep);
+        self.pbes.initial_state = PropositionalVariableInstantiation::new(&name, &self.initial);
     }
 }
 
 /// `formula` with every data expression `e`, also every argument of an instantiation, replaced by
-/// `f(bound, e)`, where `bound` holds the variables of the quantifiers around `e`, and the arguments of the instantiations of `filter.0` restricted to the positions
-/// set in `filter.1`.
-fn rebuild<F>(formula: &PbesExpression, f: &mut F, filter: Option<(&str, &[bool])>) -> PbesExpression
+/// `f(bound, e)`, where `bound` holds the variables of the quantifiers around `e`. With `keep`,
+/// the arguments of an instantiation of the equation with index `i` in `index` are restricted to
+/// the positions set in `keep[i]`.
+///
+/// `f` is called once per distinct subformula and `bound`, so it must be a function of its
+/// arguments, as [ParameterisedSystem::map_data] requires.
+fn rebuild<F>(
+    formula: &PbesExpression,
+    f: &mut F,
+    index: &HashMap<String, usize>,
+    keep: Option<&[Vec<bool>]>,
+) -> PbesExpression
 where
     F: FnMut(&[DataVariable], &DataExpression) -> DataExpression,
 {
@@ -300,10 +370,11 @@ where
                 let name = value.name().value().to_string();
                 let mut arguments: Vec<DataExpression> =
                     value.arguments().iter().map(|argument| f(&bound, &argument)).collect();
-                if let Some((target, keep)) = filter
-                    && name == target
-                {
-                    arguments = retained(arguments, keep);
+                if let Some(keep) = keep {
+                    let equation = index
+                        .get(&name)
+                        .expect("IndexedPbes::new checks that every instantiated variable has an equation");
+                    arguments = retained(arguments, &keep[*equation]);
                 }
                 PropositionalVariableInstantiation::new(&name, &arguments).into()
             }
@@ -315,152 +386,4 @@ where
             PbesFold::Exists(variables, body) => PbesExpression::exists(&variables.iter().collect::<Vec<_>>(), &body),
         },
     )
-}
-
-#[cfg(test)]
-mod tests {
-    use merc_data::DataExpression;
-    use merc_data::DataVariable;
-    use merc_data::Mcrl2DataSpecification;
-    use merc_data::SortExpression;
-    use merc_equations::eliminate_constant_parameters;
-    use merc_equations::instantiate_global_variables;
-    use merc_equations::remove_unused_global_variables;
-    use merc_equations::remove_unused_parameters;
-    use merc_sabre::RewriteSpecification;
-    use merc_sabre::SabreRewriter;
-
-    use super::IndexedPbes;
-    use crate::FixpointSymbol;
-    use crate::Pbes;
-    use crate::PbesEquation;
-    use crate::PbesExpression;
-    use crate::PropositionalVariable;
-    use crate::PropositionalVariableInstantiation;
-
-    fn boolean(name: &str) -> DataVariable {
-        DataVariable::with_sort(name, SortExpression::bool().copy())
-    }
-
-    fn data(variable: &DataVariable) -> DataExpression {
-        variable.clone().into()
-    }
-
-    fn instantiation(name: &str, arguments: &[DataExpression]) -> PbesExpression {
-        PropositionalVariableInstantiation::new(name, arguments).into()
-    }
-
-    fn equation(name: &str, parameters: &[DataVariable], formula: PbesExpression) -> PbesEquation {
-        PbesEquation::new(
-            FixpointSymbol::Nu,
-            PropositionalVariable::new(name, parameters),
-            formula,
-        )
-    }
-
-    fn indexed(equations: Vec<PbesEquation>, initial: &[DataExpression]) -> IndexedPbes {
-        IndexedPbes::new(Pbes::new(
-            Mcrl2DataSpecification::default(),
-            Vec::new(),
-            equations,
-            PropositionalVariableInstantiation::new("X", initial),
-        ))
-    }
-
-    /// `X(b) = b => Y(b, b)` and `Y(p, q) = val(p) || Y(p, q)`: `q` only feeds itself.
-    #[test]
-    #[cfg_attr(miri, ignore)]
-    fn test_parameter_that_only_feeds_itself_is_removed() {
-        let (b, p, q) = (boolean("b"), boolean("p"), boolean("q"));
-        let mut system = indexed(
-            vec![
-                equation(
-                    "X",
-                    std::slice::from_ref(&b),
-                    PbesExpression::imp(&data(&b).into(), &instantiation("Y", &[data(&b), data(&b)])),
-                ),
-                equation(
-                    "Y",
-                    &[p.clone(), q.clone()],
-                    PbesExpression::or(&data(&p).into(), &instantiation("Y", &[data(&p), data(&q)])),
-                ),
-            ],
-            &[DataExpression::bool_literal(true)],
-        );
-
-        let removed = remove_unused_parameters(&mut system);
-        assert!(removed[0].is_empty());
-        assert_eq!(removed[1], [q]);
-        let pbes = system.into_pbes();
-        assert_eq!(
-            pbes.equations[1].variable,
-            PropositionalVariable::new("Y", std::slice::from_ref(&p))
-        );
-        assert_eq!(
-            pbes.equations[0].formula,
-            PbesExpression::imp(&data(&b).into(), &instantiation("Y", &[data(&b)]))
-        );
-    }
-
-    /// `X(b, c) = val(c) && (b && X(b, !c))` with `X(false, true)`: the instantiation is guarded by
-    /// `b`, which is `false`, so it does not count, and both parameters are constant.
-    #[test]
-    #[cfg_attr(miri, ignore)]
-    fn test_instantiation_under_a_false_guard_is_ignored() {
-        let (b, c) = (boolean("b"), boolean("c"));
-        let formula = PbesExpression::and(
-            &data(&c).into(),
-            &PbesExpression::and(
-                &data(&b).into(),
-                &instantiation("X", &[data(&b), DataExpression::negation(&data(&c))]),
-            ),
-        );
-        let mut system = indexed(
-            vec![equation("X", &[b.clone(), c.clone()], formula.clone())],
-            &[DataExpression::bool_literal(false), DataExpression::bool_literal(true)],
-        );
-
-        let mut rewriter = SabreRewriter::new(&RewriteSpecification::default());
-        let eliminated = eliminate_constant_parameters(&mut system, &mut rewriter);
-        assert_eq!(eliminated[0].len(), 2);
-        let pbes = system.into_pbes();
-        assert!(pbes.equations[0].variable.parameters().is_empty());
-        assert_eq!(pbes.initial_state, PropositionalVariableInstantiation::new("X", &[]));
-
-        // With `b` true the instantiation counts, and `!true` differs from `true`.
-        let mut system = indexed(
-            vec![equation("X", &[b, c], formula)],
-            &[DataExpression::bool_literal(true), DataExpression::bool_literal(true)],
-        );
-        let eliminated = eliminate_constant_parameters(&mut system, &mut rewriter);
-        assert_eq!(eliminated[0].len(), 1, "only b is constant");
-    }
-
-    /// `glob g, h: Bool; X(b) = val(b) && X(b)` with `X(g)`: `h` occurs nowhere and is removed,
-    /// `g` occurs in the initial instantiation, and instantiating it replaces it there.
-    #[test]
-    #[cfg_attr(miri, ignore)]
-    fn test_global_variables_are_removed_and_instantiated() {
-        let (b, g, h) = (boolean("b"), boolean("g"), boolean("h"));
-        let formula = PbesExpression::and(&data(&b).into(), &instantiation("X", &[data(&b)]));
-        let mut system = IndexedPbes::new(Pbes::new(
-            Mcrl2DataSpecification::default(),
-            vec![g.clone(), h.clone()],
-            vec![equation("X", std::slice::from_ref(&b), formula)],
-            PropositionalVariableInstantiation::new("X", &[data(&g)]),
-        ));
-
-        assert_eq!(remove_unused_global_variables(&mut system), [h]);
-        assert_eq!(system.pbes.global_variables, std::slice::from_ref(&g));
-
-        let assignments = instantiate_global_variables(&mut system, |_| Some(DataExpression::bool_literal(false)))
-            .expect("Bool has a value");
-        assert_eq!(assignments.variables(), [g]);
-        assert_eq!(assignments.values(), [DataExpression::bool_literal(false)]);
-        assert!(system.pbes.global_variables.is_empty());
-        assert_eq!(
-            system.pbes.initial_state,
-            PropositionalVariableInstantiation::new("X", &[DataExpression::bool_literal(false)])
-        );
-    }
 }

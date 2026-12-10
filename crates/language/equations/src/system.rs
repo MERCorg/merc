@@ -45,13 +45,24 @@ pub trait ParameterisedSystem {
     /// right-hand side, such as summation variables and quantifiers, bind at the position of `e`.
     /// The parameters of `equation` are not in `bound`; a variable in `bound` shadows a parameter
     /// or global variable with the same name.
+    ///
+    /// # Preconditions
+    ///
+    /// `f` is a function of `bound` and `e`: it gives the same result whenever it is given the
+    /// same arguments. An implementation may call it once per occurrence of `e`, or reuse one
+    /// result for occurrences with the same `bound` and `e`, since right-hand sides are maximally
+    /// shared and calling it per occurrence can take time exponential in their size.
     fn map_data<F>(&mut self, equation: EquationIndex, f: &mut F)
     where
         F: FnMut(&[DataVariable], &DataExpression) -> DataExpression;
 
-    /// Removes the parameters of `equation` whose position is not set in `keep`, from its
-    /// declaration, from every instantiation of it and from the initial instantiation.
-    fn retain_parameters(&mut self, equation: EquationIndex, keep: &[bool]);
+    /// Removes, for every equation `i`, the parameters whose position is not set in `keep[i]`,
+    /// from its declaration, from every instantiation of it and from the initial instantiation.
+    ///
+    /// # Preconditions
+    ///
+    /// `keep` has one entry per equation, with one flag per parameter of that equation.
+    fn retain_parameters(&mut self, keep: &[Vec<bool>]);
 }
 
 /// Receives the parts of a right-hand side, see [ParameterisedSystem::visit].

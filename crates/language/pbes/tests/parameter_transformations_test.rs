@@ -1,0 +1,838 @@
+//! The parameter transformations of `merc_equations` on PBESs.
+//!
+//! The random tests check that the transformations keep the solution, which a small solver
+//! computes for PBESs whose parameters and quantified variables are Booleans.
+//!
+//! The tests with `mcrl2` in their name compare with the toolset, and are skipped when
+//! `MCRL2_PATH` is not set:
+//!
+//! - parameter elimination removes the parameters that `pbesparelm` removes;
+//! - constant elimination removes at least the parameters that `pbesconstelm` removes without
+//!   `--compute-conditions`, since it also ignores the instantiations whose guard is `false`;
+//!
+//! and both keep the solution by `pbessolve`.
+
+use std::collections::HashMap;
+use std::fs::File;
+use std::path::Path;
+use std::path::PathBuf;
+use std::process::Command;
+use std::rc::Rc;
+
+use merc_data::DataExpression;
+use merc_data::DataVariable;
+use merc_data::Mcrl2DataSpecification;
+use merc_data::SortExpression;
+use merc_data::is_bool_literal;
+use merc_equations::EquationIndex;
+use merc_equations::ParameterisedSystem;
+use merc_equations::eliminate_constant_parameters;
+use merc_equations::instantiate_global_variables;
+use merc_equations::remove_unused_global_variables;
+use merc_equations::remove_unused_parameters;
+use merc_io::temp_dir;
+use merc_io::traced_command;
+use merc_pbes::FixpointSymbol;
+use merc_pbes::IndexedPbes;
+use merc_pbes::Pbes;
+use merc_pbes::PbesEquation;
+use merc_pbes::PbesExpression;
+use merc_pbes::PbesFold;
+use merc_pbes::PropositionalVariable;
+use merc_pbes::PropositionalVariableInstantiation;
+use merc_pbes::fold_pbes_expr;
+use merc_pbes::read_pbes;
+use merc_pbes::write_pbes;
+use merc_sabre::InnermostRewriter;
+use merc_sabre::RewriteEngine;
+use merc_sabre::RewriteSpecification;
+use merc_sabre::utilities::VecSubstitution;
+use merc_utilities::random_test;
+use rand::Rng;
+use rand::RngExt;
+use rand::seq::SliceRandom;
+use test_case::test_case;
+
+/// The names of the Boolean variables of the generated PBESs, which are both parameters and
+/// quantified variables, so that a quantifier can shadow a parameter.
+const NAMES: [&str; 4] = ["a", "b", "c", "d"];
+
+/// The number of valuations of the variables of [NAMES].
+const VALUATIONS: usize = 1 << NAMES.len();
+
+/// The variable `NAMES[index]`.
+fn variable(index: usize) -> DataVariable {
+    DataVariable::with_sort(NAMES[index], SortExpression::bool().copy())
+}
+
+/// The bit of `variable` in a valuation.
+fn bit(variable: &DataVariable) -> usize {
+    let name = variable.name().to_string();
+    1 << NAMES
+        .iter()
+        .position(|candidate| *candidate == name)
+        .expect("a variable of the generated PBES")
+}
+
+/// The valuation of `parameters` that `w` gives, with the other variables `false`.
+fn restrict(w: usize, parameters: &[DataVariable]) -> usize {
+    w & parameters.iter().map(bit).fold(0, |mask, bit| mask | bit)
+}
+
+fn instantiation(name: &str, arguments: &[DataExpression]) -> PbesExpression {
+    PropositionalVariableInstantiation::new(name, arguments).into()
+}
+
+fn equation(symbol: FixpointSymbol, name: &str, parameters: &[DataVariable], formula: PbesExpression) -> PbesEquation {
+    PbesEquation::new(symbol, PropositionalVariable::new(name, parameters), formula)
+}
+
+fn pbes(equations: Vec<PbesEquation>, initial: &[DataExpression]) -> Pbes {
+    Pbes::new(
+        Mcrl2DataSpecification::default(),
+        Vec::new(),
+        equations,
+        PropositionalVariableInstantiation::new("X0", initial),
+    )
+}
+
+/// A random Boolean data expression over the variables of [NAMES] at the positions in `scope`.
+fn random_data<R: Rng>(rng: &mut R, scope: &[usize]) -> DataExpression {
+    let atom = |rng: &mut R| -> DataExpression {
+        if scope.is_empty() || rng.random_bool(0.3) {
+            DataExpression::bool_literal(rng.random_bool(0.5))
+        } else {
+            variable(scope[rng.random_range(0..scope.len())]).into()
+        }
+    };
+    match rng.random_range(0..6) {
+        0 => DataExpression::negation(&atom(rng)),
+        1 => DataExpression::and(&atom(rng), &atom(rng)),
+        2 => DataExpression::or(&atom(rng), &atom(rng)),
+        3 => DataExpression::equal(&SortExpression::bool(), &atom(rng), &atom(rng)),
+        _ => atom(rng),
+    }
+}
+
+/// A random argument for the parameter `parameter`: often a constant, or the variable of the same
+/// name, so that parameters are constant or only feed themselves.
+fn random_argument<R: Rng>(rng: &mut R, parameter: usize, scope: &[usize]) -> DataExpression {
+    match rng.random_range(0..5) {
+        0 | 1 => DataExpression::bool_literal(rng.random_bool(0.5)),
+        2 if scope.contains(&parameter) => variable(parameter).into(),
+        _ => random_data(rng, scope),
+    }
+}
+
+/// A random formula whose instantiations do not occur under a negation, so that the PBES is
+/// monotone. `parameters` holds the parameters of every equation, and `scope` the variables that
+/// may occur.
+fn random_formula<R: Rng>(
+    rng: &mut R,
+    parameters: &[Vec<usize>],
+    scope: &mut Vec<usize>,
+    depth: usize,
+) -> PbesExpression {
+    let data = |rng: &mut R, scope: &[usize]| PbesExpression::from(random_data(rng, scope));
+    if depth == 0 || rng.random_bool(0.2) {
+        return match rng.random_range(0..5) {
+            0 => data(rng, scope),
+            1 => PbesExpression::not(&data(rng, scope)),
+            _ => {
+                let target = rng.random_range(0..parameters.len());
+                let arguments: Vec<DataExpression> = parameters[target]
+                    .iter()
+                    .map(|parameter| random_argument(rng, *parameter, scope))
+                    .collect();
+                instantiation(&format!("X{target}"), &arguments)
+            }
+        };
+    }
+
+    match rng.random_range(0..8) {
+        0 => PbesExpression::and(&data(rng, scope), &random_formula(rng, parameters, scope, depth - 1)),
+        1 => PbesExpression::or(&random_formula(rng, parameters, scope, depth - 1), &data(rng, scope)),
+        2 => PbesExpression::imp(&data(rng, scope), &random_formula(rng, parameters, scope, depth - 1)),
+        3 => PbesExpression::and(
+            &random_formula(rng, parameters, scope, depth - 1),
+            &random_formula(rng, parameters, scope, depth - 1),
+        ),
+        4 => PbesExpression::or(
+            &random_formula(rng, parameters, scope, depth - 1),
+            &random_formula(rng, parameters, scope, depth - 1),
+        ),
+        5 => {
+            // A shared subformula, under different guards.
+            let shared = random_formula(rng, parameters, scope, depth - 1);
+            PbesExpression::or(&PbesExpression::and(&data(rng, scope), &shared), &shared)
+        }
+        _ => {
+            let bound = rng.random_range(0..NAMES.len());
+            scope.push(bound);
+            let body = random_formula(rng, parameters, scope, depth - 1);
+            scope.pop();
+            if rng.random_bool(0.5) {
+                PbesExpression::forall(&[variable(bound)], &body)
+            } else {
+                PbesExpression::exists(&[variable(bound)], &body)
+            }
+        }
+    }
+}
+
+/// A random PBES with one to three equations `X0`, `X1` and `X2` over Boolean parameters, whose
+/// initial instantiation has closed arguments.
+fn random_pbes<R: Rng>(rng: &mut R) -> Pbes {
+    let count = rng.random_range(1..=3);
+    // Equations without parameters are common, since constant elimination has to propagate
+    // through them as well.
+    let parameters: Vec<Vec<usize>> = (0..count)
+        .map(|_| {
+            let mut names: Vec<usize> = (0..NAMES.len()).collect();
+            names.shuffle(rng);
+            names.truncate(rng.random_range(0..=2));
+            names
+        })
+        .collect();
+    let equations = (0..count)
+        .map(|index| {
+            let mut scope = parameters[index].clone();
+            let formula = random_formula(rng, &parameters, &mut scope, 3);
+            let symbol = if rng.random_bool(0.5) {
+                FixpointSymbol::Nu
+            } else {
+                FixpointSymbol::Mu
+            };
+            let variables: Vec<DataVariable> = parameters[index].iter().map(|index| variable(*index)).collect();
+            equation(symbol, &format!("X{index}"), &variables, formula)
+        })
+        .collect();
+    let initial: Vec<DataExpression> = parameters[0]
+        .iter()
+        .map(|_| DataExpression::bool_literal(rng.random_bool(0.5)))
+        .collect();
+    pbes(equations, &initial)
+}
+
+/// A Boolean equation system formula, over the variables `(equation, valuation)`.
+enum Bes {
+    Constant(bool),
+    Variable(usize, usize),
+    Not(Rc<Bes>),
+    And(Rc<Bes>, Rc<Bes>),
+    Or(Rc<Bes>, Rc<Bes>),
+}
+
+impl Bes {
+    /// The value of the formula, its depth is bounded by the generated formulas.
+    fn evaluate(&self, values: &[Vec<bool>]) -> bool {
+        match self {
+            Bes::Constant(value) => *value,
+            Bes::Variable(equation, valuation) => values[*equation][*valuation],
+            Bes::Not(body) => !body.evaluate(values),
+            Bes::And(lhs, rhs) => lhs.evaluate(values) && rhs.evaluate(values),
+            Bes::Or(lhs, rhs) => lhs.evaluate(values) || rhs.evaluate(values),
+        }
+    }
+}
+
+/// The right-hand side of every instance `X(w)` of an equation of a PBES, and its fixpoint symbol.
+struct Instances {
+    symbols: Vec<FixpointSymbol>,
+    /// The parameters of every equation.
+    parameters: Vec<Vec<DataVariable>>,
+    /// The formula of every equation at every valuation of [NAMES].
+    formulas: Vec<Vec<Rc<Bes>>>,
+}
+
+impl Instances {
+    /// Solves the blocks from `block` on, with the values of the earlier ones fixed, by
+    /// computing the nested fixpoints by approximation.
+    fn solve(&self, block: usize, values: &mut Vec<Vec<bool>>) {
+        if block == self.formulas.len() {
+            return;
+        }
+        values[block] = vec![self.symbols[block] == FixpointSymbol::Nu; VALUATIONS];
+        loop {
+            self.solve(block + 1, values);
+            let next: Vec<bool> = (0..VALUATIONS)
+                .map(|w| self.formulas[block][restrict(w, &self.parameters[block])].evaluate(values))
+                .collect();
+            if next == values[block] {
+                return;
+            }
+            values[block] = next;
+        }
+    }
+}
+
+/// A rewriter for the Boolean operations that [random_data] uses. Completing the data
+/// specification and building the rewriter dominates the time of a test, so it is done once.
+fn bool_rewriter() -> InnermostRewriter {
+    let a = DataExpression::from(variable(0));
+    let operations = DataExpression::equal(
+        &SortExpression::bool(),
+        &DataExpression::and(&a, &DataExpression::negation(&a)),
+        &DataExpression::or(&a, &a),
+    );
+    let data = pbes(
+        vec![equation(FixpointSymbol::Nu, "X0", &[variable(0)], operations.into())],
+        &[DataExpression::bool_literal(true)],
+    )
+    .complete_data_specification()
+    .expect("The data specification of Booleans is complete");
+    InnermostRewriter::new(&RewriteSpecification::from_data_specification(&data))
+}
+
+/// The solution of the initial instantiation of `pbes`, which [random_pbes] generates or a
+/// transformation produces from one, with a [bool_rewriter].
+fn solution(pbes: &Pbes, rewriter: &mut InnermostRewriter) -> bool {
+    let mut evaluate = |expression: &DataExpression, w: usize| -> bool {
+        let sigma: VecSubstitution = (0..NAMES.len())
+            .map(|index| (variable(index), DataExpression::bool_literal(w & (1 << index) != 0)))
+            .collect();
+        let value = rewriter.rewrite_with(expression, &sigma);
+        assert!(
+            is_bool_literal(&value, true) || is_bool_literal(&value, false),
+            "{expression} rewrites to {value}"
+        );
+        is_bool_literal(&value, true)
+    };
+
+    let index: HashMap<String, usize> = pbes
+        .equations
+        .iter()
+        .enumerate()
+        .map(|(index, equation)| (equation.variable.name().value().to_string(), index))
+        .collect();
+    let parameters: Vec<Vec<DataVariable>> = pbes
+        .equations
+        .iter()
+        .map(|equation| equation.variable.parameters().iter().collect())
+        .collect();
+    let every = |f: &mut dyn FnMut(usize) -> Bes| -> Vec<Rc<Bes>> { (0..VALUATIONS).map(|w| Rc::new(f(w))).collect() };
+    let pointwise = |lhs: &[Rc<Bes>], rhs: &[Rc<Bes>], f: fn(Rc<Bes>, Rc<Bes>) -> Bes| -> Vec<Rc<Bes>> {
+        lhs.iter()
+            .zip(rhs)
+            .map(|(lhs, rhs)| Rc::new(f(lhs.clone(), rhs.clone())))
+            .collect()
+    };
+    // `Q d. φ` at `w` combines `φ` at `w` with every value of `d`.
+    let quantify = |variables: Vec<DataVariable>, body: &[Rc<Bes>], f: fn(Rc<Bes>, Rc<Bes>) -> Bes| -> Vec<Rc<Bes>> {
+        let mask = variables.iter().map(bit).fold(0, |mask, bit| mask | bit);
+        (0..VALUATIONS)
+            .map(|w| {
+                let mut values = (0..VALUATIONS)
+                    .filter(|s| s & !mask == 0)
+                    .map(|s| body[(w & !mask) | s].clone());
+                let first = values.next().expect("the empty assignment");
+                values.fold(first, |result, value| Rc::new(f(result, value)))
+            })
+            .collect()
+    };
+
+    let mut cache = HashMap::new();
+    let formulas = pbes
+        .equations
+        .iter()
+        .map(|equation| {
+            fold_pbes_expr(
+                &equation.formula.copy(),
+                &mut cache,
+                |_, node: PbesFold<'_, Vec<Rc<Bes>>>| match node {
+                    PbesFold::True => every(&mut |_| Bes::Constant(true)),
+                    PbesFold::False => every(&mut |_| Bes::Constant(false)),
+                    PbesFold::Data(data) => every(&mut |w| Bes::Constant(evaluate(&data.protect(), w))),
+                    PbesFold::Instantiation(instantiation) => {
+                        let target = index[instantiation.name().value()];
+                        let arguments: Vec<DataExpression> = instantiation.arguments().iter().collect();
+                        every(&mut |w| {
+                            let valuation = parameters[target]
+                                .iter()
+                                .zip(&arguments)
+                                .filter(|(_, argument)| evaluate(argument, w))
+                                .fold(0, |valuation, (parameter, _)| valuation | bit(parameter));
+                            Bes::Variable(target, valuation)
+                        })
+                    }
+                    PbesFold::Not(body) => body.iter().map(|body| Rc::new(Bes::Not(body.clone()))).collect(),
+                    PbesFold::And(lhs, rhs) => pointwise(&lhs, &rhs, Bes::And),
+                    PbesFold::Or(lhs, rhs) => pointwise(&lhs, &rhs, Bes::Or),
+                    PbesFold::Imp(lhs, rhs) => {
+                        let negated: Vec<Rc<Bes>> = lhs.iter().map(|lhs| Rc::new(Bes::Not(lhs.clone()))).collect();
+                        pointwise(&negated, &rhs, Bes::Or)
+                    }
+                    PbesFold::Forall(variables, body) => quantify(variables.iter().collect(), &body, Bes::And),
+                    PbesFold::Exists(variables, body) => quantify(variables.iter().collect(), &body, Bes::Or),
+                },
+            )
+        })
+        .collect();
+
+    let instances = Instances {
+        symbols: pbes.equations.iter().map(|equation| equation.symbol).collect(),
+        parameters: parameters.clone(),
+        formulas,
+    };
+    let mut values = vec![Vec::new(); pbes.equations.len()];
+    instances.solve(0, &mut values);
+
+    let initial = index[pbes.initial_state.name().value()];
+    let valuation = parameters[initial]
+        .iter()
+        .zip(pbes.initial_state.arguments().iter())
+        .filter(|(_, argument)| evaluate(argument, 0))
+        .fold(0, |valuation, (parameter, _)| valuation | bit(parameter));
+    values[initial][valuation]
+}
+
+/// Applies constant elimination to `pbes`, with a [bool_rewriter].
+fn eliminate_constants(pbes: Pbes, rewriter: &mut InnermostRewriter) -> (Pbes, usize) {
+    let mut system = IndexedPbes::new(pbes).expect("The PBES is well formed");
+    let eliminated = eliminate_constant_parameters(&mut system, rewriter);
+    (system.into_pbes(), eliminated.iter().map(VecSubstitution::len).sum())
+}
+
+/// Applies parameter elimination to `pbes`.
+fn remove_unused(pbes: Pbes) -> (Pbes, usize) {
+    let mut system = IndexedPbes::new(pbes).expect("The PBES is well formed");
+    let removed = remove_unused_parameters(&mut system);
+    (system.into_pbes(), removed.iter().map(Vec::len).sum())
+}
+
+/// Constant and parameter elimination, alone and in both orders, keep the solution of the
+/// initial instantiation, and give a PBES whose instantiations match the equations.
+#[test]
+#[cfg_attr(miri, ignore)] // Too slow under miri.
+fn test_random_parameter_transformations_keep_the_solution() {
+    let mut rewriter = bool_rewriter();
+    random_test(300, |rng| {
+        let input = random_pbes(rng);
+        let expected = solution(&input, &mut rewriter);
+
+        let (constants, _) = eliminate_constants(input.clone(), &mut rewriter);
+        let (unused, _) = remove_unused(input.clone());
+        let (constants_then_unused, _) = remove_unused(constants.clone());
+        let (unused_then_constants, _) = eliminate_constants(unused.clone(), &mut rewriter);
+        for (what, result) in [
+            ("constant elimination", constants),
+            ("parameter elimination", unused),
+            ("constant then parameter elimination", constants_then_unused),
+            ("parameter then constant elimination", unused_then_constants),
+        ] {
+            assert!(
+                IndexedPbes::new(result.clone()).is_ok(),
+                "{what} gives an ill formed PBES:\n{result}"
+            );
+            assert_eq!(
+                solution(&result, &mut rewriter),
+                expected,
+                "{what} changes the solution of\n{input}\ninto\n{result}"
+            );
+        }
+    });
+}
+
+/// `X0 = X1 && X2(true)`, `X1 = X2(false)` and `X2(a) = val(a)`: `a` takes both values, the one
+/// through `X1`, which has no parameters, so constant elimination keeps it.
+#[test]
+#[cfg_attr(miri, ignore)] // Too slow under miri.
+fn test_parameter_reached_through_an_equation_without_parameters_is_not_constant() {
+    let a = variable(0);
+    let input = pbes(
+        vec![
+            equation(
+                FixpointSymbol::Nu,
+                "X0",
+                &[],
+                PbesExpression::and(
+                    &instantiation("X1", &[]),
+                    &instantiation("X2", &[DataExpression::bool_literal(true)]),
+                ),
+            ),
+            equation(
+                FixpointSymbol::Nu,
+                "X1",
+                &[],
+                instantiation("X2", &[DataExpression::bool_literal(false)]),
+            ),
+            equation(
+                FixpointSymbol::Nu,
+                "X2",
+                std::slice::from_ref(&a),
+                DataExpression::from(a.clone()).into(),
+            ),
+        ],
+        &[],
+    );
+
+    let mut rewriter = bool_rewriter();
+    let (result, eliminated) = eliminate_constants(input.clone(), &mut rewriter);
+    assert_eq!(eliminated, 0);
+    assert!(!solution(&input, &mut rewriter));
+    assert!(!solution(&result, &mut rewriter));
+}
+
+/// `X0(b) = b => X1(b, b)` and `X1(c, d) = val(c) || X1(c, d)`: `d` only feeds itself.
+#[test]
+#[cfg_attr(miri, ignore)] // Too slow under miri.
+fn test_parameter_that_only_feeds_itself_is_removed() {
+    let (b, c, d) = (variable(1), variable(2), variable(3));
+    let data = |variable: &DataVariable| DataExpression::from(variable.clone());
+    let input = pbes(
+        vec![
+            equation(
+                FixpointSymbol::Nu,
+                "X0",
+                std::slice::from_ref(&b),
+                PbesExpression::imp(&data(&b).into(), &instantiation("X1", &[data(&b), data(&b)])),
+            ),
+            equation(
+                FixpointSymbol::Nu,
+                "X1",
+                &[c.clone(), d.clone()],
+                PbesExpression::or(&data(&c).into(), &instantiation("X1", &[data(&c), data(&d)])),
+            ),
+        ],
+        &[DataExpression::bool_literal(true)],
+    );
+
+    let mut system = IndexedPbes::new(input).expect("The PBES is well formed");
+    let removed = remove_unused_parameters(&mut system);
+    assert!(removed[0].is_empty());
+    assert_eq!(removed[1], [d]);
+    let result = system.into_pbes();
+    assert_eq!(
+        result.equations[1].variable,
+        PropositionalVariable::new("X1", std::slice::from_ref(&c))
+    );
+    assert_eq!(
+        result.equations[0].formula,
+        PbesExpression::imp(&data(&b).into(), &instantiation("X1", &[data(&b)]))
+    );
+}
+
+/// `X0(b, c) = val(c) && (b && X0(b, !c))` with `X0(false, true)`: the instantiation is guarded
+/// by `b`, which is `false`, so it does not count, and both parameters are constant.
+#[test]
+#[cfg_attr(miri, ignore)] // Too slow under miri.
+fn test_instantiation_under_a_false_guard_is_ignored() {
+    let (b, c) = (variable(1), variable(2));
+    let data = |variable: &DataVariable| DataExpression::from(variable.clone());
+    let formula = PbesExpression::and(
+        &data(&c).into(),
+        &PbesExpression::and(
+            &data(&b).into(),
+            &instantiation("X0", &[data(&b), DataExpression::negation(&data(&c))]),
+        ),
+    );
+    let system = |initial: bool| {
+        pbes(
+            vec![equation(
+                FixpointSymbol::Nu,
+                "X0",
+                &[b.clone(), c.clone()],
+                formula.clone(),
+            )],
+            &[
+                DataExpression::bool_literal(initial),
+                DataExpression::bool_literal(true),
+            ],
+        )
+    };
+
+    let mut rewriter = bool_rewriter();
+    let (result, eliminated) = eliminate_constants(system(false), &mut rewriter);
+    assert_eq!(eliminated, 2);
+    assert_eq!(result.initial_state, PropositionalVariableInstantiation::new("X0", &[]));
+
+    // With `b` true the instantiation counts, and `!true` differs from `true`.
+    let (_, eliminated) = eliminate_constants(system(true), &mut rewriter);
+    assert_eq!(eliminated, 1, "only b is constant");
+}
+
+/// `glob a, b: Bool; X0(c) = val(c) && X0(c)` with `X0(a)`: `b` occurs nowhere and is removed,
+/// `a` occurs in the initial instantiation, and instantiating it replaces it there.
+#[test]
+#[cfg_attr(miri, ignore)] // Too slow under miri.
+fn test_global_variables_are_removed_and_instantiated() {
+    let (a, b, c) = (variable(0), variable(1), variable(2));
+    let formula = PbesExpression::and(
+        &DataExpression::from(c.clone()).into(),
+        &instantiation("X0", &[c.clone().into()]),
+    );
+    let mut input = pbes(
+        vec![equation(FixpointSymbol::Nu, "X0", std::slice::from_ref(&c), formula)],
+        &[a.clone().into()],
+    );
+    input.global_variables = vec![a.clone(), b.clone()];
+    let mut system = IndexedPbes::new(input).expect("The PBES is well formed");
+
+    assert_eq!(remove_unused_global_variables(&mut system), [b]);
+    let assignments = instantiate_global_variables(&mut system, |_| Some(DataExpression::bool_literal(false)))
+        .expect("Bool has a value");
+    assert_eq!(assignments.variables(), [a]);
+    assert_eq!(assignments.values(), [DataExpression::bool_literal(false)]);
+    let result = system.into_pbes();
+    assert!(result.global_variables.is_empty());
+    assert_eq!(
+        result.initial_state,
+        PropositionalVariableInstantiation::new("X0", &[DataExpression::bool_literal(false)])
+    );
+}
+
+/// `X0(b) = (forall b. val(b)) && val(b)`, in which the two `val(b)` are one shared term: a
+/// result of `f` is reused only for the same bound variables, so replacing the free `b` leaves
+/// the bound one.
+#[test]
+#[cfg_attr(miri, ignore)] // Too slow under miri.
+fn test_map_data_distinguishes_bound_variables_of_shared_subformulas() {
+    let b = variable(1);
+    let observed = PbesExpression::from(DataExpression::from(b.clone()));
+    let quantified = PbesExpression::forall(std::slice::from_ref(&b), &observed);
+    let input = pbes(
+        vec![equation(
+            FixpointSymbol::Nu,
+            "X0",
+            std::slice::from_ref(&b),
+            PbesExpression::and(&quantified, &observed),
+        )],
+        &[DataExpression::bool_literal(true)],
+    );
+
+    let mut system = IndexedPbes::new(input).expect("The PBES is well formed");
+    system.map_data(EquationIndex::new(0), &mut |bound, expression| {
+        if *expression == DataExpression::from(b.clone()) && !bound.contains(&b) {
+            DataExpression::bool_literal(false)
+        } else {
+            expression.clone()
+        }
+    });
+
+    assert_eq!(
+        system.into_pbes().equations[0].formula,
+        PbesExpression::and(&quantified, &DataExpression::bool_literal(false).into())
+    );
+}
+
+/// Undeclared variables and wrong numbers of arguments are reported.
+#[test]
+#[cfg_attr(miri, ignore)] // Too slow under miri.
+fn test_ill_formed_pbes_is_rejected() {
+    let a = variable(0);
+    let declared = |formula: PbesExpression, initial: &[DataExpression]| {
+        IndexedPbes::new(pbes(
+            vec![equation(FixpointSymbol::Nu, "X0", std::slice::from_ref(&a), formula)],
+            initial,
+        ))
+    };
+    let t = DataExpression::bool_literal(true);
+    assert!(declared(instantiation("X0", std::slice::from_ref(&t)), std::slice::from_ref(&t)).is_ok());
+    assert!(declared(instantiation("Y", &[]), std::slice::from_ref(&t)).is_err());
+    assert!(declared(instantiation("X0", &[]), std::slice::from_ref(&t)).is_err());
+    assert!(declared(instantiation("X0", std::slice::from_ref(&t)), &[]).is_err());
+}
+
+/// The file at `path`, relative to the repository root.
+fn repository(path: &str) -> PathBuf {
+    Path::new(env!("CARGO_MANIFEST_DIR")).join("../../..").join(path)
+}
+
+/// Runs the toolset's `tool` with `arguments`, and fails the test when it fails.
+fn run(mcrl2: &Path, tool: &str, arguments: &[&Path]) {
+    let status = traced_command(Command::new(mcrl2.join(tool)).args(arguments))
+        .unwrap_or_else(|error| panic!("Failed to execute {tool}: {error}"));
+    assert!(status.success(), "{tool} failed with status: {status}");
+}
+
+/// The solution of the PBES at `path` by `pbessolve`.
+fn solve(mcrl2: &Path, path: &Path) -> String {
+    let output = Command::new(mcrl2.join("pbessolve"))
+        .arg(path)
+        .output()
+        .expect("Failed to execute pbessolve");
+    assert!(output.status.success(), "pbessolve failed on {}", path.display());
+    String::from_utf8_lossy(&output.stdout).trim().to_string()
+}
+
+fn read(path: &Path) -> Pbes {
+    read_pbes(File::open(path).unwrap_or_else(|_| panic!("{} exists", path.display())))
+        .unwrap_or_else(|error| panic!("Failed to read {}: {error}", path.display()))
+}
+
+/// The number of parameters of every equation of `pbes`, by name.
+fn parameters(pbes: &Pbes) -> Vec<(String, usize)> {
+    let mut parameters: Vec<(String, usize)> = pbes
+        .equations
+        .iter()
+        .map(|equation| {
+            (
+                equation.variable.name().value().to_string(),
+                equation.variable.parameters().iter().count(),
+            )
+        })
+        .collect();
+    parameters.sort();
+    parameters
+}
+
+/// Writes `result` to `work` and checks that its solution is the one of `input`.
+fn assert_same_solution(mcrl2: &Path, input: &Path, result: &Pbes, work: &Path, what: &str) {
+    let path = work.join(format!("{what}.pbes"));
+    write_pbes(result, File::create(&path).expect("Failed to create the output")).expect("Failed to write the PBES");
+    assert_eq!(
+        solve(mcrl2, input),
+        solve(mcrl2, &path),
+        "{what} changes the solution of {}",
+        input.display()
+    );
+}
+
+/// The total number of parameters of `pbes`.
+fn total(pbes: &Pbes) -> usize {
+    parameters(pbes).iter().map(|(_, count)| count).sum()
+}
+
+/// Compares both transformations on the PBES at `input` with the toolset. With `constants`, the
+/// PBES has parameters that `pbesconstelm` removes, which is checked, so that the comparison is
+/// not vacuous.
+fn compare(mcrl2: &Path, input: &Path, work: &Path, constants: bool) {
+    // Parameter elimination: the same parameters as pbesparelm.
+    let reference_path = work.join("pbesparelm.pbes");
+    run(mcrl2, "pbesparelm", &[input, &reference_path]);
+    let mut system = IndexedPbes::new(read(input)).expect("The PBES is well formed");
+    remove_unused_parameters(&mut system);
+    let result = system.into_pbes();
+    assert_eq!(
+        parameters(&result),
+        parameters(&read(&reference_path)),
+        "merc and pbesparelm keep different parameters of {}",
+        input.display()
+    );
+    assert_same_solution(mcrl2, input, &result, work, "parameter elimination");
+
+    // Constant elimination: at most the parameters of pbesconstelm, in every equation.
+    let reference_path = work.join("pbesconstelm.pbes");
+    run(mcrl2, "pbesconstelm", &[input, &reference_path]);
+    let pbes = read(input);
+    let data = pbes
+        .complete_data_specification()
+        .unwrap_or_else(|error| panic!("Failed to complete the data specification: {error}"));
+    let mut rewriter = InnermostRewriter::new(&RewriteSpecification::from_data_specification(&data));
+    let mut system = IndexedPbes::new(pbes).expect("The PBES is well formed");
+    eliminate_constant_parameters(&mut system, &mut rewriter);
+    let result = system.into_pbes();
+    let reference = read(&reference_path);
+    if constants {
+        assert!(
+            total(&reference) < total(&read(input)),
+            "pbesconstelm removes no parameters of {}",
+            input.display()
+        );
+    }
+    for ((name, kept), (other, theirs)) in parameters(&result).iter().zip(&parameters(&reference)) {
+        assert_eq!(name, other, "the equations differ");
+        assert!(
+            kept <= theirs,
+            "merc keeps {kept} parameters of {name} in {}, pbesconstelm {theirs}",
+            input.display()
+        );
+    }
+    assert_same_solution(mcrl2, input, &result, work, "constant elimination");
+}
+
+/// The PBESs of `examples/pbes` that `pbessolve` solves quickly. `pbesparelm` removes parameters
+/// of all but `c` (a: 4 to 1, alloc3: 16 to 8, b: 4 to 1, dining8: 2 to 1).
+#[test_case("a" ; "a")]
+#[test_case("alloc3" ; "alloc3")]
+#[test_case("b" ; "b")]
+#[test_case("c" ; "c")]
+#[test_case("dining8" ; "dining8")]
+#[cfg_attr(miri, ignore)] // Runs the toolset.
+fn test_mcrl2_parameter_transformations_on_examples(name: &str) {
+    let Ok(mcrl2) = std::env::var("MCRL2_PATH") else {
+        println!("Skipping test: MCRL2_PATH not set");
+        return;
+    };
+    let mcrl2 = PathBuf::from(mcrl2);
+    let work = temp_dir("test_pbes_parameters").expect("Failed to create a temporary directory");
+    let input = work.path().join("input.pbes");
+    run(
+        &mcrl2,
+        "txt2pbes",
+        &[&repository(&format!("examples/pbes/{name}.text.pbes")), &input],
+    );
+    compare(&mcrl2, &input, work.path(), false);
+}
+
+/// The PBESs of `abp` with some of its formulas. `pbesparelm` removes 3 of the 11 parameters of
+/// `nodeadlock`, and none of the others, which check that nothing is removed that is used.
+#[test_case("nodeadlock" ; "nodeadlock")]
+#[test_case("infinitely_often_lost" ; "infinitely_often_lost")]
+#[test_case("no_duplication_of_messages" ; "no_duplication_of_messages")]
+#[test_case("read_then_eventually_send_if_fair" ; "read_then_eventually_send_if_fair")]
+#[cfg_attr(miri, ignore)] // Runs the toolset.
+fn test_mcrl2_parameter_transformations_on_abp(formula: &str) {
+    let Ok(mcrl2) = std::env::var("MCRL2_PATH") else {
+        println!("Skipping test: MCRL2_PATH not set");
+        return;
+    };
+    let mcrl2 = PathBuf::from(mcrl2);
+    let work = temp_dir("test_pbes_parameters_abp").expect("Failed to create a temporary directory");
+    let lps = work.path().join("abp.lps");
+    let input = work.path().join("input.pbes");
+    run(
+        &mcrl2,
+        "mcrl22lps",
+        &[&repository("examples/mCRL2/academic/abp/abp.mcrl2"), &lps],
+    );
+    let formula = repository(&format!("examples/mCRL2/academic/abp/{formula}.mcf"));
+    let status = traced_command(
+        Command::new(mcrl2.join("lps2pbes"))
+            .arg("-f")
+            .arg(&formula)
+            .arg(&lps)
+            .arg(&input),
+    )
+    .expect("Failed to execute lps2pbes");
+    assert!(status.success(), "lps2pbes failed with status: {status}");
+    compare(&mcrl2, &input, work.path(), false);
+}
+
+/// The absence of deadlock for examples whose LPS, linearised without constant elimination
+/// (`mcrl22lps --no-constelm`), has constant parameters, which the PBES inherits.
+#[test_case("allow/allow" ; "allow")]
+#[test_case("block/block" ; "block")]
+#[test_case("dining/dining3" ; "dining3")]
+#[cfg_attr(miri, ignore)] // Runs the toolset.
+fn test_mcrl2_constant_elimination_on_pbes_with_constants(example: &str) {
+    let Ok(mcrl2) = std::env::var("MCRL2_PATH") else {
+        println!("Skipping test: MCRL2_PATH not set");
+        return;
+    };
+    let mcrl2 = PathBuf::from(mcrl2);
+    let work = temp_dir("test_pbes_constants").expect("Failed to create a temporary directory");
+    let lps = work.path().join("model.lps");
+    let formula = work.path().join("nodeadlock.mcf");
+    let input = work.path().join("input.pbes");
+    std::fs::write(&formula, "[true*]<true>true").expect("Failed to write the formula");
+    let spec = repository(&format!("examples/mCRL2/academic/{example}.mcrl2"));
+    let status = traced_command(
+        Command::new(mcrl2.join("mcrl22lps"))
+            .arg("--no-constelm")
+            .arg(&spec)
+            .arg(&lps),
+    )
+    .expect("Failed to execute mcrl22lps");
+    assert!(status.success(), "mcrl22lps failed with status: {status}");
+    let status = traced_command(
+        Command::new(mcrl2.join("lps2pbes"))
+            .arg("-f")
+            .arg(&formula)
+            .arg(&lps)
+            .arg(&input),
+    )
+    .expect("Failed to execute lps2pbes");
+    assert!(status.success(), "lps2pbes failed with status: {status}");
+    compare(&mcrl2, &input, work.path(), true);
+}
