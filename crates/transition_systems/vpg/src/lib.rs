@@ -12,21 +12,37 @@ mod solver;
 mod strategy;
 mod submap;
 mod symbolic;
-#[cfg(test)]
-mod test_backends;
 mod translate;
 mod variability_translate;
 mod variability_zielonka;
 mod verify;
 mod zielonka;
 
-pub(crate) use feature_transition_system::*;
-pub(crate) use parity_games::*;
-pub(crate) use repeat::*;
-pub(crate) use strategy::*;
-pub(crate) use submap::*;
-pub(crate) use translate::*;
-pub(crate) use zielonka::*;
+pub(crate) use feature_transition_system::FeatureTransitionSystem;
+pub(crate) use feature_transition_system::FeaturedLabel;
+pub(crate) use parity_games::AsGraph;
+pub(crate) use parity_games::Edge;
+pub(crate) use parity_games::IOError;
+pub(crate) use parity_games::Pred;
+pub(crate) use parity_games::Predecessors;
+#[cfg(test)]
+pub(crate) use parity_games::PrioSubgame;
+#[cfg(test)]
+pub(crate) use parity_games::Subgame;
+pub(crate) use parity_games::VariabilityParityGame;
+pub(crate) use parity_games::VariabilityParityGameBuilder;
+pub(crate) use parity_games::VariabilityPredecessors;
+#[cfg(test)]
+pub(crate) use parity_games::random_variability_parity_game;
+pub(crate) use parity_games::solve_solitaire_game;
+pub(crate) use repeat::Repeat;
+pub(crate) use strategy::Strat;
+pub(crate) use submap::Submap;
+pub(crate) use translate::Translation;
+pub(crate) use translate::warn_unknown_action_labels;
+pub(crate) use zielonka::check_partition;
+pub(crate) use zielonka::combine;
+pub(crate) use zielonka::x_and_not_x;
 
 pub use feature_transition_system::FeatureDiagram;
 pub use feature_transition_system::read_fts;

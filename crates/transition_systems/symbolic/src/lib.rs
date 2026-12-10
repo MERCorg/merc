@@ -19,14 +19,43 @@ mod wes_variable_order;
 mod random_symbolic_lts;
 #[cfg(test)]
 mod random_vector_set;
+#[cfg(any(test, feature = "testing"))]
+pub mod testing;
+
+pub(crate) use bdd::CubeIter;
+pub(crate) use bdd::SummandGroupBdd;
+pub(crate) use bdd::ValuesIter;
+pub(crate) use bdd::bdd_from_cube;
+pub(crate) use bdd::bdd_to_ldd;
+pub(crate) use bdd::compute_bits;
+pub(crate) use bdd::compute_highest;
+pub(crate) use bdd::compute_vars_bdd;
+pub(crate) use bdd::extend_relation;
+pub(crate) use bdd::ldd_to_bdd;
+pub(crate) use bdd::required_bits;
+pub(crate) use bdd::required_bits_64;
+pub(crate) use bdd::to_value;
+pub(crate) use dependency_graph::DependencyGraph;
+pub(crate) use dependency_graph::Relation;
+pub(crate) use ldd::BinaryLddReader;
+pub(crate) use ldd::BinaryLddWriter;
+pub(crate) use ldd::Data;
+pub(crate) use ldd::RawLddTable;
+pub(crate) use ldd::iter_nodes;
+pub(crate) use ldd::iter_right;
+pub(crate) use ldd::node_of;
+pub(crate) use ldd::relevel;
+pub(crate) use util::collect_children;
+pub(crate) use util::reduce;
+pub(crate) use util::variable_rename;
+pub(crate) use util::variable_rename_reverse;
+
 #[cfg(test)]
-mod test_backends;
-
-pub(crate) use bdd::*;
-pub(crate) use dependency_graph::*;
-pub(crate) use ldd::*;
-pub(crate) use util::*;
-
+pub(crate) use bdd::bdd_from_iter;
+#[cfg(test)]
+pub(crate) use bdd::random_bitvectors;
+#[cfg(test)]
+pub(crate) use ldd::SylvanLts;
 #[cfg(test)]
 pub(crate) use random_symbolic_lts::random_symbolic_lts;
 #[cfg(test)]
@@ -77,6 +106,7 @@ pub use ldd::LddDisplay;
 pub use ldd::LddDot;
 pub use ldd::LddOf;
 pub use ldd::LddOps;
+pub use ldd::Level;
 pub use ldd::OxiddBackend;
 pub use ldd::ReachabilityOptions;
 pub use ldd::ReachabilityResult;
@@ -96,6 +126,7 @@ pub use ldd::reachability;
 pub use ldd::reachability_with_callback;
 pub use ldd::reachability_with_options;
 pub use ldd::read_sylvan;
+pub use ldd::read_sylvan_without_copy_nodes;
 pub use ldd::read_symbolic_lts;
 pub use ldd::write_symbolic_lts;
 pub use mince_variable_order::reorder;
