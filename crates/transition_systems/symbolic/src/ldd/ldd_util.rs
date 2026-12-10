@@ -12,6 +12,7 @@ use oxidd::ldd::LDDFunction;
 use oxidd::util::AllocResult;
 use oxidd_core::LevelView;
 use rustc_hash::FxHashMap;
+use rustc_hash::FxHashSet;
 
 use crate::LddBackend;
 use crate::LddOps;
@@ -145,16 +146,40 @@ pub(crate) fn node_of(manager: &LddManager<'_>, set: &LDDFunction) -> Option<(Va
     }
 }
 
+/// Fails when `relation` contains copy nodes, see [LddOps::make_copy_node]: such a relation is not a set of
+/// vectors, so `operation` cannot enumerate it.
+pub(crate) fn reject_copy_nodes<O: LddOps + ?Sized>(
+    ops: &O,
+    relation: &O::Ldd,
+    operation: &str,
+) -> Result<(), MercError> {
+    if ops.contains_copy_nodes(relation) {
+        return Err(format!("{operation} does not support relations with copy nodes, which only Sylvan reads").into());
+    }
+    Ok(())
+}
+
+/// The index of the empty set in the binary LDD formats of merc and Sylvan.
+pub(crate) const EMPTY_SET_INDEX: usize = 0;
+
+/// The index of the set that contains only the empty vector in the binary LDD formats of merc and Sylvan.
+pub(crate) const EMPTY_VECTOR_INDEX: usize = 1;
+
+/// The index of the first inner node in the binary LDD formats of merc and Sylvan.
+pub(crate) const FIRST_NODE_INDEX: usize = 2;
+
 /// A table of LDD nodes that are read bottom-up, for example from a file, where
 /// the level of a node is not yet known.
 ///
-/// Indices 0 and 1 are the empty set and the empty vector respectively, and every
+/// Indices [EMPTY_SET_INDEX] and [EMPTY_VECTOR_INDEX] are the terminals, and every
 /// [RawLddTable::push]ed node obtains the next index. Nodes are only constructed by
 /// [RawLddTable::build], at which point their level is known. A node can be shared
 /// between LDDs whose vectors differ in length, and is then constructed once per level.
 pub struct RawLddTable<L> {
-    /// The (value, down, right) triples of the inner nodes, starting at index 2.
+    /// The (value, down, right) triples of the inner nodes, starting at index [FIRST_NODE_INDEX].
     nodes: Vec<(Value, usize, usize)>,
+    /// The indices of the copy nodes, whose value is meaningless, see [LddOps::make_copy_node].
+    copies: FxHashSet<usize>,
     cache: FxHashMap<(usize, usize), L>,
 }
 
@@ -162,6 +187,7 @@ impl<L> Default for RawLddTable<L> {
     fn default() -> Self {
         Self {
             nodes: Vec::new(),
+            copies: FxHashSet::default(),
             cache: FxHashMap::default(),
         }
     }
@@ -174,12 +200,25 @@ impl<L: Clone + Eq + Hash> RawLddTable<L> {
 
     /// Returns the number of indices in the table, including the two terminals.
     pub(crate) fn len(&self) -> usize {
-        self.nodes.len() + 2
+        self.nodes.len() + FIRST_NODE_INDEX
     }
 
     /// Returns the `(value, down, right)` triple of the inner node at `index`, which must be at least 2.
     pub(crate) fn node(&self, index: usize) -> (Value, usize, usize) {
-        self.nodes[index - 2]
+        self.nodes[index - FIRST_NODE_INDEX]
+    }
+
+    /// Returns whether the node at `index` is a copy node, see [RawLddTable::push_copy].
+    pub(crate) fn is_copy(&self, index: usize) -> bool {
+        self.copies.contains(&index)
+    }
+
+    /// Adds a copy node with the children `down` and `right`, which must be existing indices. It can only be
+    /// built by a backend that supports copy nodes, see [LddOps::make_copy_node].
+    pub fn push_copy(&mut self, down: usize, right: usize) -> Result<(), MercError> {
+        self.push(0, down, right)?;
+        self.copies.insert(self.len() - 1);
+        Ok(())
     }
 
     /// Adds the node `(value, down, right)`, where `down` and `right` must be existing indices.
@@ -212,22 +251,26 @@ impl<L: Clone + Eq + Hash> RawLddTable<L> {
         let mut current = index;
         let mut result = loop {
             match current {
-                0 => break ops.empty_set(),
-                1 => break ops.empty_vector(),
+                EMPTY_SET_INDEX => break ops.empty_set(),
+                EMPTY_VECTOR_INDEX => break ops.empty_vector(),
                 _ => {
                     if let Some(cached) = self.cache.get(&(current, level)) {
                         break cached.clone();
                     }
                     chain.push(current);
-                    current = self.nodes[current - 2].2;
+                    current = self.nodes[current - FIRST_NODE_INDEX].2;
                 }
             }
         };
 
         for index in chain.into_iter().rev() {
-            let (value, down, _) = self.nodes[index - 2];
+            let (value, down, _) = self.nodes[index - FIRST_NODE_INDEX];
             let down = self.build_at(ops, level + 1, down)?;
-            result = ops.make_node(level, value, &down, &result)?;
+            result = if self.is_copy(index) {
+                ops.make_copy_node(&down, &result)?
+            } else {
+                ops.make_node(level, value, &down, &result)?
+            };
             self.cache.insert((index, level), result.clone());
         }
 
@@ -309,9 +352,9 @@ mod tests {
     use merc_utilities::random_test;
 
     use crate::LddBackend;
+    use crate::backend_tests;
     use crate::from_iter;
     use crate::random_vector_set;
-    use crate::test_backends::backend_tests;
 
     use super::fix_element;
     use super::merge;

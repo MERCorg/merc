@@ -17,6 +17,7 @@ use crate::LddOps;
 use crate::SymbolicLTS;
 use crate::TransitionGroup;
 use crate::iter;
+use crate::ldd::ldd_util::reject_copy_nodes;
 
 /// Converts a symbolic LDD LTS to an explicit LTS.
 ///
@@ -39,6 +40,7 @@ where
     let mut write_positions = Vec::new();
 
     for group in lts.transition_groups() {
+        reject_copy_nodes(manager, group.relation(), "the conversion to an explicit LTS")?;
         let (rpos, wpos) = compute_positions::<L::Backend, _>(group);
 
         read_positions.push(rpos);
@@ -227,8 +229,8 @@ mod tests {
     use merc_utilities::test_logger;
 
     use crate::LddBackend;
+    use crate::backend_tests;
     use crate::read_symbolic_lts;
-    use crate::test_backends::backend_tests;
 
     use super::convert_symbolic_lts;
 

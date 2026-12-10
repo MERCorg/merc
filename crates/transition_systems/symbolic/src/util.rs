@@ -132,26 +132,24 @@ pub fn ldd_len(ldd: &LDDFunction, cache: &mut LddLenCache) -> SatCount {
 ///
 /// > support(f) = { x_i | exists x_0, ..., x_{i-1}, x_{i+1}, ..., x_n : f(x_0, ..., x_{i-1}, true, x_{i+1}, ..., x_n) != f(x_0, ..., x_{i-1}, false, x_{i+1}, ..., x_n) }
 ///
-/// The result is sorted, so it can serve as the variables of a function that belongs to no larger structure, for
-/// example to format it with [`FormatConfigSet`](crate::FormatConfigSet).
+/// The result is sorted in increasing variable number. A function that belongs to no larger structure has no
+/// other list of its variables, and [`FormatConfigSet`](crate::FormatConfigSet) prints one column per variable in
+/// the order given, so sorting makes that output independent of the iteration order of the internal set: the same
+/// function prints the same, between runs and between backends, which keeps logs and test output comparable.
 pub fn support<O: BddOps + ?Sized>(ops: &O, function: &O::Bdd) -> Vec<VarNo> {
-    fn visit<O: BddOps + ?Sized>(
-        ops: &O,
-        function: &O::Bdd,
-        visited: &mut HashSet<O::Bdd>,
-        result: &mut HashSet<VarNo>,
-    ) {
-        if let Some((level, high, low)) = ops.cofactors(function)
-            && visited.insert(function.clone())
+    let mut result = HashSet::new();
+    let mut visited = HashSet::new();
+    let mut stack = vec![function.clone()];
+    while let Some(function) = stack.pop() {
+        if let Some((level, high, low)) = ops.cofactors(&function)
+            && visited.insert(function)
         {
             result.insert(ops.level_to_var(level));
-            visit(ops, &high, visited, result);
-            visit(ops, &low, visited, result);
+            stack.push(high);
+            stack.push(low);
         }
     }
 
-    let mut result = HashSet::new();
-    visit(ops, function, &mut HashSet::new(), &mut result);
     let mut result: Vec<VarNo> = result.into_iter().collect();
     result.sort_unstable();
     result
@@ -424,13 +422,13 @@ mod tests {
     use crate::BddBackend;
     use crate::FormatConfigSet;
     use crate::LddBackend;
+    use crate::ldd_bdd_backend_tests;
     use crate::random_bdd;
     use crate::support;
-    use crate::test_backends::bdd_backend_tests;
     use crate::variable_rename;
     use crate::variable_rename_reverse;
 
-    bdd_backend_tests!(
+    ldd_bdd_backend_tests!(
         test_bdd_variable_rename => check_bdd_variable_rename,
         test_random_bdd_support => check_random_bdd_support,
         test_random_bdd_renaming => check_random_bdd_renaming,
@@ -438,8 +436,8 @@ mod tests {
     );
 
     /// Returns a backend with `count` variables, their numbers and their functions.
-    fn with_vars<B: BddBackend>(new_backend: fn() -> B, count: usize) -> (B, Vec<VarNo>, Vec<B::Bdd>) {
-        let backend = new_backend();
+    fn with_vars<B: BddBackend>(new_bdd_backend: fn() -> B, count: usize) -> (B, Vec<VarNo>, Vec<B::Bdd>) {
+        let backend = new_bdd_backend();
         let numbers: Vec<VarNo> = backend
             .add_vars((0..count).map(|i| format!("x{i}")).collect())
             .unwrap()
@@ -448,17 +446,17 @@ mod tests {
         (backend, numbers, vars)
     }
 
-    fn check_bdd_variable_rename<L: LddBackend, B: BddBackend>(_ldd: &L, new_backend: fn() -> B) {
-        let (backend, n, vars) = with_vars(new_backend, 3);
+    fn check_bdd_variable_rename<L: LddBackend, B: BddBackend>(_ldd: &L, new_bdd_backend: fn() -> B) {
+        let (backend, n, vars) = with_vars(new_bdd_backend, 3);
 
         let res = backend.or(&backend.and(&vars[0], &vars[1]).unwrap(), &vars[2]).unwrap();
         let subst = variable_rename(&backend, &res, &[(n[0], n[1]), (n[1], n[2])]).unwrap();
         assert!(!backend.is_false(&subst));
     }
 
-    fn check_random_bdd_support<L: LddBackend, B: BddBackend>(_ldd: &L, new_backend: fn() -> B) {
+    fn check_random_bdd_support<L: LddBackend, B: BddBackend>(_ldd: &L, new_bdd_backend: fn() -> B) {
         random_test(25, |rng| {
-            let (backend, n, vars) = with_vars(new_backend, 4);
+            let (backend, n, vars) = with_vars(new_bdd_backend, 4);
 
             let function = random_bdd(&backend, rng, &vars, 8).unwrap();
             let support = support(&backend, &function);
@@ -474,9 +472,9 @@ mod tests {
         });
     }
 
-    fn check_random_bdd_renaming<L: LddBackend, B: BddBackend>(_ldd: &L, new_backend: fn() -> B) {
+    fn check_random_bdd_renaming<L: LddBackend, B: BddBackend>(_ldd: &L, new_bdd_backend: fn() -> B) {
         random_test(25, |rng| {
-            let (backend, n, vars) = with_vars(new_backend, 4);
+            let (backend, n, vars) = with_vars(new_bdd_backend, 4);
 
             let function = random_bdd(&backend, rng, &vars, 8).unwrap();
             println!("input: {}", FormatConfigSet::new(&backend, &function, &n));
@@ -493,9 +491,9 @@ mod tests {
         });
     }
 
-    fn check_random_bdd_renaming_reverse<L: LddBackend, B: BddBackend>(_ldd: &L, new_backend: fn() -> B) {
+    fn check_random_bdd_renaming_reverse<L: LddBackend, B: BddBackend>(_ldd: &L, new_bdd_backend: fn() -> B) {
         random_test(25, |rng| {
-            let (backend, n, vars) = with_vars(new_backend, 4);
+            let (backend, n, vars) = with_vars(new_bdd_backend, 4);
 
             let function = random_bdd(&backend, rng, &vars, 8).unwrap();
             println!("input: {}", FormatConfigSet::new(&backend, &function, &n));
