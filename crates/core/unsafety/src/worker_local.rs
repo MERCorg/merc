@@ -99,8 +99,10 @@ impl<T> Drop for WorkerLocal<T> {
 #[cfg(test)]
 mod tests {
     use std::rc::Rc;
+    use std::thread;
+    use std::thread::ThreadId;
 
-    use super::*;
+    use crate::WorkerLocal;
 
     #[test]
     fn test_worker_local_per_thread() {

@@ -15,8 +15,9 @@ mod slice_dst;
 mod stable_pointer_set;
 mod worker_local;
 
-pub(crate) use erasable::*;
-pub(crate) use freelist::*;
+pub(crate) use erasable::Thin;
+pub(crate) use freelist::FreeList;
+pub(crate) use freelist::FreeListEntry;
 
 pub use block_allocator::AllocBlock;
 pub use block_allocator::BlockAllocator;

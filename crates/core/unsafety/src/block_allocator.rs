@@ -696,7 +696,12 @@ impl<T, const N: usize> Drop for Block<T, N> {
 
 #[cfg(kani)]
 mod verification {
-    use super::*;
+    use std::mem::ManuallyDrop;
+    use std::ptr::NonNull;
+
+    use super::Block;
+    use super::Entry;
+    use crate::FreeListEntry;
 
     /// `Entry<T>`'s `FreeListEntry` impl reinterprets the union's `next` variant; check that
     /// writing a next-pointer through `set_next` and reading it back through `get_next` is the
@@ -754,22 +759,17 @@ mod tests {
     use super::BlockAllocator;
     use super::BlockAllocatorSafe;
 
-    // In practice u64 is used only in tests; real clients must audit their types.
-    // SAFETY: `usize::MAX` (the sentinel) never occurs as an ordinary `usize`
-    // test value here, and `usize`'s bytes are always fully initialized.
-    unsafe impl BlockAllocatorSafe for usize {}
-
     #[test]
     #[cfg_attr(miri, ignore)]
     fn test_block_allocator() {
         random_test(100, |rng| {
-            let mut allocator: BlockAllocator<Value, 32> = BlockAllocator::new();
+            let mut allocator: BlockAllocator<NonSentinel, 32> = BlockAllocator::new();
 
             // Allocate 1000 elements and keep track of ptr to value mapping.
-            let mut allocated: Vec<(NonNull<Value>, Value)> = Vec::new();
+            let mut allocated: Vec<(NonNull<NonSentinel>, NonSentinel)> = Vec::new();
             for _ in 0..1000 {
                 let ptr = allocator.allocate_object().unwrap();
-                let value = Value(rng.random_range(0..=usize::MAX - 1));
+                let value = NonSentinel(rng.random_range(0..=usize::MAX - 1));
                 // SAFETY: `ptr` was just returned by `allocate_object` and
                 // points to a freshly-allocated, uninitialized slot exclusively
                 // owned by this test until deallocated.
@@ -806,7 +806,7 @@ mod tests {
             for _ in 0..500 {
                 let ptr = allocator.allocate_object().unwrap();
                 assert!(remaining.iter().all(|(live_ptr, _)| *live_ptr != ptr));
-                let value = Value(rng.random_range(0..=usize::MAX - 1));
+                let value = NonSentinel(rng.random_range(0..=usize::MAX - 1));
                 // SAFETY: `ptr` was just returned by `allocate_object` and
                 // points to a freshly-allocated, uninitialized slot exclusively
                 // owned by this test until deallocated.
@@ -829,20 +829,20 @@ mod tests {
 
     #[test]
     fn test_released_objects_are_reclaimed() {
-        let mut allocator: BlockAllocator<Value, 8> = BlockAllocator::new();
+        let mut allocator: BlockAllocator<NonSentinel, 8> = BlockAllocator::new();
 
         let mut live = Vec::new();
         for value in 0..64 {
             let ptr = allocator.allocate_object().unwrap();
             // SAFETY: `ptr` was just returned by `allocate_object` and is owned by this test.
-            unsafe { ptr.as_ptr().write(Value(value)) };
+            unsafe { ptr.as_ptr().write(NonSentinel(value)) };
 
             // Free every block's first half in either way, and keep its second half.
             match value % 8 {
                 // SAFETY: `ptr` was just allocated and is not used afterwards.
                 0..2 => unsafe { allocator.release_object(ptr) },
                 2..4 => allocator.deallocate_object(ptr),
-                _ => live.push((ptr, Value(value))),
+                _ => live.push((ptr, NonSentinel(value))),
             }
         }
 
@@ -854,8 +854,8 @@ mod tests {
             let ptr = allocator.allocate_object().unwrap();
             assert!(live.iter().all(|(live_ptr, _)| *live_ptr != ptr));
             // SAFETY: `ptr` was just returned by `allocate_object` and is owned by this test.
-            unsafe { ptr.as_ptr().write(Value(value)) };
-            live.push((ptr, Value(value)));
+            unsafe { ptr.as_ptr().write(NonSentinel(value)) };
+            live.push((ptr, NonSentinel(value)));
         }
 
         for (ptr, expected) in &live {
@@ -875,7 +875,7 @@ mod tests {
     #[cfg(debug_assertions)]
     #[should_panic(expected = "released twice")]
     fn test_double_release_is_detected() {
-        let allocator: BlockAllocator<Value, 8> = BlockAllocator::new();
+        let allocator: BlockAllocator<NonSentinel, 8> = BlockAllocator::new();
         let ptr = allocator.allocate_object().unwrap();
         // SAFETY: The first release is valid; the second violates the contract on purpose to
         // check that the debug assertion catches it before anything is written.
@@ -931,11 +931,14 @@ mod tests {
         }
     }
 
-    /// A value stored in the block allocator in these tests.
+    /// The payload of the allocations in these tests: a `usize` that is never `usize::MAX`.
+    ///
+    /// A plain `usize` cannot implement [BlockAllocatorSafe], since `usize::MAX` is the sentinel
+    /// that marks an entry as not free. The tests only construct values below it.
     #[derive(Debug, PartialEq, Eq, Clone, Copy)]
-    struct Value(usize);
+    struct NonSentinel(usize);
 
-    // SAFETY: `Value` is a single fully initialized `usize`, and the tests never store the sentinel
-    // `usize::MAX` in it.
-    unsafe impl BlockAllocatorSafe for Value {}
+    // SAFETY: `NonSentinel` is a single fully initialized `usize`, and the tests never store the
+    // sentinel `usize::MAX` in it.
+    unsafe impl BlockAllocatorSafe for NonSentinel {}
 }

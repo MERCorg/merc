@@ -211,10 +211,13 @@ unsafe impl Allocator for AllocCounter {
 
 #[cfg(test)]
 mod tests {
+    use std::alloc::Layout;
     use std::sync::Arc;
     use std::thread;
 
-    use super::*;
+    use allocator_api2::alloc::Allocator;
+
+    use crate::AllocCounter;
 
     #[test]
     fn test_basic_allocation_tracking() {
