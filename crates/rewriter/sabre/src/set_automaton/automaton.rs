@@ -21,6 +21,7 @@ use merc_data::DataExpressionVisitor;
 use merc_data::DataFunctionSymbol;
 use merc_data::DataVariable;
 use merc_data::MachineWordOp;
+use merc_data::free_variables;
 use merc_data::is_data_application;
 use merc_data::is_data_binder;
 use merc_data::is_data_function_symbol;
@@ -35,7 +36,6 @@ use smallvec::smallvec;
 
 use crate::rewrite_specification::RewriteSpecification;
 use crate::rewrite_specification::Rule;
-use crate::set_automaton::free_variables;
 use crate::utilities::DataPosition;
 
 use super::DotFormatter;
@@ -880,7 +880,7 @@ fn free_variables_occur_in(expr: &DataExpression, lhs_variables: &HashSet<DataVa
 /// in its left-hand side, since a match only assigns values to the left-hand side's variables.
 /// Variables bound by a binder or where clause get their value when that is evaluated instead.
 fn free_variables_occur_in_rhs(rule: &Rule) -> bool {
-    let lhs_variables: HashSet<DataVariable> = free_variables(&rule.lhs).collect();
+    let lhs_variables: HashSet<DataVariable> = free_variables(&rule.lhs).into_iter().collect();
 
     if !free_variables_occur_in(&rule.rhs, &lhs_variables, rule) {
         return false;

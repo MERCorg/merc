@@ -2,14 +2,10 @@ use std::ops::ControlFlow;
 use std::rc::Rc;
 
 use ahash::AHashSet;
-use merc_aterm::Term;
 use merc_data::DataExpression;
-use merc_data::DataExpressionRef;
 use merc_data::DataVariable;
-use merc_data::DataVariableRef;
 use merc_data::Mcrl2DataSpecification;
-use merc_data::is_data_variable;
-use merc_data::visit_data_expr;
+use merc_data::free_variables;
 use merc_enumerate::EnumerationLimits;
 use merc_enumerate::EnumerationPlans;
 use merc_enumerate::Enumerator;
@@ -25,19 +21,6 @@ use merc_sabre::RewriteEngine;
 use merc_sabre::RewriteSpecification;
 use merc_syntax::UntypedDataSpecification;
 use merc_typecheck::DataSpecification;
-use merc_utilities::Step;
-
-/// Every variable occurring free in `term`.
-fn free_variables(term: &DataExpression) -> AHashSet<DataVariable> {
-    let mut free = AHashSet::new();
-    let _: Option<()> = visit_data_expr(&term.copy(), (), |expr: &DataExpressionRef<'_>, context| {
-        if is_data_variable(expr) {
-            free.insert(DataVariableRef::from(Term::copy(expr)).protect());
-        }
-        ControlFlow::Continue(Step::Into(context))
-    });
-    free
-}
 
 /// `D`'s shape mirrors `Nat`'s (`dzero`/`dsucc`, `lt`/`eq` defined by
 /// recursion on both constructors), so it exercises the same "infinite
@@ -463,7 +446,7 @@ fn goal_on_lhs(spec: &Mcrl2DataSpecification, name: &str) -> (Vec<DataVariable>,
         .iter()
         .find(|eq| eq.lhs().data_function_symbol().name().value() == name)
         .unwrap_or_else(|| panic!("no equation for {name}"));
-    let free = free_variables(&equation.lhs().protect());
+    let free: AHashSet<DataVariable> = free_variables(&equation.lhs()).into_iter().collect();
     let vars = equation.variables().iter().filter(|v| free.contains(v)).collect();
     (vars, equation.rhs().protect())
 }

@@ -56,10 +56,16 @@ fn where_declarations<'a>(clause: ATermRef<'a>) -> Vec<(ATermRef<'a>, ATermRef<'
 ///
 /// The children of a node are the head and the arguments of an application, the body of a
 /// binder, and the values of the declarations of a where clause followed by its body. The other
-/// kinds have none, so the [Step] returned for them is ignored. The variables bound by binders
-/// and where clauses are not visited as variables, only their occurrences are, so a visitor that
-/// needs to tell bound occurrences from free ones handles [DataExpressionKind::Abstraction] and
-/// [DataExpressionKind::WhereClause] itself.
+/// kinds have none, so the [Step] returned for them is ignored.
+///
+/// The context follows the scoping of the variables. The context returned by
+/// [Step::Into] for a binder is passed to its body. For a where clause it is passed only to the
+/// body, which is in the scope of the declared variables, while the values of the declarations
+/// get the context that the where clause itself was visited with. A visitor that tells bound
+/// occurrences from free ones thus enters the scope of the bound variables in the context it
+/// returns for [DataExpressionKind::Abstraction] and [DataExpressionKind::WhereClause]. The
+/// variables bound by binders and where clauses are not visited as variables, only their
+/// occurrences are.
 pub trait DataExpressionVisitor<'a> {
     /// Threaded from a node to its children.
     type Context: Copy;
@@ -136,9 +142,9 @@ where
 {
     let mut stack: Vec<(DataExpressionRef<'a>, C)> = vec![(*expr, context)];
 
-    while let Some((expr, context)) = stack.pop() {
+    while let Some((expr, outer)) = stack.pop() {
         let kind = expr.kind();
-        let context = match visitor(&expr, &kind, context)? {
+        let context = match visitor(&expr, &kind, outer)? {
             ControlFlow::Break(result) => return Ok(Some(result)),
             ControlFlow::Continue(Step::Prune) => continue,
             ControlFlow::Continue(Step::Replace(replacement)) => match replacement {},
@@ -161,8 +167,9 @@ where
             DataExpressionKind::Abstraction(_) => stack.push((subterm(term, 2).into(), context)),
             DataExpressionKind::WhereClause(_) => {
                 stack.push((subterm(term, 0).into(), context));
+                // The values are outside the scope of the declarations.
                 for (_, value) in where_declarations(term).into_iter().rev() {
-                    stack.push((value.into(), context));
+                    stack.push((value.into(), outer));
                 }
             }
         }
@@ -389,19 +396,11 @@ pub fn free_variables_data_expression(expr: &DataExpressionRef<'_>) -> Vec<DataV
                         scope = self.bind(variable, scope);
                     }
                 }
+                // The traversal passes this scope only to the body, the values stay outside it.
                 DataExpressionKind::WhereClause(clause) => {
-                    // The declared values are in the enclosing scope, only the body is in the scope
-                    // of the declared variables, so the two are visited here with different contexts.
-                    let declarations = where_declarations(**clause);
-                    for (_, value) in &declarations {
-                        self.visit(&(*value).into(), scope);
+                    for (variable, _) in where_declarations(**clause) {
+                        scope = self.bind(variable.protect().into(), scope);
                     }
-                    let mut body_scope = scope;
-                    for (variable, _) in declarations {
-                        body_scope = self.bind(variable.protect().into(), body_scope);
-                    }
-                    self.visit(&subterm(**clause, 0).into(), body_scope);
-                    return Ok(ControlFlow::Continue(Step::Prune));
                 }
                 _ => {}
             }

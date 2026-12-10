@@ -1305,6 +1305,7 @@ dependencies = [
  "merc_macros",
  "merc_number",
  "merc_utilities",
+ "rand",
 ]
 
 [[package]]

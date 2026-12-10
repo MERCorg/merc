@@ -298,7 +298,7 @@ struct FreeVariableChecker<'c, 'a> {
     location: &'c PbesLocation,
     scopes: Scopes,
     /// The (term, scope) pairs that have been visited, since the result only depends on those.
-    seen: HashSet<(ATermRef<'a>, usize)>,
+    seen: HashSet<(DataExpressionRef<'a>, usize)>,
 }
 
 impl<'a> DataExpressionVisitor<'a> for FreeVariableChecker<'_, 'a> {
@@ -311,10 +311,13 @@ impl<'a> DataExpressionVisitor<'a> for FreeVariableChecker<'_, 'a> {
         kind: &DataExpressionKind<'a>,
         scope: usize,
     ) -> Visit<Infallible, usize, Infallible, PbesWellTypedError> {
-        let step = match kind {
+        if !self.seen.insert((kind.expr(), scope)) {
+            return Ok(ControlFlow::Continue(Step::Prune));
+        }
+
+        let scope = match kind {
             DataExpressionKind::Variable(variable) => {
-                if self.seen.insert((Term::copy(variable), scope))
-                    && !self.scopes.binds(scope, variable)
+                if !self.scopes.binds(scope, variable)
                     && !self.global_variables.iter().any(|global| global.copy() == *variable)
                 {
                     return Err(PbesWellTypedError::UndeclaredFreeVariable {
@@ -322,47 +325,24 @@ impl<'a> DataExpressionVisitor<'a> for FreeVariableChecker<'_, 'a> {
                         variable: variable.to_string(),
                     });
                 }
-                Step::Into(scope)
+                scope
             }
-            DataExpressionKind::FunctionSymbol(_) | DataExpressionKind::MachineNumber(_) => Step::Into(scope),
-            DataExpressionKind::Application(application) => self.step(Term::copy(application), scope),
-            DataExpressionKind::Abstraction(binder) => match self.step(Term::copy(binder), scope) {
-                Step::Into(scope) => Step::Into(self.scopes.push(scope, binder.variables().to_vec(), false)),
-                step => step,
-            },
+            DataExpressionKind::Abstraction(binder) => self.scopes.push(scope, binder.variables().to_vec(), false),
+            // The traversal passes this scope only to the body, the values stay outside it.
             DataExpressionKind::WhereClause(clause) => {
-                if let Step::Into(scope) = self.step(Term::copy(clause), scope) {
-                    // The traversal would visit the values of the declarations and the body in the
-                    // same scope, but only the body is in the scope of the declared variables, so
-                    // both are visited here instead.
-                    let declarations = list_elements(Term::copy(clause).arg(1));
-                    for declaration in &declarations {
-                        self.try_visit(&DataExpressionRef::from(declaration.arg(1)), scope)?;
-                    }
-
-                    let variables = declarations
-                        .iter()
-                        .map(|declaration| DataVariable::from(declaration.arg(0).protect()))
-                        .collect();
-                    let inner = self.scopes.push(scope, variables, false);
-                    self.try_visit(&DataExpressionRef::from(Term::copy(clause).arg(0)), inner)?;
-                }
-                Step::Prune
+                let variables = clause
+                    .declarations()
+                    .iter()
+                    .map(|declaration| declaration.variable().protect())
+                    .collect();
+                self.scopes.push(scope, variables, false)
             }
+            DataExpressionKind::FunctionSymbol(_)
+            | DataExpressionKind::MachineNumber(_)
+            | DataExpressionKind::Application(_) => scope,
         };
 
-        Ok(ControlFlow::Continue(step))
-    }
-}
-
-impl<'a> FreeVariableChecker<'_, 'a> {
-    /// Descends into `term` in `scope`, unless it has been visited there before.
-    fn step(&mut self, term: ATermRef<'a>, scope: usize) -> Step<Infallible, usize> {
-        if self.seen.insert((term, scope)) {
-            Step::Into(scope)
-        } else {
-            Step::Prune
-        }
+        Ok(ControlFlow::Continue(Step::Into(scope)))
     }
 }
 

@@ -20,11 +20,11 @@ use merc_data::DataFunctionSymbolRef;
 use merc_data::DataVariable;
 use merc_data::DataWhereClause;
 use merc_data::DataWhrDecl;
+use merc_data::free_variables;
 use merc_data::is_data_variable;
 use merc_utilities::debug_trace;
 
 use crate::Rule;
-use crate::set_automaton::free_variables;
 use crate::utilities::InnermostStack;
 
 use super::DataPosition;
@@ -180,7 +180,7 @@ impl TermStack {
                 DataExpressionKind::Abstraction(_) => {
                     // Closing the binder over its free variables records which variables the
                     // values are for, so they need not be computed again for every instance.
-                    let free: Vec<DataVariable> = free_variables(&term).collect();
+                    let free = free_variables(&term);
                     let template: DataExpression = DataAbstraction::new(BinderType::Lambda, &free, term.clone()).into();
                     innermost_stack.write(|write| {
                         // Safety: template is pushed into the container on the next line.

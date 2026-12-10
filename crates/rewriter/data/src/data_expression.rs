@@ -750,6 +750,19 @@ pub enum DataExpressionKind<'a> {
 }
 
 impl<'a> DataExpressionKind<'a> {
+    /// Returns the classified expression itself.
+    pub fn expr(&self) -> DataExpressionRef<'a> {
+        let term: ATermRef<'a> = match self {
+            DataExpressionKind::Variable(variable) => variable.copy().into(),
+            DataExpressionKind::FunctionSymbol(symbol) => symbol.copy().into(),
+            DataExpressionKind::Application(application) => application.copy().into(),
+            DataExpressionKind::MachineNumber(number) => number.copy().into(),
+            DataExpressionKind::Abstraction(abstraction) => abstraction.copy().into(),
+            DataExpressionKind::WhereClause(clause) => clause.copy().into(),
+        };
+        term.into()
+    }
+
     /// Returns the arguments that the head of the classified expression is applied to.
     ///     - application       f(t_0, ..., t_n) -> [t_0, ..., t_n]
     ///     - any other expression               -> []

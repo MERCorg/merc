@@ -31,9 +31,15 @@ use crate::DataExpressionRef;
 /// The children of a node are the arguments of an application (not its head), the body of a
 /// binder, and the values of the declarations of a where clause followed by its body. Variables,
 /// function symbols and machine numbers have none, so the [Step] returned for them is ignored.
-/// The variables bound by binders and where clauses are not visited as variables, only their
-/// occurrences in the body are, so a visitor that needs to tell bound occurrences from free ones
-/// handles [DataExpressionKind::Abstraction] and [DataExpressionKind::WhereClause] itself.
+///
+/// The context follows the scoping of the variables. The context returned by
+/// [Step::Into] for a binder is passed to its body. For a where clause it is passed only to the
+/// body, which is in the scope of the declared variables, while the values of the declarations
+/// get the context that the where clause itself was visited with. A visitor that tells bound
+/// occurrences from free ones thus enters the scope of the bound variables in the context it
+/// returns for [DataExpressionKind::Abstraction] and [DataExpressionKind::WhereClause]. The
+/// variables bound by binders and where clauses are not visited as variables, only their
+/// occurrences are.
 pub trait DataExpressionVisitor<'a> {
     /// Threaded from a node to its children.
     type Context: Copy;
@@ -110,9 +116,9 @@ where
 {
     let mut stack: Vec<(DataExpressionRef<'a>, C)> = vec![(expr.copy(), context)];
 
-    while let Some((expr, context)) = stack.pop() {
+    while let Some((expr, outer)) = stack.pop() {
         let kind = expr.kind();
-        let context = match visitor(&expr, &kind, context)? {
+        let context = match visitor(&expr, &kind, outer)? {
             ControlFlow::Break(result) => return Ok(Some(result)),
             ControlFlow::Continue(Step::Prune) => continue,
             ControlFlow::Continue(Step::Replace(replacement)) => match replacement {},
@@ -138,8 +144,9 @@ where
                     declarations.push(list.arg(0).arg(1));
                     list = list.arg(1);
                 }
+                // The values are outside the scope of the declarations.
                 for value in declarations.into_iter().rev() {
-                    stack.push((value.into(), context));
+                    stack.push((value.into(), outer));
                 }
             }
         }
@@ -266,6 +273,27 @@ mod tests {
                 ("b".to_string(), 1)
             ]
         );
+    }
+
+    /// The context returned for a where clause reaches its body, but not the values of its
+    /// declarations, which are outside the scope of the declared variables.
+    #[test]
+    fn test_visit_where_clause_values_get_the_outer_context() {
+        let x = DataVariable::with_sort("x", SortExpression::bool().copy());
+        let y = DataVariable::with_sort("y", SortExpression::bool().copy());
+        let clause: DataExpression = DataWhereClause::new(x.clone().into(), &[DataWhrDecl::new(x, y.into())]).into();
+
+        // The context counts the where clauses that a node is in the scope of.
+        let mut scopes = Vec::new();
+        let _: Option<()> = visit_data_expr(&clause.copy(), 0, |expr, inside| {
+            match expr.kind() {
+                DataExpressionKind::Variable(variable) => scopes.push((variable.name().to_string(), inside)),
+                DataExpressionKind::WhereClause(_) => return ControlFlow::Continue(Step::Into(inside + 1)),
+                _ => {}
+            }
+            ControlFlow::Continue(Step::Into(inside))
+        });
+        assert_eq!(scopes, [("y".to_string(), 0), ("x".to_string(), 1)]);
     }
 
     /// Binders and where clauses are traversed: their bodies and declared values are visited, the
