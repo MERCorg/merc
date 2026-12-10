@@ -243,10 +243,7 @@ fn saturation_events<L: SymbolicLPS, T: GroupLearner<L::Backend>>(
         .enumerate()
         .filter_map(|(group, (transition, relation))| {
             let top = relation.top()?;
-            let event = SaturationEvent {
-                meta: transition.meta().clone(),
-                top,
-            };
+            let event = SaturationEvent::new(transition.meta().clone(), top);
             let projection_at_top = relations
                 .projection(group)
                 .filter(|_| !transition.read_indices().is_empty())

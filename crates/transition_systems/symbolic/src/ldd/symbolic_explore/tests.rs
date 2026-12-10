@@ -25,14 +25,15 @@ use crate::SymbolicLPS;
 use crate::SymbolicLTS;
 use crate::SymbolicLts;
 use crate::Value;
+use crate::backend_tests;
 use crate::convert_symbolic_lts;
 use crate::from_iter;
 use crate::random_symbolic_lts;
 use crate::reachability_with_callback;
 use crate::reachability_with_options;
 use crate::read_sylvan;
-use crate::test_backends::backend_tests;
-use crate::test_backends::oxidd_backend;
+use crate::read_sylvan_without_copy_nodes;
+use crate::testing::oxidd_backend;
 
 /// The number of vectors in `ldd`, which is small enough for every test in this module to be exact.
 fn count<B: LddBackend>(backend: &B, ldd: &B::Ldd) -> usize {
@@ -157,8 +158,12 @@ fn assert_strategies_agree<B: LddBackend>(manager: &B, name: &str, bytes: &[u8])
 
 /// Asserts that the states found by `BreadthFirst` on the Sylvan fixture in `bytes` are exactly the
 /// reachable ones according to [assert_is_reachable_set]. Converting is far slower than exploring.
+///
+/// The conversion enumerates the relations, so it uses the fixture without copy nodes, while the exploration
+/// uses them when the backend supports them: this also checks that both readings agree.
 fn assert_fixture_is_reachable_set<B: LddBackend>(manager: &B, name: &str, bytes: &[u8]) {
-    let (lts, states) = explore_fixture(manager, bytes, ExplorationStrategy::BreadthFirst);
+    let (_, states) = explore_fixture(manager, bytes, ExplorationStrategy::BreadthFirst);
+    let lts = read_sylvan_without_copy_nodes(manager, &mut &bytes[..]).expect("Loading should work correctly");
     let lts = SylvanLtsWithStates {
         lts,
         states,

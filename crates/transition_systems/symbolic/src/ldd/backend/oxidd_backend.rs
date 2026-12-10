@@ -26,6 +26,7 @@ use crate::relevel;
 use super::BackendRelationMeta;
 use super::LddBackend;
 use super::LddOps;
+use super::Level;
 use super::ProgressCallback;
 use super::RelationCallback;
 use super::SaturationEvent;
@@ -110,7 +111,7 @@ impl LddOps for OxiddOps<'_, '_> {
         Ok(LDDFunction::diff_edge(m, 0, a.as_edge(m), b.as_edge(m))?)
     }
 
-    fn projection_meta(&self, keep: &[usize]) -> Result<LDDFunction, MercError> {
+    fn projection_meta(&self, keep: &[Level]) -> Result<LDDFunction, MercError> {
         check_levels(self.manager, keep.iter().max().map_or(0, |max| max + 1))?;
         Ok(LDDFunction::projection_meta(self.manager, &levels(keep))?)
     }
@@ -120,7 +121,7 @@ impl LddOps for OxiddOps<'_, '_> {
         Ok(LDDFunction::project_edge(m, set.as_edge(m), meta.as_edge(m))?)
     }
 
-    fn relation_meta(&self, read: &[usize], write: &[usize]) -> Result<BackendRelationMeta<LDDFunction>, MercError> {
+    fn relation_meta(&self, read: &[Level], write: &[Level]) -> Result<BackendRelationMeta<LDDFunction>, MercError> {
         check_levels(self.manager, read.iter().chain(write).max().map_or(0, |max| max + 1))?;
         let RelationMeta {
             meta,
@@ -128,11 +129,11 @@ impl LddOps for OxiddOps<'_, '_> {
             write_positions,
         } = LDDFunction::relation_meta(self.manager, &levels(read), &levels(write))?;
 
-        Ok(BackendRelationMeta {
+        Ok(BackendRelationMeta::new(
             meta,
-            read_positions: into_usize(read_positions),
-            write_positions: into_usize(write_positions),
-        })
+            into_usize(read_positions),
+            into_usize(write_positions),
+        ))
     }
 
     fn relational_successors(
@@ -184,7 +185,7 @@ impl LddOps for OxiddOps<'_, '_> {
 
     fn make_node(
         &self,
-        level: usize,
+        level: Level,
         value: Value,
         down: &LDDFunction,
         right: &LDDFunction,
@@ -203,7 +204,7 @@ impl LddOps for OxiddOps<'_, '_> {
         )?)
     }
 
-    fn relevel(&self, set: &LDDFunction, level: usize) -> Result<LDDFunction, MercError> {
+    fn relevel(&self, set: &LDDFunction, level: Level) -> Result<LDDFunction, MercError> {
         check_levels(self.manager, level + self.height(set))?;
         Ok(relevel(self.manager, set, level as LevelNo)?)
     }
@@ -275,7 +276,7 @@ impl LddOps for LDDManagerRef {
         Ok(a.diff(b)?)
     }
 
-    fn projection_meta(&self, keep: &[usize]) -> Result<LDDFunction, MercError> {
+    fn projection_meta(&self, keep: &[Level]) -> Result<LDDFunction, MercError> {
         reserve_levels(self, keep.iter().max().map_or(0, |max| max + 1));
         Ok(self.with_manager_shared(|m| LDDFunction::projection_meta(m, &levels(keep)))?)
     }
@@ -284,7 +285,7 @@ impl LddOps for LDDManagerRef {
         Ok(set.project(meta)?)
     }
 
-    fn relation_meta(&self, read: &[usize], write: &[usize]) -> Result<BackendRelationMeta<LDDFunction>, MercError> {
+    fn relation_meta(&self, read: &[Level], write: &[Level]) -> Result<BackendRelationMeta<LDDFunction>, MercError> {
         // A parameter that is both read and written takes two levels in the relation.
         reserve_levels(self, 2 * read.iter().chain(write).max().map_or(0, |max| max + 1));
         let RelationMeta {
@@ -293,11 +294,11 @@ impl LddOps for LDDManagerRef {
             write_positions,
         } = self.with_manager_shared(|m| LDDFunction::relation_meta(m, &levels(read), &levels(write)))?;
 
-        Ok(BackendRelationMeta {
+        Ok(BackendRelationMeta::new(
             meta,
-            read_positions: into_usize(read_positions),
-            write_positions: into_usize(write_positions),
-        })
+            into_usize(read_positions),
+            into_usize(write_positions),
+        ))
     }
 
     fn relational_successors(
@@ -337,7 +338,7 @@ impl LddOps for LDDManagerRef {
 
     fn make_node(
         &self,
-        level: usize,
+        level: Level,
         value: Value,
         down: &LDDFunction,
         right: &LDDFunction,
@@ -346,7 +347,7 @@ impl LddOps for LDDManagerRef {
         self.with_ops(|ops| ops.make_node(level, value, down, right))
     }
 
-    fn relevel(&self, set: &LDDFunction, level: usize) -> Result<LDDFunction, MercError> {
+    fn relevel(&self, set: &LDDFunction, level: Level) -> Result<LDDFunction, MercError> {
         reserve_levels(self, level + self.height(set));
         self.with_ops(|ops| ops.relevel(set, level))
     }

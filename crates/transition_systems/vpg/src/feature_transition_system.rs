@@ -161,8 +161,9 @@ impl<B: BddBackend> FeatureDiagram<B> {
     ///
     /// The first line is a list of variable names, separated by commas. The
     /// second line is the initial configuration, represented as a data
-    /// expression. This function adds the variables read from the first line
-    /// to the BDD manager.
+    /// expression. The variables read from the first line are added to the
+    /// backend after the variables it already has, see [`Self::variables`], so
+    /// several feature diagrams can share one backend.
     pub fn from_reader<R: Read>(backend: &B, input: R) -> Result<Self, MercError> {
         let input = BufReader::new(input);
         let mut line_iter = input.lines();
@@ -270,6 +271,7 @@ impl<L: TransitionLabel, B: BddBackend> FeaturedLabel<L, B> {
     }
 }
 
+// The backend is not part of the value of a label, and a `derive` would require `B` to implement these traits.
 impl<L: TransitionLabel, B: BddBackend> PartialEq for FeaturedLabel<L, B> {
     fn eq(&self, other: &Self) -> bool {
         (&self.label, &self.feature_expr) == (&other.label, &other.feature_expr)
@@ -371,15 +373,19 @@ impl<L: TransitionLabel, B: BddBackend> LTS for FeatureTransitionSystem<L, B> {
 #[cfg(test)]
 mod tests {
     use merc_symbolic::BddBackend;
+    use merc_symbolic::support;
 
     use crate::FeatureDiagram;
     use crate::read_fts;
-    use crate::test_backends::bdd_backend_tests;
+    use merc_symbolic::bdd_backend_tests;
 
-    bdd_backend_tests!(test_read_minepump_fts => check_read_minepump_fts);
+    bdd_backend_tests!(
+        test_read_minepump_fts => check_read_minepump_fts,
+        test_feature_diagrams_share_a_backend => check_feature_diagrams_share_a_backend,
+    );
 
-    fn check_read_minepump_fts<B: BddBackend>(new_backend: fn() -> B) {
-        let backend = &new_backend();
+    fn check_read_minepump_fts<B: BddBackend>(new_bdd_backend: fn() -> B) {
+        let backend = &new_bdd_backend();
 
         let feature_diagram = FeatureDiagram::from_reader(
             backend,
@@ -393,5 +399,37 @@ mod tests {
             feature_diagram.features,
         )
         .unwrap();
+    }
+
+    /// A second feature diagram in the same backend obtains fresh variables, and its configuration is the first
+    /// one with the variables renamed.
+    fn check_feature_diagrams_share_a_backend<B: BddBackend>(new_bdd_backend: fn() -> B) {
+        let backend = &new_bdd_backend();
+        let input = include_bytes!("../../../../examples/vpg/minepump_fts.fd") as &[u8];
+        let first = FeatureDiagram::from_reader(backend, input).unwrap();
+        let second = FeatureDiagram::from_reader(backend, input).unwrap();
+
+        assert_eq!(first.variables().len(), second.variables().len());
+        assert!(
+            first.variables().iter().all(|var| !second.variables().contains(var)),
+            "the variables of the diagrams overlap"
+        );
+        assert!(
+            support(backend, second.configuration())
+                .iter()
+                .all(|var| second.variables().contains(var)),
+            "the configuration depends on variables of the other diagram"
+        );
+
+        let first_variables = first
+            .variables()
+            .iter()
+            .map(|&var| backend.var(var))
+            .collect::<Result<Vec<_>, _>>()
+            .unwrap();
+        let renamed = backend
+            .substitute(second.configuration(), second.variables(), &first_variables)
+            .unwrap();
+        assert!(renamed == *first.configuration());
     }
 }

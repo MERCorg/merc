@@ -14,6 +14,7 @@ use merc_utilities::Timing;
 use crate::ForkJoinPool;
 use crate::GroupLearner;
 use crate::LddBackend;
+use crate::LddDisplay;
 use crate::LddOf;
 use crate::LddOps;
 use crate::SatCount;
@@ -53,7 +54,7 @@ where
     let mut complete = true;
     let mut len_cache = <<L::Backend as LddBackend>::LenCache>::default();
 
-    trace!("states = {}", storage.describe(&states));
+    trace!("states = {}", LddDisplay::new(storage, &states));
     let progress = TimeProgress::new(
         |(iteration, num_of_states)| {
             info!("explored {} state(s) after {} iteration(s)", num_of_states, iteration);
@@ -85,7 +86,7 @@ where
                 .pool()
                 .install(|| step(storage, lts, relations, &todo, options, timing, &step_progress))?;
 
-            trace!("todo1 = {}", storage.describe(&todo1));
+            trace!("todo1 = {}", LddDisplay::new(storage, &todo1));
 
             todo = timing.measure("bf_diff", || storage.difference(&todo1, &states))?;
             states = timing.measure("bf_union_states", || storage.union(&states, &todo))?;

@@ -240,8 +240,8 @@ mod tests {
     use crate::SymbolicLPS;
     use crate::SymbolicLTS;
     use crate::TransitionGroup;
+    use crate::backend_tests;
     use crate::random_symbolic_lts;
-    use crate::test_backends::backend_tests;
 
     use super::read_symbolic_lts;
     use super::write_symbolic_lts;
