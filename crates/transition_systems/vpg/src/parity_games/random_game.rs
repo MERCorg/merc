@@ -102,7 +102,7 @@ mod tests {
     use crate::PG;
     use crate::random_parity_game;
     use crate::random_variability_parity_game;
-    use crate::test_backends::bdd_backend_tests;
+    use merc_symbolic::bdd_backend_tests;
 
     #[test]
     #[cfg_attr(miri, ignore)] // bitvec does not work with miri
@@ -128,16 +128,16 @@ mod tests {
         test_random_total_variability_parity_game => check_random_total_variability_parity_game,
     );
 
-    fn check_random_variability_parity_game<B: BddBackend>(new_backend: fn() -> B) {
+    fn check_random_variability_parity_game<B: BddBackend>(new_bdd_backend: fn() -> B) {
         random_test(100, |rng| {
-            let vpg = random_variability_parity_game(&new_backend(), rng, false, 6, 5, 2, 3).unwrap();
+            let vpg = random_variability_parity_game(&new_bdd_backend(), rng, false, 6, 5, 2, 3).unwrap();
             assert_eq!(vpg.num_of_vertices(), 6);
         })
     }
 
-    fn check_random_total_variability_parity_game<B: BddBackend>(new_backend: fn() -> B) {
+    fn check_random_total_variability_parity_game<B: BddBackend>(new_bdd_backend: fn() -> B) {
         random_test(100, |rng| {
-            let vpg = random_variability_parity_game(&new_backend(), rng, true, 6, 5, 2, 3).unwrap();
+            let vpg = random_variability_parity_game(&new_bdd_backend(), rng, true, 6, 5, 2, 3).unwrap();
             assert!(
                 vpg.num_of_vertices() >= 6 && vpg.num_of_vertices() <= 8,
                 "At least 6 vertices, with 2 additional vertices for totality"

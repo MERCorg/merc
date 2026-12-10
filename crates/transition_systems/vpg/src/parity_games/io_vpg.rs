@@ -251,13 +251,13 @@ mod tests {
 
     use super::PG;
     use super::read_vpg;
-    use crate::test_backends::bdd_backend_tests;
+    use merc_symbolic::bdd_backend_tests;
 
     bdd_backend_tests!(test_read_vpg => check_read_vpg);
 
-    fn check_read_vpg<B: BddBackend>(new_backend: fn() -> B) {
+    fn check_read_vpg<B: BddBackend>(new_bdd_backend: fn() -> B) {
         let parity_game = read_vpg(
-            &new_backend(),
+            &new_bdd_backend(),
             include_bytes!("../../../../../examples/vpg/example.vpg") as &[u8],
         )
         .unwrap();

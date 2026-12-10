@@ -20,6 +20,8 @@ sylvan = ["dep:merc_sylvan"]
 clap = ["dep:clap"]
 # Enables keeping track of various performance metrics.
 metrics = ["oxidd/statistics"]
+# Exposes the `testing` module and its test macros, for the tests of other crates.
+testing = []
 
 [dependencies]
 merc_aterm.workspace = true

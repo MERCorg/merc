@@ -2,6 +2,7 @@
 //! operation on plain sets of vectors, so the backends are also checked against each other.
 
 use std::collections::BTreeSet;
+use std::collections::VecDeque;
 
 use rand::RngExt;
 use rand::rngs::StdRng;
@@ -16,9 +17,9 @@ use crate::ReachabilityOptions;
 use crate::SymbolicLPS;
 use crate::TransitionGroup;
 use crate::reachability_with_options;
-use crate::test_backends::oxidd_backend;
+use crate::testing::oxidd_backend;
 #[cfg(feature = "sylvan")]
-use crate::test_backends::sylvan_backend;
+use crate::testing::sylvan_backend;
 use merc_utilities::Timing;
 
 use super::Value;
@@ -84,6 +85,26 @@ fn model_successors(set: &Model, relation: &Model, read: &[usize], write: &[usiz
         }
     }
     result
+}
+
+/// Returns the states reachable from `initial` and the deadlocks among them, by a breadth-first search over
+/// the individual states.
+fn naive_reachable(initial: &Model, successors: impl Fn(&[Value]) -> Model) -> (Model, Model) {
+    let mut reachable = initial.clone();
+    let mut deadlocks = Model::new();
+    let mut queue: VecDeque<Vec<Value>> = initial.iter().cloned().collect();
+    while let Some(state) = queue.pop_front() {
+        let next = successors(&state);
+        if next.is_empty() {
+            deadlocks.insert(state);
+        }
+        for target in next {
+            if reachable.insert(target.clone()) {
+                queue.push_back(target);
+            }
+        }
+    }
+    (reachable, deadlocks)
 }
 
 fn random_positions(rng: &mut StdRng) -> Vec<usize> {
@@ -330,26 +351,13 @@ fn check_explorer<B: LddBackend>(backend: &B, iterations: usize) {
             groups,
         };
 
-        let mut expected = initial_model;
-        let mut todo = expected.clone();
-        while !todo.is_empty() {
-            let mut next = Model::new();
-            for (relation, read_positions, write_positions) in &models {
-                next.extend(model_successors(&todo, relation, read_positions, write_positions));
-            }
-            todo = next.difference(&expected).cloned().collect();
-            expected.extend(todo.iter().cloned());
-        }
-        let deadlocks: Model = expected
-            .iter()
-            .filter(|state| {
-                let single: Model = std::iter::once((*state).clone()).collect();
-                models
-                    .iter()
-                    .all(|(relation, read, write)| model_successors(&single, relation, read, write).is_empty())
-            })
-            .cloned()
-            .collect();
+        let (expected, deadlocks) = naive_reachable(&initial_model, |state| {
+            let single: Model = std::iter::once(state.to_vec()).collect();
+            models
+                .iter()
+                .flat_map(|(relation, read, write)| model_successors(&single, relation, read, write))
+                .collect()
+        });
 
         let saturation = backend.supports_saturation().then_some(ExplorationStrategy::Saturation);
         for strategy in [

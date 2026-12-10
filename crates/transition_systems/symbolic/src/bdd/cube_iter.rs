@@ -218,17 +218,17 @@ mod tests {
     use crate::FormatConfig;
     use crate::LddBackend;
     use crate::bdd_from_iter;
+    use crate::ldd_bdd_backend_tests;
     use crate::random_bitvectors;
-    use crate::test_backends::bdd_backend_tests;
 
-    bdd_backend_tests!(
+    ldd_bdd_backend_tests!(
         test_random_cube_iter_all => check_random_cube_iter_all,
         test_random_cube_iter => check_random_cube_iter,
     );
 
     /// Returns a backend with five variables, their numbers and their functions.
-    fn with_vars<B: BddBackend>(new_backend: fn() -> B) -> (B, Vec<VarNo>, Vec<B::Bdd>) {
-        let backend = new_backend();
+    fn with_vars<B: BddBackend>(new_bdd_backend: fn() -> B) -> (B, Vec<VarNo>, Vec<B::Bdd>) {
+        let backend = new_bdd_backend();
         let numbers: Vec<VarNo> = backend
             .add_vars((0..5).map(|i| format!("x{i}")).collect())
             .unwrap()
@@ -237,9 +237,9 @@ mod tests {
         (backend, numbers, variables)
     }
 
-    fn check_random_cube_iter_all<L: LddBackend, B: BddBackend>(_ldd: &L, new_backend: fn() -> B) {
+    fn check_random_cube_iter_all<L: LddBackend, B: BddBackend>(_ldd: &L, new_bdd_backend: fn() -> B) {
         random_test(100, |rng| {
-            let (backend, numbers, variables) = with_vars(new_backend);
+            let (backend, numbers, variables) = with_vars(new_bdd_backend);
             let set = random_bitvectors(rng, 5, 20);
             println!("Set: {:?}", set.iter().format_with(", ", |v, f| f(&FormatConfig(v))));
 
@@ -270,9 +270,9 @@ mod tests {
         })
     }
 
-    fn check_random_cube_iter<L: LddBackend, B: BddBackend>(_ldd: &L, new_backend: fn() -> B) {
+    fn check_random_cube_iter<L: LddBackend, B: BddBackend>(_ldd: &L, new_bdd_backend: fn() -> B) {
         random_test(100, |rng| {
-            let (backend, numbers, variables) = with_vars(new_backend);
+            let (backend, numbers, variables) = with_vars(new_bdd_backend);
             let set = random_bitvectors(rng, 5, 20);
             println!("Set: {:?}", set.iter().format_with(", ", |v, f| f(&FormatConfig(v))));
 

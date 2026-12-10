@@ -18,7 +18,7 @@ workspace = true
 [features]
 clap = ["dep:clap"]
 # Also run the symbolic solver tests on Sylvan.
-sylvan = ["merc_symbolic/sylvan", "dep:merc_sylvan"]
+sylvan = ["merc_symbolic/sylvan"]
 
 [dependencies]
 merc_collections.workspace = true
@@ -43,9 +43,9 @@ streaming-iterator.workspace = true
 thiserror.workspace = true
 
 clap = { workspace = true, optional = true }
-merc_sylvan = { workspace = true, optional = true }
 
 [dev-dependencies]
+merc_symbolic = { workspace = true, features = ["testing"] }
 merc_reduction.workspace = true
 merc_refinement.workspace = true
 merc_syntax = { workspace = true, features = ["counter-example"] }

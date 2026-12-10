@@ -722,7 +722,7 @@ struct ExploreSymbolic<'a> {
 impl WithBackend for ExploreSymbolic<'_> {
     type Output = ();
 
-    fn run<L: LddBackend, B: BddBackend>(self, storage: &L, _new_bdd: &dyn Fn() -> B) -> Result<(), MercError> {
+    fn run<L: LddBackend, B: BddBackend>(self, storage: &L, _new_bdd_backend: &dyn Fn() -> B) -> Result<(), MercError> {
         let states = explore_pbes_symbolic(
             storage,
             self.srf_pbes,
@@ -777,7 +777,7 @@ struct SolveSymbolic<'a> {
 impl WithBackend for SolveSymbolic<'_> {
     type Output = ();
 
-    fn run<L: LddBackend, B: BddBackend>(self, storage: &L, _new_bdd: &dyn Fn() -> B) -> Result<(), MercError> {
+    fn run<L: LddBackend, B: BddBackend>(self, storage: &L, _new_bdd_backend: &dyn Fn() -> B) -> Result<(), MercError> {
         let SolveSymbolic {
             args,
             srf_pbes,

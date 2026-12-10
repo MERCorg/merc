@@ -260,16 +260,16 @@ struct RunCommand<'a> {
 impl WithBddBackend for RunCommand<'_> {
     type Output = ();
 
-    fn run<B: BddBackend>(self, new_bdd: &dyn Fn() -> B) -> Result<(), MercError> {
+    fn run<B: BddBackend>(self, new_bdd_backend: &dyn Fn() -> B) -> Result<(), MercError> {
         let timing = self.timing;
         match self.command {
-            Commands::Solve(args) => handle_solve(new_bdd, args, timing),
-            Commands::Reachable(args) => handle_reachable(new_bdd, args, timing),
-            Commands::Project(args) => handle_project_fts(&new_bdd(), args, timing),
-            Commands::ProjectVpg(args) => handle_project_vpg(&new_bdd(), args, timing),
+            Commands::Solve(args) => handle_solve(new_bdd_backend, args, timing),
+            Commands::Reachable(args) => handle_reachable(new_bdd_backend, args, timing),
+            Commands::Project(args) => handle_project_fts(&new_bdd_backend(), args, timing),
+            Commands::ProjectVpg(args) => handle_project_vpg(&new_bdd_backend(), args, timing),
             Commands::Translate(args) => handle_translate(args),
-            Commands::TranslateVpg(args) => handle_translate_vpg(&new_bdd(), args),
-            Commands::Display(args) => handle_display(new_bdd, args, timing),
+            Commands::TranslateVpg(args) => handle_translate_vpg(&new_bdd_backend(), args),
+            Commands::Display(args) => handle_display(new_bdd_backend, args, timing),
         }
     }
 }
@@ -280,7 +280,7 @@ impl WithBddBackend for RunCommand<'_> {
 /// based on the provided format or filename extension, then solves it using
 /// Zielonka's algorithm.
 fn handle_solve<B: BddBackend>(
-    new_bdd: &dyn Fn() -> B,
+    new_bdd_backend: &dyn Fn() -> B,
     args: &SolveArgs,
     timing: &mut Timing,
 ) -> Result<(), MercError> {
@@ -314,7 +314,7 @@ fn handle_solve<B: BddBackend>(
         }
     } else {
         // Read and solve a variability parity game.
-        let backend = new_bdd();
+        let backend = new_bdd_backend();
 
         let game = timing.measure("read_vpg", || -> Result<_, MercError> { read_vpg(&backend, &mut file) })?;
 
@@ -395,7 +395,7 @@ fn handle_solve<B: BddBackend>(
 /// Reads a PG or VPG, computes its reachable part, and writes it to `output`.
 /// Also logs the vertex index mapping to aid inspection.
 fn handle_reachable<B: BddBackend>(
-    new_bdd: &dyn Fn() -> B,
+    new_bdd_backend: &dyn Fn() -> B,
     args: &ReachableArgs,
     timing: &mut Timing,
 ) -> Result<(), MercError> {
@@ -418,7 +418,7 @@ fn handle_reachable<B: BddBackend>(
             write_pg(&mut output_file, &reachable_game)?;
         }
         ParityGameFormat::VPG => {
-            let backend = new_bdd();
+            let backend = new_bdd_backend();
 
             let game = timing.measure("read_vpg", || read_vpg(&backend, &mut file))?;
             let (reachable_game, mapping) = timing.measure("compute_reachable_vpg", || compute_reachable(&game));
@@ -628,7 +628,7 @@ fn handle_translate_vpg<B: BddBackend>(backend: &B, args: &TranslateVpgArgs) -> 
 /// Reads a PG or VPG and writes a Graphviz `.dot` representation to `output`.
 /// If the `dot` tool is available, also generates a PDF (`output.pdf`).
 fn handle_display<B: BddBackend>(
-    new_bdd: &dyn Fn() -> B,
+    new_bdd_backend: &dyn Fn() -> B,
     args: &DisplayArgs,
     timing: &mut Timing,
 ) -> Result<(), MercError> {
@@ -645,7 +645,7 @@ fn handle_display<B: BddBackend>(
         write!(&mut output_file, "{}", PgDot::new(&game))?;
     } else {
         // Read and display a variability parity game.
-        let backend = new_bdd();
+        let backend = new_bdd_backend();
 
         let game = timing.measure("read_vpg", || read_vpg(&backend, &mut file))?;
 

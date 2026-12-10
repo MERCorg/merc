@@ -248,15 +248,15 @@ struct RunCommand<'a> {
 impl WithBackend for RunCommand<'_> {
     type Output = ();
 
-    fn run<L: LddBackend, B: BddBackend>(self, storage: &L, new_bdd: &dyn Fn() -> B) -> Result<(), MercError> {
+    fn run<L: LddBackend, B: BddBackend>(self, storage: &L, new_bdd_backend: &dyn Fn() -> B) -> Result<(), MercError> {
         let timing = self.timing;
         match self.command {
             Commands::Info(args) => handle_info(storage, args, timing),
             Commands::Reachability(args) => handle_reachability(storage, args, timing),
-            Commands::ReachabilityBdd(args) => handle_reachability_bdd(storage, &new_bdd(), args, timing),
+            Commands::ReachabilityBdd(args) => handle_reachability_bdd(storage, &new_bdd_backend(), args, timing),
             Commands::Reorder(args) => handle_reorder(args, timing),
             Commands::Convert(args) => handle_convert(storage, args, timing),
-            Commands::Reduce(args) => handle_reduce(storage, &new_bdd(), args, timing),
+            Commands::Reduce(args) => handle_reduce(storage, &new_bdd_backend(), args, timing),
         }
     }
 }

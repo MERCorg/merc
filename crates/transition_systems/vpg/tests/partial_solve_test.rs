@@ -1,8 +1,6 @@
 use rand::RngExt;
 use rand::SeedableRng;
 
-mod backends;
-
 use merc_io::DumpFiles;
 use merc_symbolic::LddBackend;
 use merc_utilities::random_test;
@@ -513,7 +511,7 @@ fn check_detect_fatal_attractors_finds_the_fixture_cycle<B: LddBackend>(manager:
     }
 }
 
-backends::backend_tests!(
+merc_symbolic::backend_tests!(
     test_partial_solve_is_sound => check_partial_solve_is_sound,
     test_cycle_detectors_are_sound => check_cycle_detectors_are_sound,
     test_partial_solving_is_sound_with_incomplete_vertices => check_partial_solving_is_sound_with_incomplete_vertices,

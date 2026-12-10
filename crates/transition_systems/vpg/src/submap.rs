@@ -184,12 +184,12 @@ mod tests {
 
     use crate::Submap;
     use crate::VertexIndex;
-    use crate::test_backends::bdd_backend_tests;
+    use merc_symbolic::bdd_backend_tests;
 
     bdd_backend_tests!(test_submap => check_submap);
 
-    fn check_submap<B: BddBackend>(new_backend: fn() -> B) {
-        let backend = &new_backend();
+    fn check_submap<B: BddBackend>(new_bdd_backend: fn() -> B) {
+        let backend = &new_bdd_backend();
         let vars = backend.add_vars(vec!["a".into(), "b".into(), "c".into()]).unwrap();
         let a = backend.var(vars.start).unwrap();
 

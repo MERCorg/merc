@@ -440,7 +440,7 @@ mod tests {
     use crate::Priority;
     use crate::VariabilityParityGameBuilder;
     use crate::VertexIndex;
-    use crate::test_backends::bdd_backend_tests;
+    use merc_symbolic::bdd_backend_tests;
 
     #[test]
     #[cfg_attr(miri, ignore)] // bitvec is incompatible with miri.
@@ -474,8 +474,8 @@ mod tests {
         test_variability_remove_duplicates_merges_configurations => check_variability_remove_duplicates_merges_configurations,
     );
 
-    fn check_random_variability_remove_duplicates<B: BddBackend>(new_backend: fn() -> B) {
-        let backend = &new_backend();
+    fn check_random_variability_remove_duplicates<B: BddBackend>(new_bdd_backend: fn() -> B) {
+        let backend = &new_bdd_backend();
         let numbers: Vec<VarNo> = backend
             .add_vars(vec!["a".into(), "b".into(), "c".into()])
             .unwrap()
@@ -512,8 +512,8 @@ mod tests {
 
     /// Deterministic check that duplicate edges are actually *merged* (BDD `or`),
     /// not just deduplicated down to an arbitrary survivor.
-    fn check_variability_remove_duplicates_merges_configurations<B: BddBackend>(new_backend: fn() -> B) {
-        let backend = &new_backend();
+    fn check_variability_remove_duplicates_merges_configurations<B: BddBackend>(new_bdd_backend: fn() -> B) {
+        let backend = &new_bdd_backend();
         let vars = backend.add_vars(vec!["a".into(), "b".into()]).unwrap();
         let a = backend.var(vars.start).unwrap();
         let b = backend.var(vars.start + 1).unwrap();

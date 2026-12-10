@@ -1,7 +1,5 @@
 use rand::RngExt;
 
-mod backends;
-
 use merc_io::DumpFiles;
 use merc_symbolic::LddBackend;
 use merc_utilities::random_test;
@@ -137,7 +135,7 @@ fn check_attractor_naive_matches_attractor<B: LddBackend>(manager: &B) {
     });
 }
 
-backends::backend_tests!(
+merc_symbolic::backend_tests!(
     test_random_symbolic_game_round_trip => check_random_symbolic_game_round_trip,
     test_random_symbolic_game_sinks_match_explicit_deadlocks => check_random_symbolic_game_sinks_match_explicit_deadlocks,
     test_attractor_naive_matches_attractor => check_attractor_naive_matches_attractor,
