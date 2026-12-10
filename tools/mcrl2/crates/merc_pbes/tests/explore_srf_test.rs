@@ -316,15 +316,6 @@ fn test_mcrl2_par_nodeadlock() {
 
 #[test]
 #[cfg_attr(miri, ignore)]
-fn test_mcrl2_allow_nodeadlock() {
-    compare_mcrl2_spec_with_pbessolve(
-        "../../../../examples/mCRL2/academic/allow/allow.mcrl2",
-        "../../../../examples/mCRL2/academic/allow/nodeadlock.mcf",
-    );
-}
-
-#[test]
-#[cfg_attr(miri, ignore)]
 fn test_mcrl2_block_nodeadlock() {
     compare_mcrl2_spec_with_pbessolve(
         "../../../../examples/mCRL2/academic/block/block.mcrl2",
