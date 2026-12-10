@@ -2,17 +2,22 @@
 //! state space exploration.
 
 mod complete_data_specification;
+mod eliminate_constant_parameters;
 mod instantiate_global_variables;
 mod map_summand;
 mod normalise_sorts;
 mod one_point_rule_rewrite;
 mod order_summand_variables;
+mod parameterised_system;
 mod preprocess;
+mod remove_unused_parameters;
+mod remove_unused_variables;
 mod replace_constants_by_variables;
 mod representative_generator;
 mod resolve_name_clashes;
 
 pub use complete_data_specification::complete_data_specification;
+pub use eliminate_constant_parameters::eliminate_constant_parameters;
 pub use instantiate_global_variables::instantiate_global_variables;
 pub use normalise_sorts::normalise_sorts;
 pub use one_point_rule_rewrite::OnePointEliminations;
@@ -23,5 +28,8 @@ pub use preprocess::DEFAULT_PREPROCESSING;
 pub use preprocess::LpsTransformation;
 pub use preprocess::TransformedLps;
 pub use preprocess::preprocess;
+pub use remove_unused_parameters::remove_unused_parameters;
+pub use remove_unused_variables::remove_unused_global_variables;
+pub use remove_unused_variables::remove_unused_summation_variables;
 pub use replace_constants_by_variables::replace_constants_by_variables;
 pub use resolve_name_clashes::resolve_name_clashes;

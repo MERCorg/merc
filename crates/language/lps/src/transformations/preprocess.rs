@@ -9,10 +9,14 @@ use merc_utilities::MercError;
 use crate::LinearProcessSpecification;
 use crate::transformations::OnePointEliminations;
 use crate::transformations::complete_data_specification;
+use crate::transformations::eliminate_constant_parameters;
 use crate::transformations::instantiate_global_variables;
 use crate::transformations::normalise_sorts;
 use crate::transformations::one_point_rule_rewrite;
 use crate::transformations::order_summand_variables;
+use crate::transformations::remove_unused_global_variables;
+use crate::transformations::remove_unused_parameters;
+use crate::transformations::remove_unused_summation_variables;
 use crate::transformations::replace_constants_by_variables;
 use crate::transformations::resolve_name_clashes;
 
@@ -33,6 +37,18 @@ pub enum LpsTransformation {
 
     /// Replaces closed subterms by variables, so that these are only rewritten once.
     ReplaceConstantsByVariables,
+
+    /// Removes the summation variables that do not occur in their summand.
+    RemoveUnusedSummationVariables,
+
+    /// Removes the global variables that do not occur in the LPS.
+    RemoveUnusedGlobalVariables,
+
+    /// Removes the process parameters that keep their initial value.
+    EliminateConstantParameters,
+
+    /// Removes the process parameters that do not influence the behaviour.
+    RemoveUnusedParameters,
 }
 
 /// The transformations that the exploration tools of the mCRL2 toolset apply before exploring an
@@ -62,6 +78,16 @@ pub enum AppliedTransformation {
         /// The normal forms of the variables that were introduced.
         assignments: VecSubstitution,
     },
+    RemoveUnusedSummationVariables,
+    RemoveUnusedGlobalVariables,
+    EliminateConstantParameters {
+        /// The eliminated process parameters and their values.
+        assignments: VecSubstitution,
+    },
+    RemoveUnusedParameters {
+        /// The removed process parameters.
+        removed: Vec<DataVariable>,
+    },
 }
 
 impl AppliedTransformation {
@@ -73,6 +99,10 @@ impl AppliedTransformation {
             AppliedTransformation::ResolveNameClashes { .. } => LpsTransformation::ResolveNameClashes,
             AppliedTransformation::OnePointRuleRewrite(_) => LpsTransformation::OnePointRuleRewrite,
             AppliedTransformation::ReplaceConstantsByVariables { .. } => LpsTransformation::ReplaceConstantsByVariables,
+            AppliedTransformation::RemoveUnusedSummationVariables => LpsTransformation::RemoveUnusedSummationVariables,
+            AppliedTransformation::RemoveUnusedGlobalVariables => LpsTransformation::RemoveUnusedGlobalVariables,
+            AppliedTransformation::EliminateConstantParameters { .. } => LpsTransformation::EliminateConstantParameters,
+            AppliedTransformation::RemoveUnusedParameters { .. } => LpsTransformation::RemoveUnusedParameters,
         }
     }
 }
@@ -92,15 +122,31 @@ pub struct TransformedLps {
     transformations: Vec<AppliedTransformation>,
 }
 
+/// The rewriter in `engine`, which is built for `data_specification` with `kind` when there is
+/// none yet.
+fn cached_engine<'a>(
+    engine: &'a mut Option<DataRewriter>,
+    kind: Rewriter,
+    data_specification: &Mcrl2DataSpecification,
+) -> &'a mut DataRewriter {
+    engine.get_or_insert_with(|| {
+        DataRewriter::new(kind, &RewriteSpecification::from_data_specification(data_specification))
+    })
+}
+
 /// Applies the given `transformations` in order, see [DEFAULT_PREPROCESSING] for the usual ones.
 ///
 /// # Errors
 ///
 /// Fails when one of the `transformations` fails, see [TransformedLps::transform].
 pub fn preprocess(lps: TransformedLps, transformations: &[LpsTransformation]) -> Result<TransformedLps, MercError> {
-    transformations
-        .iter()
-        .try_fold(lps, |lps, &transformation| lps.transform(transformation))
+    // The rewriter is built by the first transformation that rewrites and used by the later ones,
+    // since the data specification does not change. It is not kept in the [TransformedLps], which
+    // must be `Sync` for the parallel exploration, and a rewriter is not.
+    let mut engine = None;
+    transformations.iter().try_fold(lps, |lps, &transformation| {
+        lps.transform_with(transformation, &mut engine)
+    })
 }
 
 impl TransformedLps {
@@ -132,6 +178,12 @@ impl TransformedLps {
     ///
     /// Fails when a global variable has a sort without a representative.
     pub fn transform(self, kind: LpsTransformation) -> Result<Self, MercError> {
+        self.transform_with(kind, &mut None)
+    }
+
+    /// As [TransformedLps::transform], but the rewriter is taken from `cached`, or built and stored
+    /// there when it is `None`. The rewriter in `cached` must be the one for this LPS.
+    fn transform_with(self, kind: LpsTransformation, cached: &mut Option<DataRewriter>) -> Result<Self, MercError> {
         let TransformedLps {
             lps,
             data_specification,
@@ -153,15 +205,31 @@ impl TransformedLps {
                 (lps, AppliedTransformation::ResolveNameClashes { renamings })
             }
             LpsTransformation::OnePointRuleRewrite => {
-                let specification = RewriteSpecification::from_data_specification(&data_specification);
-                let (lps, eliminations) = one_point_rule_rewrite(lps, &mut DataRewriter::new(rewriter, &specification));
+                let (lps, eliminations) =
+                    one_point_rule_rewrite(lps, cached_engine(cached, rewriter, &data_specification));
                 (lps, AppliedTransformation::OnePointRuleRewrite(eliminations))
             }
             LpsTransformation::ReplaceConstantsByVariables => {
-                let specification = RewriteSpecification::from_data_specification(&data_specification);
                 let (lps, assignments) =
-                    replace_constants_by_variables(lps, &mut DataRewriter::new(rewriter, &specification));
+                    replace_constants_by_variables(lps, cached_engine(cached, rewriter, &data_specification));
                 (lps, AppliedTransformation::ReplaceConstantsByVariables { assignments })
+            }
+            LpsTransformation::RemoveUnusedSummationVariables => (
+                remove_unused_summation_variables(lps),
+                AppliedTransformation::RemoveUnusedSummationVariables,
+            ),
+            LpsTransformation::RemoveUnusedGlobalVariables => (
+                remove_unused_global_variables(lps),
+                AppliedTransformation::RemoveUnusedGlobalVariables,
+            ),
+            LpsTransformation::EliminateConstantParameters => {
+                let (lps, assignments) =
+                    eliminate_constant_parameters(lps, cached_engine(cached, rewriter, &data_specification));
+                (lps, AppliedTransformation::EliminateConstantParameters { assignments })
+            }
+            LpsTransformation::RemoveUnusedParameters => {
+                let (lps, removed) = remove_unused_parameters(lps);
+                (lps, AppliedTransformation::RemoveUnusedParameters { removed })
             }
         };
 
