@@ -332,28 +332,19 @@ fn single_summand(
     summand: (Vec<DataVariable>, DataExpression, Option<DataExpression>),
     initial: DataExpression,
 ) -> LinearProcessSpecification {
-    let label = ActionLabel {
-        name: ATermString::new("a"),
-        sorts: Vec::new(),
-    };
+    let label = ActionLabel::new(ATermString::new("a"), Vec::new());
     let (summation_variables, condition, value) = summand;
     LinearProcessSpecification {
         data_specification,
         action_labels: vec![label.clone()],
         global_variables: Vec::new(),
         process_parameters: vec![parameter],
-        action_summands: vec![ActionSummand {
+        action_summands: vec![ActionSummand::new(
             summation_variables,
             condition,
-            action: MultiAction {
-                actions: vec![Action {
-                    label,
-                    arguments: Vec::new(),
-                }],
-                time: None,
-            },
-            next_state: vec![value],
-        }],
+            MultiAction::untimed(vec![Action::new(label, Vec::new())]),
+            vec![value],
+        )],
         deadlock_summands: Vec::new(),
         initial_state: vec![initial],
     }

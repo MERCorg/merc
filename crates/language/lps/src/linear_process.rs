@@ -58,6 +58,55 @@ pub struct ActionSummand {
     pub next_state: Vec<Option<DataExpression>>,
 }
 
+impl ActionLabel {
+    /// The label `name: sorts₁ # … # sortsₙ`.
+    pub fn new(name: ATermString, sorts: Vec<SortExpression>) -> Self {
+        Self { name, sorts }
+    }
+}
+
+impl Action {
+    /// The action `label(arguments)`, whose arguments must match the sorts of `label`.
+    pub fn new(label: ActionLabel, arguments: Vec<DataExpression>) -> Self {
+        debug_assert_eq!(
+            label.sorts.len(),
+            arguments.len(),
+            "the action {} has the wrong number of arguments",
+            label.name
+        );
+        Self { label, arguments }
+    }
+}
+
+impl MultiAction {
+    /// The multi-action `actions₁ | … | actionsₙ`, at `time` when it is given.
+    pub fn new(actions: Vec<Action>, time: Option<DataExpression>) -> Self {
+        Self { actions, time }
+    }
+
+    /// The untimed multi-action `actions₁ | … | actionsₙ`.
+    pub fn untimed(actions: Vec<Action>) -> Self {
+        Self::new(actions, None)
+    }
+}
+
+impl ActionSummand {
+    /// The summand `Σ summation_variables . condition → action . P(next_state)`.
+    pub fn new(
+        summation_variables: Vec<DataVariable>,
+        condition: DataExpression,
+        action: MultiAction,
+        next_state: Vec<Option<DataExpression>>,
+    ) -> Self {
+        Self {
+            summation_variables,
+            condition,
+            action,
+            next_state,
+        }
+    }
+}
+
 /// A deadlock summand `Σ d: D . c → δ`, optionally at time `t`. It only restricts the passing of
 /// time, and has no effect on the state space.
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]

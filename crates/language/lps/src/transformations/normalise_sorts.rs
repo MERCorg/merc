@@ -40,9 +40,11 @@ pub fn normalise_sorts(lps: &LinearProcessSpecification) -> LinearProcessSpecifi
         expansions,
         context: RefCell::new(ApplyContext::new()),
     };
-    let label = |label: &ActionLabel| ActionLabel {
-        name: label.name.clone(),
-        sorts: label.sorts.iter().map(|sort| normaliser.apply(sort)).collect(),
+    let label = |label: &ActionLabel| {
+        ActionLabel::new(
+            label.name.clone(),
+            label.sorts.iter().map(|sort| normaliser.apply(sort)).collect(),
+        )
     };
 
     let data = &lps.data_specification;
@@ -77,34 +79,38 @@ pub fn normalise_sorts(lps: &LinearProcessSpecification) -> LinearProcessSpecifi
         action_summands: lps
             .action_summands
             .iter()
-            .map(|summand| ActionSummand {
-                summation_variables: summand
-                    .summation_variables
-                    .iter()
-                    .map(|variable| normaliser.apply(variable))
-                    .collect(),
-                condition: normaliser.apply(&summand.condition),
-                action: MultiAction {
-                    actions: summand
-                        .action
-                        .actions
+            .map(|summand| {
+                ActionSummand::new(
+                    summand
+                        .summation_variables
                         .iter()
-                        .map(|action| Action {
-                            label: label(&action.label),
-                            arguments: action
-                                .arguments
-                                .iter()
-                                .map(|argument| normaliser.apply(argument))
-                                .collect(),
-                        })
+                        .map(|variable| normaliser.apply(variable))
                         .collect(),
-                    time: summand.action.time.as_ref().map(|time| normaliser.apply(time)),
-                },
-                next_state: summand
-                    .next_state
-                    .iter()
-                    .map(|value| value.as_ref().map(|value| normaliser.apply(value)))
-                    .collect(),
+                    normaliser.apply(&summand.condition),
+                    MultiAction::new(
+                        summand
+                            .action
+                            .actions
+                            .iter()
+                            .map(|action| {
+                                Action::new(
+                                    label(&action.label),
+                                    action
+                                        .arguments
+                                        .iter()
+                                        .map(|argument| normaliser.apply(argument))
+                                        .collect(),
+                                )
+                            })
+                            .collect(),
+                        summand.action.time.as_ref().map(|time| normaliser.apply(time)),
+                    ),
+                    summand
+                        .next_state
+                        .iter()
+                        .map(|value| value.as_ref().map(|value| normaliser.apply(value)))
+                        .collect(),
+                )
             })
             .collect(),
         deadlock_summands: lps

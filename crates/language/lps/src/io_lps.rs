@@ -153,12 +153,12 @@ impl ATermStreamable for LinearProcessSpecification {
                 }
             }
 
-            action_summands.push(ActionSummand {
+            action_summands.push(ActionSummand::new(
                 summation_variables,
                 condition,
-                action: MultiAction { actions, time },
+                MultiAction::new(actions, time),
                 next_state,
-            });
+            ));
         }
 
         let count = reader.read_aterm_int()?;
@@ -235,10 +235,7 @@ fn data_variables(term: &ATerm) -> Result<Vec<DataVariable>, MercError> {
 }
 
 fn read_action_label(label: MCRL2ActionLabelRef<'_>) -> ActionLabel {
-    ActionLabel {
-        name: label.name().protect(),
-        sorts: label.sorts().to_vec(),
-    }
+    ActionLabel::new(label.name().protect(), label.sorts().to_vec())
 }
 
 pub(crate) fn action_label_term(label: &ActionLabel) -> MCRL2ActionLabel {
@@ -259,7 +256,7 @@ fn read_action(term: ATerm, action_labels: &[ActionLabel]) -> Result<Action, Mer
     if arguments.len() != label.sorts.len() {
         return Err(format!("Action {label} is applied to {} arguments", arguments.len()).into());
     }
-    Ok(Action { label, arguments })
+    Ok(Action::new(label, arguments))
 }
 
 fn action_term(action: &Action) -> MCRL2Action {

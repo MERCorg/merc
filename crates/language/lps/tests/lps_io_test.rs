@@ -19,29 +19,20 @@ fn example() -> LinearProcessSpecification {
     let bool_sort = SortExpression::bool();
     let variable = |name: &str| DataVariable::with_sort(name, bool_sort.copy());
     let (b, c, d) = (variable("b"), variable("c"), variable("d"));
-    let label = ActionLabel {
-        name: ATermString::new("a"),
-        sorts: vec![bool_sort.clone()],
-    };
+    let label = ActionLabel::new(ATermString::new("a"), vec![bool_sort.clone()]);
 
     LinearProcessSpecification {
         data_specification: Mcrl2DataSpecification::default(),
         action_labels: vec![label.clone()],
         global_variables: Vec::new(),
         process_parameters: vec![b.clone(), c.clone()],
-        action_summands: vec![ActionSummand {
-            summation_variables: vec![d.clone()],
-            condition: b.clone().into(),
-            action: MultiAction {
-                actions: vec![Action {
-                    label,
-                    arguments: vec![d.clone().into()],
-                }],
-                time: None,
-            },
+        action_summands: vec![ActionSummand::new(
+            vec![d.clone()],
+            b.clone().into(),
+            MultiAction::untimed(vec![Action::new(label, vec![d.clone().into()])]),
             // `c` is left unchanged, so it is not written as an assignment.
-            next_state: vec![Some(d.into()), None],
-        }],
+            vec![Some(d.into()), None],
+        )],
         deadlock_summands: vec![DeadlockSummand {
             summation_variables: Vec::new(),
             condition: c.into(),
