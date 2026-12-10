@@ -1814,7 +1814,6 @@ dependencies = [
  "merc_macros",
  "merc_reduction",
  "merc_refinement",
- "merc_sylvan",
  "merc_symbolic",
  "merc_syntax",
  "merc_utilities",
@@ -2829,7 +2828,7 @@ checksum = "7da8b5736845d9f2fcb837ea5d9e2628564b3b043a70948a3f0b778838c5fb4f"
 [[package]]
 name = "sylvan-sys"
 version = "2.0.0"
-source = "git+https://github.com/MERCorg/sylvan-sys?rev=66afa6b45d338f55adb242f9fc168e9a8c322468#66afa6b45d338f55adb242f9fc168e9a8c322468"
+source = "git+https://github.com/MERCorg/sylvan-sys?rev=4e6311005a4d690cf0df56b8a7394c1a017bc3ac#4e6311005a4d690cf0df56b8a7394c1a017bc3ac"
 dependencies = [
  "bindgen",
  "cargo-emit",

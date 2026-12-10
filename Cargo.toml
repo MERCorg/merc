@@ -94,7 +94,7 @@ log = { version = "0.4", features = ["kv"] }
 num = "0.4"
 oxidd = { version = "0.13", features = ["multi-threading"] }
 # Bindings to the Sylvan decision diagram library, used by the optional `sylvan` backend.
-sylvan-sys = { git = "https://github.com/MERCorg/sylvan-sys", rev = "66afa6b45d338f55adb242f9fc168e9a8c322468" }
+sylvan-sys = { git = "https://github.com/MERCorg/sylvan-sys", rev = "4e6311005a4d690cf0df56b8a7394c1a017bc3ac" }
 oxidd-dump = "0.8"
 oxidd-core = "0.13"
 oxidd-reorder = "0.8"
