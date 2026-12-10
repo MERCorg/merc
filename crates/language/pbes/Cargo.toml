@@ -19,12 +19,16 @@ thiserror.workspace = true
 merc_aterm.workspace = true
 merc_collections.workspace = true
 merc_data.workspace = true
+merc_equations.workspace = true
+merc_lowering.workspace = true
 merc_macros.workspace = true
 merc_syntax.workspace = true
 merc_typecheck = { workspace = true, features = ["internal"] }
 merc_utilities.workspace = true
 
 [dev-dependencies]
+merc_io.workspace = true
+merc_sabre.workspace = true
 rand.workspace = true
 test-case.workspace = true
 
