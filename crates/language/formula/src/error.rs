@@ -72,6 +72,11 @@ pub enum ModalError {
     /// inherently quantitative, so it's only allowed when the formula's type is `Real`.
     #[error("a constant multiplier ('*') is not allowed in a plain boolean formula")]
     ConstantMultiplyInBooleanFormula { span: Span },
+
+    /// A unary minus occurs in a formula declared plain boolean: negating a value is quantitative,
+    /// so it's only allowed when the formula's type is `Real`. Boolean negation is `!`.
+    #[error("a unary minus ('-') is not allowed in a plain boolean formula")]
+    UnaryMinusInBooleanFormula { span: Span },
 }
 
 impl ModalError {
@@ -89,7 +94,8 @@ impl ModalError {
             | ModalError::NoMatchingOverload { span, .. }
             | ModalError::AmbiguousAction { span, .. }
             | ModalError::NoMatchingValSort { span, .. }
-            | ModalError::ConstantMultiplyInBooleanFormula { span } => Some(span),
+            | ModalError::ConstantMultiplyInBooleanFormula { span }
+            | ModalError::UnaryMinusInBooleanFormula { span } => Some(span),
         }
     }
 

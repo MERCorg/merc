@@ -9,6 +9,7 @@ use merc_syntax::RegFrm;
 use merc_syntax::Span;
 use merc_syntax::StateFrm;
 use merc_syntax::StateFrmKind;
+use merc_syntax::StateFrmUnaryOp;
 use merc_syntax::StateVarDecl;
 use merc_syntax::StateVarId;
 use merc_syntax::Traverse;
@@ -184,6 +185,15 @@ fn check_state_formula(
 
                 StateFrmKind::Modality { formula: reg, .. } => {
                     check_reg_formula(data, tables, scope, reg, typing)?;
+                }
+
+                StateFrmKind::Unary {
+                    op: StateFrmUnaryOp::Minus,
+                    ..
+                } if formula_type == FormulaType::Bool => {
+                    return Err(ModalError::UnaryMinusInBooleanFormula {
+                        span: formula.span.clone(),
+                    });
                 }
 
                 StateFrmKind::Unary { .. }

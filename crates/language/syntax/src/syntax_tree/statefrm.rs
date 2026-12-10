@@ -425,6 +425,11 @@ fn statefrm_prefix(prefix: Pair<'_, Rule>, expr: ParseResult<StateFrm>) -> Parse
             expr: Box::new(expr),
         }
         .spanned(span)),
+        Rule::StateFrmUnaryMinus => Ok(StateFrmKind::Unary {
+            op: StateFrmUnaryOp::Minus,
+            expr: Box::new(expr),
+        }
+        .spanned(span)),
         Rule::StateFrmSup => Ok(StateFrmKind::Bound {
             bound: Bound::Sup,
             variables: Mcrl2Parser::StateFrmSup(Node::new(prefix))?,
