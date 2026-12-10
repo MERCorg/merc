@@ -1382,6 +1382,7 @@ dependencies = [
 name = "merc_lowering"
 version = "3.0.0"
 dependencies = [
+ "log",
  "merc_aterm",
  "merc_data",
  "merc_number",
@@ -1411,7 +1412,6 @@ dependencies = [
  "merc_sabre",
  "merc_symbolic",
  "merc_syntax",
- "merc_typecheck",
  "merc_unsafety",
  "merc_utilities",
  "oxidd",

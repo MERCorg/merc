@@ -1,5 +1,6 @@
 #![doc = include_str!("../README.md")]
 
+mod complete_data_specification;
 mod lowering;
 mod number_encoding;
 mod raise;
@@ -8,6 +9,7 @@ mod system_symbols;
 #[cfg(test)]
 mod instantiation_tests;
 
+pub use complete_data_specification::complete_data_specification;
 pub use lowering::lower_data_specification;
 pub use lowering::lower_expression;
 pub use number_encoding::number_encoding;

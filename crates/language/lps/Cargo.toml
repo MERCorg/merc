@@ -36,7 +36,6 @@ merc_macros.workspace = true
 merc_sabre.workspace = true
 merc_symbolic = { workspace = true, features = ["clap"] }
 merc_syntax.workspace = true
-merc_typecheck.workspace = true
 merc_unsafety.workspace = true
 merc_utilities.workspace = true
 
