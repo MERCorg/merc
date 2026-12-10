@@ -31,7 +31,8 @@ pub fn index_edge<T, I: PartialEq + PartialOrd<usize> + SliceIndex<[T], Output =
 
 #[cfg(kani)]
 mod verification {
-    use super::*;
+    use super::Edge;
+    use super::index_edge;
 
     const LEN: usize = 4;
 

@@ -119,7 +119,10 @@ unsafe impl<A: Allocator> AllocatorDst for A {
 
 #[cfg(kani)]
 mod verification {
-    use super::*;
+    use std::alloc::Layout;
+
+    use super::SliceDst;
+    use super::repr_c;
 
     #[kani::proof]
     fn sized_type_layout_matches_layout_new() {
