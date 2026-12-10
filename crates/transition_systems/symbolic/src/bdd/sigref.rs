@@ -1040,7 +1040,8 @@ mod tests {
 
     fn check_random_sigref<L: LddBackend, B: BddBackend>(ldd_manager: &L, new_bdd_backend: fn() -> B) {
         random_test(100, |rng| {
-            let lts = random_symbolic_lts(rng, ldd_manager, 10, 5).unwrap();
+            // At most 5^5 states, so that the explicit reduction stays fast in debug builds.
+            let lts = random_symbolic_lts(rng, ldd_manager, 5, 3).unwrap();
 
             let bdd_manager = new_bdd_backend();
             let lts_bdd = SymbolicLtsBdd::from_symbolic_lts(ldd_manager, &bdd_manager, &lts).unwrap();
