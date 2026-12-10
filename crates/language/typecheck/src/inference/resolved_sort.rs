@@ -27,10 +27,6 @@ pub type ResolvedSortId = TagIndex<usize, ResolvedSortTag>;
 /// coincides with id equality.
 #[derive(Clone, Debug, Eq, Hash, PartialEq)]
 pub enum ResolvedSort {
-    /// The sort with a single element, used internally for the result of an
-    /// action. It has no surface syntax, which is why it is a variant here
-    /// rather than a member of [merc_syntax::Sort].
-    Unit,
     /// A built-in primitive sort such as `Bool` or `Nat`.
     Primitive(Sort),
     /// A container sort such as `List(S)` or `Set(S)`.
@@ -114,7 +110,6 @@ impl<'a> DisplaySortContext<'a> {
 impl fmt::Display for DisplaySortContext<'_> {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self.ctx.sorts.get(self.id) {
-            ResolvedSort::Unit => write!(f, "@Unit"),
             ResolvedSort::Primitive(sort) => write!(f, "{sort}"),
             ResolvedSort::Container { op, subsort } => {
                 write!(f, "{op}({})", self.sub(*subsort))
@@ -202,7 +197,6 @@ pub struct SortInterner {
     arena: Vec<ResolvedSort>,
     dedup: HashMap<ResolvedSort, ResolvedSortId>,
 
-    unit_sort: ResolvedSortId,
     bool_sort: ResolvedSortId,
     pos_sort: ResolvedSortId,
     nat_sort: ResolvedSortId,
@@ -215,7 +209,6 @@ impl SortInterner {
         let mut interner = SortInterner {
             arena: Vec::new(),
             dedup: HashMap::new(),
-            unit_sort: ResolvedSortId::new(0),
             bool_sort: ResolvedSortId::new(0),
             pos_sort: ResolvedSortId::new(0),
             nat_sort: ResolvedSortId::new(0),
@@ -223,7 +216,6 @@ impl SortInterner {
             real_sort: ResolvedSortId::new(0),
         };
 
-        interner.unit_sort = interner.intern(ResolvedSort::Unit);
         interner.bool_sort = interner.intern(ResolvedSort::Primitive(Sort::Bool));
         interner.pos_sort = interner.intern(ResolvedSort::Primitive(Sort::Pos));
         interner.nat_sort = interner.intern(ResolvedSort::Primitive(Sort::Nat));
@@ -289,13 +281,6 @@ impl SortInterner {
             "id {id:?} does not originate from this interner"
         );
         &self.arena[*id]
-    }
-
-    // Renders the `Unit` sort and the `Int`/`Real` literals of an inserted
-    // cast. Exercised by tests only for now.
-    #[allow(dead_code)]
-    pub(crate) fn unit_sort(&self) -> ResolvedSortId {
-        self.unit_sort
     }
 
     pub(crate) fn bool_sort(&self) -> ResolvedSortId {
@@ -450,7 +435,7 @@ impl SortInterner {
             // Already ground, or a distinct bound variable never introduced by
             // this substitution's own template — no occurrence of `var` can
             // occur any deeper.
-            ResolvedSort::Unit | ResolvedSort::Primitive(_) | ResolvedSort::Def(_) | ResolvedSort::TypeVar(_) => sort,
+            ResolvedSort::Primitive(_) | ResolvedSort::Def(_) | ResolvedSort::TypeVar(_) => sort,
         }
     }
 
@@ -693,9 +678,6 @@ mod tests {
         assert_eq!(c.partial_cmp(c.real_sort(), c.nat_sort()), Some(Greater));
         assert_eq!(c.partial_cmp(c.nat_sort(), c.nat_sort()), Some(Equal));
         assert_eq!(c.partial_cmp(c.pos_sort(), c.real_sort()), Some(Less));
-        assert_eq!(c.partial_cmp(c.unit_sort(), c.real_sort()), None);
-        assert_eq!(c.partial_cmp(c.unit_sort(), c.unit_sort()), Some(Equal));
-        assert_eq!(c.partial_cmp(c.unit_sort(), c.bool_sort()), None);
         assert_eq!(c.partial_cmp(c.real_sort(), c.real_sort()), Some(Equal));
         assert_eq!(c.partial_cmp(c.real_sort(), c.int_sort()), Some(Greater));
 
@@ -844,7 +826,6 @@ mod tests {
 
         assert_eq!(c.partial_cmp(c.bool_sort(), c.pos_sort()), None);
         assert_eq!(c.partial_cmp(def, c.bool_sort()), None);
-        assert_eq!(c.partial_cmp(c.unit_sort(), def), None);
     }
 
     #[test]

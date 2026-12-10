@@ -557,7 +557,6 @@ pub(crate) fn push_binder_declaration(
 /// Every produced node gets [`Span::default`].
 fn sort_expression(ctx: &TypeCheckContext, spec: &UntypedDataSpecification, id: ResolvedSortId) -> SortExpression {
     match ctx.sorts.get(id) {
-        ResolvedSort::Unit => unreachable!("Unit never denotes the sort of a data expression"),
         ResolvedSort::Primitive(sort) => SortExpressionKind::Simple(*sort).into(),
         ResolvedSort::Container { op, subsort } => {
             SortExpressionKind::Complex(*op, Box::new(sort_expression(ctx, spec, *subsort))).into()

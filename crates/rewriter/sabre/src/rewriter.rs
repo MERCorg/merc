@@ -1,10 +1,10 @@
 use crate::InnermostRewriter;
-use merc_data::DataExpression;
 use crate::NaiveRewriter;
 use crate::RewriteEngine;
 use crate::RewriteSpecification;
 use crate::SabreRewriter;
 use crate::utilities::RewriteSubstitution;
+use merc_data::DataExpression;
 
 /// The rewrite engines that can drive the exploration of an LPS.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
