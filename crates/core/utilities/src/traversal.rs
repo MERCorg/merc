@@ -1,3 +1,4 @@
+use std::convert::Infallible;
 use std::ops::ControlFlow;
 
 /// What a traversal does below the node that its callback has just seen.
@@ -31,3 +32,89 @@ pub enum Step<N, C> {
 /// along a path, such as the variables bound above the current node, belongs in the callback
 /// itself (push on entry, truncate on exit) or in a `Copy` slice.
 pub type Visit<N, C, T, E> = Result<ControlFlow<T, Step<N, C>>, E>;
+
+/// A reference to a term whose children are references of the same type, such as a data or a
+/// PBES expression, traversed top-down with an explicit worklist rather than the call stack.
+///
+/// [TermTraverse::push_children] is the only part that knows the shape of a term; the traversals
+/// are provided. Each calls its callback on every node that is reached, before its children, and
+/// stops at the first break or error. The callback returns [Step::Into] to descend with a context
+/// for the children, or [Step::Prune] to skip them. [Step::Replace] is uninhabited: a rewritten
+/// term has to be rebuilt bottom-up.
+///
+/// Terms are maximally shared, so the same subterm is typically reachable along many paths. A
+/// callback whose work per node is not trivial remembers the nodes it has seen and prunes the
+/// repeats, which keeps the traversal linear in the size of the term graph rather than of the
+/// tree it unfolds to.
+pub trait TermTraverse: Sized {
+    /// Appends the children of `self` to `stack`, in the order in which they are visited.
+    ///
+    /// `outer` is the context that `self` was visited with and `inner` the one its callback
+    /// returned. A child gets `inner`, unless it is outside the scope that `self` opens, such as
+    /// the values of the declarations of a where clause, which get `outer`.
+    fn push_children<C: Copy>(&self, outer: C, inner: C, stack: &mut Vec<(Self, C)>);
+
+    /// Visits `self` and its subterms top-down, threading `context` from a node to its children.
+    ///
+    /// Returns the value that the callback broke with, or `None` when every reached node was
+    /// visited.
+    fn try_visit_with<C, T, E, F>(self, context: C, mut visitor: F) -> Result<Option<T>, E>
+    where
+        C: Copy,
+        F: FnMut(&Self, C) -> Visit<Infallible, C, T, E>,
+    {
+        let mut stack = vec![(self, context)];
+        while let Some((node, outer)) = stack.pop() {
+            let inner = match visitor(&node, outer)? {
+                ControlFlow::Break(result) => return Ok(Some(result)),
+                ControlFlow::Continue(Step::Prune) => continue,
+                ControlFlow::Continue(Step::Replace(replacement)) => match replacement {},
+                ControlFlow::Continue(Step::Into(inner)) => inner,
+            };
+
+            // Reversed, so that the children are popped in the order in which they were pushed.
+            let start = stack.len();
+            node.push_children(outer, inner, &mut stack);
+            stack[start..].reverse();
+        }
+
+        Ok(None)
+    }
+
+    /// See [TermTraverse::try_visit_with], for callbacks that cannot fail.
+    fn visit_with<C, T, F>(self, context: C, mut visitor: F) -> Option<T>
+    where
+        C: Copy,
+        F: FnMut(&Self, C) -> ControlFlow<T, Step<Infallible, C>>,
+    {
+        match self.try_visit_with::<C, T, Infallible, _>(context, |node, context| Ok(visitor(node, context))) {
+            Ok(result) => result,
+            Err(error) => match error {},
+        }
+    }
+
+    /// See [TermTraverse::try_visit_with], for callbacks that visit every node and need no
+    /// context.
+    fn try_visit<T, E, F>(self, mut visitor: F) -> Result<Option<T>, E>
+    where
+        F: FnMut(&Self) -> Result<ControlFlow<T>, E>,
+    {
+        self.try_visit_with((), |node, ()| {
+            Ok(match visitor(node)? {
+                ControlFlow::Break(result) => ControlFlow::Break(result),
+                ControlFlow::Continue(()) => ControlFlow::Continue(Step::Into(())),
+            })
+        })
+    }
+
+    /// See [TermTraverse::try_visit], for callbacks that cannot fail.
+    fn visit<T, F>(self, mut visitor: F) -> Option<T>
+    where
+        F: FnMut(&Self) -> ControlFlow<T>,
+    {
+        match self.try_visit::<T, Infallible, _>(|node| Ok(visitor(node))) {
+            Ok(result) => result,
+            Err(error) => match error {},
+        }
+    }
+}

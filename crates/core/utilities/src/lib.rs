@@ -76,6 +76,7 @@ pub use test_logger::test_logger;
 pub use test_logger::test_threads;
 pub use timing::Timing;
 pub use traversal::Step;
+pub use traversal::TermTraverse;
 pub use traversal::Visit;
 
 #[cfg(kani)]

@@ -1,127 +1,29 @@
 use std::collections::HashMap;
-use std::convert::Infallible;
 use std::hash::BuildHasher;
-use std::ops::ControlFlow;
 
 use merc_aterm::ATermList;
 use merc_data::DataExpressionRef;
 use merc_data::DataVariable;
-use merc_utilities::Step;
-use merc_utilities::Visit;
+use merc_utilities::TermTraverse;
 
 use crate::PbesExpression;
 use crate::PbesExpressionRef;
 use crate::PbesKind;
 use crate::PropositionalVariableInstantiationRef;
 
-/// A top-down traversal over PBES expressions that threads a context down the expression.
-///
-/// A visitor implements [PbesExpressionVisitor::visit_node], which is called with the [PbesKind]
-/// of every node and matches on the kinds it cares about; the remaining ones keep descending by
-/// returning [Step::Into]. Every call returns a [Visit], so a traversal that has found what it
-/// was looking for stops without walking the rest of the expression, and subexpressions that
-/// cannot contribute are skipped with [Step::Prune]. The context is passed from a node to its
-/// operands, which lets a visitor track where it is without maintaining a stack of its own.
-///
-/// Expressions are maximally shared, so the same subexpression is typically reachable along many
-/// paths. A visitor whose work per node is not trivial should remember the nodes it has seen and
-/// prune the repeats, or compute its result with [fold_pbes_expr] instead.
-///
-/// The traversal only inspects expressions; [Step::Replace] is uninhabited here. Constants, data
-/// expressions and instantiations are leaves, so the [Step] returned for them is ignored: use a
-/// `merc_data::DataExpressionVisitor` on [PbesKind::Data] to look inside a data expression. The
-/// arguments of an instantiation are not visited either.
-pub trait PbesExpressionVisitor<'a> {
-    /// Threaded from a node to its operands.
-    type Context: Copy;
-
-    /// Produced when the traversal stops early.
-    type Break;
-
-    type Error;
-
-    /// Called on every node that is reached, before its operands.
-    fn visit_node(
-        &mut self,
-        kind: &PbesKind<'a>,
-        context: Self::Context,
-    ) -> Visit<Infallible, Self::Context, Self::Break, Self::Error>;
-
-    /// Visits `expr` and, unless [PbesExpressionVisitor::visit_node] breaks or prunes, its
-    /// operands, left to right.
-    fn try_visit(
-        &mut self,
-        expr: &PbesExpressionRef<'a>,
-        context: Self::Context,
-    ) -> Result<Option<Self::Break>, Self::Error> {
-        traverse_pbes(expr, context, |_expr, kind, context| self.visit_node(kind, context))
+/// The children of a node are its PBES operands, left to right. Constants, data expressions and
+/// instantiations are leaves, so the step returned for them is ignored; the arguments of an
+/// instantiation are not visited either. Visit a data expression of [PbesKind::Data] on its own to
+/// look inside it.
+impl<'a> TermTraverse for PbesExpressionRef<'a> {
+    fn push_children<C: Copy>(&self, _outer: C, inner: C, stack: &mut Vec<(Self, C)>) {
+        stack.extend(
+            operands(self.kind())
+                .into_iter()
+                .flatten()
+                .map(|operand| (operand, inner)),
+        );
     }
-
-    /// See [PbesExpressionVisitor::try_visit], for visitors that cannot fail.
-    fn visit(&mut self, expr: &PbesExpressionRef<'a>, context: Self::Context) -> Option<Self::Break>
-    where
-        Self: PbesExpressionVisitor<'a, Error = Infallible>,
-    {
-        match self.try_visit(expr, context) {
-            Ok(result) => result,
-            Err(error) => match error {},
-        }
-    }
-}
-
-/// Visits `expr` and its subexpressions top-down, calling `visitor` on every node.
-///
-/// See [PbesExpressionVisitor] for the meaning of the context and the return value; implement
-/// that trait directly when the node kinds need to be treated differently.
-pub fn try_visit_pbes_expr<'a, C, T, E, F>(
-    expr: &PbesExpressionRef<'a>,
-    context: C,
-    mut visitor: F,
-) -> Result<Option<T>, E>
-where
-    C: Copy,
-    F: FnMut(&PbesExpressionRef<'a>, C) -> Visit<Infallible, C, T, E>,
-{
-    traverse_pbes(expr, context, |expr, _kind, context| visitor(expr, context))
-}
-
-/// See [try_visit_pbes_expr], for visitors that cannot fail.
-pub fn visit_pbes_expr<'a, C, T, F>(expr: &PbesExpressionRef<'a>, context: C, mut visitor: F) -> Option<T>
-where
-    C: Copy,
-    F: FnMut(&PbesExpressionRef<'a>, C) -> ControlFlow<T, Step<Infallible, C>>,
-{
-    match try_visit_pbes_expr::<C, T, Infallible, _>(expr, context, |expr, context| Ok(visitor(expr, context))) {
-        Ok(result) => result,
-        Err(error) => match error {},
-    }
-}
-
-/// The single traversal behind [PbesExpressionVisitor] and [try_visit_pbes_expr]. It keeps its
-/// own worklist rather than using the call stack, so long chains such as those produced by
-/// quantifier enumeration are traversed without overflowing it.
-fn traverse_pbes<'a, C, T, E, F>(expr: &PbesExpressionRef<'a>, context: C, mut visitor: F) -> Result<Option<T>, E>
-where
-    C: Copy,
-    F: FnMut(&PbesExpressionRef<'a>, &PbesKind<'a>, C) -> Visit<Infallible, C, T, E>,
-{
-    let mut stack = vec![(expr.copy(), context)];
-    while let Some((expr, context)) = stack.pop() {
-        let kind = expr.kind();
-        let context = match visitor(&expr, &kind, context)? {
-            ControlFlow::Break(result) => return Ok(Some(result)),
-            ControlFlow::Continue(Step::Prune) => continue,
-            ControlFlow::Continue(Step::Replace(replacement)) => match replacement {},
-            ControlFlow::Continue(Step::Into(context)) => context,
-        };
-
-        // Pushed in reverse, so that the operands are visited left to right.
-        let [lhs, rhs] = operands(kind);
-        stack.extend(rhs.map(|rhs| (rhs, context)));
-        stack.extend(lhs.map(|lhs| (lhs, context)));
-    }
-
-    Ok(None)
 }
 
 /// The shape of a PBES expression whose operands have been replaced by the values folded from
@@ -209,16 +111,14 @@ mod tests {
     use std::ops::ControlFlow;
 
     use merc_utilities::Step;
-    use merc_utilities::Visit;
+    use merc_utilities::TermTraverse;
 
     use crate::PbesExpression;
     use crate::PbesExpressionRef;
-    use crate::PbesExpressionVisitor;
     use crate::PbesFold;
     use crate::PbesKind;
     use crate::PropositionalVariableInstantiation;
     use crate::fold_pbes_expr;
-    use crate::visit_pbes_expr;
 
     fn instantiation(name: &str) -> PbesExpression {
         PropositionalVariableInstantiation::new(name, &[]).into()
@@ -232,36 +132,24 @@ mod tests {
         )
     }
 
-    /// Collects the name of every instantiation in the order in which it is visited.
-    #[derive(Default)]
-    struct InstantiationNames {
-        names: Vec<String>,
-    }
-
-    impl<'a> PbesExpressionVisitor<'a> for InstantiationNames {
-        type Context = ();
-        type Break = Infallible;
-        type Error = Infallible;
-
-        fn visit_node(&mut self, kind: &PbesKind<'a>, context: ()) -> Visit<Infallible, (), Infallible, Infallible> {
-            if let PbesKind::Instantiation(instantiation) = kind {
-                self.names.push(instantiation.name().value().to_string());
-            }
-            Ok(ControlFlow::Continue(Step::Into(context)))
-        }
-    }
-
     #[test]
     fn test_visit_order_is_left_to_right() {
-        let mut visitor = InstantiationNames::default();
-        assert!(visitor.visit(&example().copy(), ()).is_none());
-        assert_eq!(visitor.names, ["X", "Y", "Z"]);
+        let mut names = Vec::new();
+        let result: Option<Infallible> = example().copy().visit(|expr| {
+            if let PbesKind::Instantiation(instantiation) = expr.kind() {
+                names.push(instantiation.name().value().to_string());
+            }
+            ControlFlow::Continue(())
+        });
+
+        assert!(result.is_none());
+        assert_eq!(names, ["X", "Y", "Z"]);
     }
 
     #[test]
     fn test_visit_breaks_early() {
         let mut visited = 0;
-        let found = visit_pbes_expr(&example().copy(), (), |expr, context| {
+        let found = example().copy().visit_with((), |expr, context| {
             visited += 1;
             if format!("{expr}") == "Y" {
                 ControlFlow::Break(())
@@ -278,15 +166,14 @@ mod tests {
     fn test_visit_prunes_and_threads_context() {
         // The context is the depth of the node; everything below the `&&` is skipped.
         let mut depths = Vec::new();
-        let result: Option<Infallible> =
-            visit_pbes_expr(&example().copy(), 0, |expr: &PbesExpressionRef<'_>, depth| {
-                depths.push((format!("{expr}"), depth));
-                if format!("{expr}") == "X && Y" {
-                    ControlFlow::Continue(Step::Prune)
-                } else {
-                    ControlFlow::Continue(Step::Into(depth + 1))
-                }
-            });
+        let result: Option<Infallible> = example().copy().visit_with(0, |expr: &PbesExpressionRef<'_>, depth| {
+            depths.push((format!("{expr}"), depth));
+            if format!("{expr}") == "X && Y" {
+                ControlFlow::Continue(Step::Prune)
+            } else {
+                ControlFlow::Continue(Step::Into(depth + 1))
+            }
+        });
 
         assert!(result.is_none());
         assert_eq!(

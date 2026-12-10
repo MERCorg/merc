@@ -17,7 +17,6 @@ use merc_data::DataAbstractionRef;
 use merc_data::DataExpression;
 use merc_data::DataExpressionKind;
 use merc_data::DataExpressionRef;
-use merc_data::DataExpressionVisitor;
 use merc_data::DataFunctionSymbol;
 use merc_data::DataVariable;
 use merc_data::MachineWordOp;
@@ -28,8 +27,7 @@ use merc_data::is_data_function_symbol;
 use merc_data::is_data_machine_number;
 use merc_data::is_data_variable;
 use merc_data::is_data_where_clause;
-use merc_utilities::Step;
-use merc_utilities::Visit;
+use merc_utilities::TermTraverse;
 use rustc_hash::FxHashMap;
 use smallvec::SmallVec;
 use smallvec::smallvec;
@@ -946,52 +944,35 @@ fn rule_symbols<F: FnMut(DataFunctionSymbol, usize)>(rule: &Rule, record: &mut F
 
 /// Calls `record` with every data symbol in the term, and the arity that it occurs with.
 fn find_symbols<F: FnMut(DataFunctionSymbol, usize)>(t: &DataExpressionRef<'_>, record: &mut F) {
-    /// Collects the head symbol of every node, with the arity it occurs with.
-    struct FindSymbols<'f, F> {
-        record: &'f mut F,
-    }
-
-    impl<'a, F: FnMut(DataFunctionSymbol, usize)> DataExpressionVisitor<'a> for FindSymbols<'_, F> {
-        type Context = ();
-        type Break = Infallible;
-        type Error = Infallible;
-
-        fn visit_node(
-            &mut self,
-            kind: &DataExpressionKind<'a>,
-            context: (),
-        ) -> Visit<Infallible, (), Infallible, Infallible> {
-            match kind {
-                DataExpressionKind::FunctionSymbol(function_symbol) => {
-                    (self.record)(function_symbol.protect(), 0);
-                }
-                DataExpressionKind::Application(application) => {
-                    // REC specifications should never contain this so it can be a debug error.
-                    assert!(
-                        is_data_function_symbol(&application.data_function_symbol()),
-                        "Error in term {application}, higher order term rewrite systems are not supported"
-                    );
-
-                    (self.record)(
-                        application.data_function_symbol().protect(),
-                        application.data_arguments().len(),
-                    );
-                }
-                DataExpressionKind::MachineNumber(_) => {
-                    // A machine number has no function symbol of its own, so it is
-                    // represented by the shared stand-in symbol; see [machine_number_symbol].
-                    (self.record)(machine_number_symbol(), 0);
-                }
-                // Variables carry no symbol.
-                DataExpressionKind::Variable(_)
-                | DataExpressionKind::Abstraction(_)
-                | DataExpressionKind::WhereClause(_) => {}
+    let _: Option<Infallible> = t.copy().visit(|expr| {
+        match expr.kind() {
+            DataExpressionKind::FunctionSymbol(function_symbol) => {
+                record(function_symbol.protect(), 0);
             }
-            Ok(ControlFlow::Continue(Step::Into(context)))
-        }
-    }
+            DataExpressionKind::Application(application) => {
+                // REC specifications should never contain this so it can be a debug error.
+                assert!(
+                    is_data_function_symbol(&application.data_function_symbol()),
+                    "Error in term {application}, higher order term rewrite systems are not supported"
+                );
 
-    FindSymbols { record }.visit(t, ());
+                record(
+                    application.data_function_symbol().protect(),
+                    application.data_arguments().len(),
+                );
+            }
+            DataExpressionKind::MachineNumber(_) => {
+                // A machine number has no function symbol of its own, so it is represented by the
+                // shared stand-in symbol; see [machine_number_symbol].
+                record(machine_number_symbol(), 0);
+            }
+            // Variables carry no symbol.
+            DataExpressionKind::Variable(_)
+            | DataExpressionKind::Abstraction(_)
+            | DataExpressionKind::WhereClause(_) => {}
+        }
+        ControlFlow::Continue(())
+    });
 }
 
 #[cfg(test)]
