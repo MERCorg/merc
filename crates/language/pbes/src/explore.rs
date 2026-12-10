@@ -9,11 +9,14 @@ use merc_data::DataExpression;
 use merc_data::DataExpressionRef;
 use merc_data::DataVariable;
 use merc_data::DataVariableRef;
+use merc_data::RepresentativeGenerator;
 use merc_enumerate::EnumerationPlans;
 use merc_enumerate::Enumerator;
 use merc_enumerate::EnumeratorFrame;
 use merc_enumerate::FreshVariableGenerator;
 use merc_enumerate::Outcome;
+use merc_enumerate::QuantifierKind;
+use merc_enumerate::simplify_one_point;
 use merc_explore::ExplorationStrategy;
 use merc_explore::LPS;
 use merc_explore::StateEffect;
@@ -22,10 +25,10 @@ use merc_explore::explore;
 use merc_sabre::InnermostRewriter;
 use merc_sabre::RewriteEngine;
 use merc_sabre::RewriteSpecification;
-use merc_sabre::utilities::EmptySubstitution;
 use merc_sabre::utilities::RewriteSubstitution;
 use merc_sabre::utilities::Shadowed;
 use merc_sabre::utilities::SliceSubstitution;
+use merc_sabre::utilities::VecSubstitution;
 use merc_utilities::Boolean;
 use merc_utilities::MercError;
 use merc_utilities::Timing;
@@ -163,10 +166,14 @@ struct Equation {
 /// edge of the game; the vertex information is the [PbesVertex] of
 /// [LPS::state_info].
 ///
-/// The right-hand side of an instantiation is instantiated with the innermost
+/// Every global variable is instantiated with a representative of its sort. The
+/// right-hand side of an instantiation is instantiated with the innermost
 /// rewriter, and its quantifiers are eliminated by enumerating the solutions of
 /// their data guard: the data conjuncts of the body of an `exists`, or the
-/// negated data disjuncts of the body of a `forall`.
+/// negated data disjuncts of the body of a `forall`. Before enumerating, the
+/// one-point rule eliminates the quantified variables that the guard fixes to a
+/// single value, and the others are put in the order of
+/// [EnumerationPlans::order_for_enumeration].
 ///
 /// # Preconditions
 ///
@@ -179,6 +186,8 @@ pub struct PbesExplorer<'a> {
     equations: Vec<Equation>,
     index_of: HashMap<String, usize>,
     initial_state: Vec<usize>,
+    /// Every global variable and the representative of its sort, in normal form.
+    globals: VecSubstitution,
     rewrite_specification: RewriteSpecification,
     plans: Rc<EnumerationPlans>,
     transform: Option<RhsTransform<'a>>,
@@ -214,6 +223,11 @@ impl<'a> PbesExplorer<'a> {
     ///
     /// The PBES must be normalised: no `!` or `=>` may remain at the PBES level
     /// after instantiation.
+    ///
+    /// # Errors
+    ///
+    /// Fails when the sort of a global variable has no representative, or when
+    /// the initial instantiation cannot be instantiated.
     pub fn new(pbes: &Pbes, transform: Option<RhsTransform<'a>>) -> Result<Self, MercError> {
         // Simplifying the quantifiers removes the variables that do not occur in their bodies, and
         // moves the operands that do not use them out of the quantifiers. This keeps every
@@ -248,6 +262,7 @@ impl<'a> PbesExplorer<'a> {
             equations,
             index_of,
             initial_state: Vec::new(),
+            globals: VecSubstitution::default(),
             rewrite_specification: RewriteSpecification::from_data_specification(&pbes.data_specification),
             plans: Rc::new(EnumerationPlans::build(&pbes.data_specification)),
             transform,
@@ -257,10 +272,20 @@ impl<'a> PbesExplorer<'a> {
         };
 
         let mut context = explorer.create_context();
+        let mut generator = RepresentativeGenerator::new(&pbes.data_specification);
+        for variable in &pbes.global_variables {
+            let value = generator.representative(&variable.sort().protect()).ok_or_else(|| {
+                format!("Cannot instantiate the global variable {variable}: its sort has no representative")
+            })?;
+            explorer
+                .globals
+                .push(variable.clone(), context.rewriter.rewrite(&value));
+        }
+
         let initial: PbesExpression = pbes.initial_state.clone().into();
         let initial = explorer.instantiate(
             &initial.copy(),
-            &Extended::new(&[], &[], &EmptySubstitution),
+            &Extended::new(&[], &[], &explorer.globals),
             &mut context,
         )?;
         explorer.initial_state = explorer.target(&initial)?;
@@ -290,7 +315,8 @@ impl<'a> PbesExplorer<'a> {
             drop(values);
             let instantiation = PropositionalVariableInstantiation::new(&equation.name, &arguments);
 
-            let sigma = Extended::new(&equation.parameters, &arguments, &EmptySubstitution);
+            // The parameters shadow the global variables of the same name.
+            let sigma = Extended::new(&equation.parameters, &arguments, &self.globals);
             let mut psi = self.instantiate(&equation.formula.copy(), &sigma, context)?;
             if let Some(transform) = self.transform {
                 psi = transform(&instantiation, psi);
@@ -481,7 +507,15 @@ impl<'a> PbesExplorer<'a> {
         };
 
         // The quantified variables are not free in the guard, so they shadow those of `sigma`.
-        let guard = context.rewriter.rewrite_with(&guard, &Shadowed::new(sigma, variables));
+        let mut guard = context.rewriter.rewrite_with(&guard, &Shadowed::new(sigma, variables));
+
+        // The eliminated variables are bound to their value in every instance, and the remaining
+        // ones to the values of a solution.
+        let (mut remaining, eliminated) =
+            simplify_one_point(&mut context.rewriter, QuantifierKind::Exists, variables, &mut guard);
+        self.plans.order_for_enumeration(&mut remaining);
+        let bound: Vec<DataVariable> = remaining.iter().chain(eliminated.variables()).cloned().collect();
+
         if guard.is_false() {
             // No value satisfies the guard.
             return Ok(if is_exists {
@@ -495,10 +529,12 @@ impl<'a> PbesExplorer<'a> {
         let outcome = context.enumerator.enumerate_normalized(
             &mut context.frame,
             &mut context.rewriter,
-            variables,
+            &remaining,
             guard,
             |_, solution| {
-                solutions.push(solution.values().to_vec());
+                let mut values = solution.values().to_vec();
+                values.extend(eliminated.values().iter().cloned());
+                solutions.push(values);
                 ControlFlow::<()>::Continue(())
             },
         );
@@ -521,7 +557,7 @@ impl<'a> PbesExplorer<'a> {
             PbesExpression::true_constant()
         };
         for values in solutions {
-            let instance = self.instantiate(&rest.copy(), &Extended::new(variables, &values, sigma), context)?;
+            let instance = self.instantiate(&rest.copy(), &Extended::new(&bound, &values, sigma), context)?;
             result = if is_exists {
                 optimized_or(result, instance)
             } else {

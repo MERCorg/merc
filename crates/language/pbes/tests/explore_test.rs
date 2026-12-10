@@ -195,3 +195,94 @@ fn test_alternation() {
         assert_eq!(solve(&explore(&pbes).unwrap()), expected);
     }
 }
+
+/// `nu X = is_three(g)` for a global variable `g`: the variable is instantiated, so its data
+/// expression rewrites to a constant.
+#[test]
+#[cfg_attr(miri, ignore)] // Rewriting is too slow under miri
+fn test_global_variable_is_instantiated() {
+    let data = example_data_specification();
+    let g = nat("g");
+    let formula = apply(&data, "is_three", &[g.clone().into()]).into();
+    let pbes = Pbes::new(
+        data,
+        vec![g],
+        vec![PbesEquation::new(
+            FixpointSymbol::Nu,
+            PropositionalVariable::new("X", &[]),
+            formula,
+        )],
+        PropositionalVariableInstantiation::new("X", &[]),
+    );
+
+    assert_eq!(solve(&explore(&pbes).unwrap()), Player::Odd);
+}
+
+/// `nu X(g: Nat) = guard(g, next(one, one))` with `init X(one)` and a global variable `g`: the
+/// parameter shadows the global variable, so the guard is `guard(1, 2)`, which holds.
+#[test]
+#[cfg_attr(miri, ignore)] // Rewriting is too slow under miri
+fn test_parameter_shadows_global_variable() {
+    let data = example_data_specification();
+    let g = nat("g");
+    let one: DataExpression = mapping(&data, "one").into();
+    let formula = apply(
+        &data,
+        "guard",
+        &[g.clone().into(), apply(&data, "next", &[one.clone(), one.clone()])],
+    )
+    .into();
+    let pbes = Pbes::new(
+        data,
+        vec![g.clone()],
+        vec![PbesEquation::new(
+            FixpointSymbol::Nu,
+            PropositionalVariable::new("X", std::slice::from_ref(&g)),
+            formula,
+        )],
+        PropositionalVariableInstantiation::new("X", &[one]),
+    );
+
+    assert_eq!(solve(&explore(&pbes).unwrap()), Player::Even);
+}
+
+/// `nu X = exists e: D . is_d(e) && Y(e)` and `mu Y(e: D) = is_d(e)`, where `is_d(e) = e == d` and
+/// the sort `D` has no constructors, so its values cannot be enumerated: the one-point rule
+/// eliminates `e` instead, since the guard fixes it to `d`.
+#[test]
+#[cfg_attr(miri, ignore)] // Rewriting is too slow under miri
+fn test_one_point_rule() {
+    let data = data_specification(
+        "
+        sort D;
+        map d: D;
+            is_d: D -> Bool;
+        var e: D;
+        eqn is_d(e) = e == d;
+    ",
+    );
+    let sort = mapping(&data, "d").sort().protect();
+    let e = DataVariable::with_sort("e", sort.copy());
+    let is_d = apply(&data, "is_d", &[e.clone().into()]);
+    let x = PbesExpression::exists(
+        std::slice::from_ref(&e),
+        &PbesExpression::and(&is_d.clone().into(), &instantiation("Y", &[e.clone().into()])),
+    );
+    let pbes = Pbes::new(
+        data,
+        Vec::new(),
+        vec![
+            PbesEquation::new(FixpointSymbol::Nu, PropositionalVariable::new("X", &[]), x),
+            PbesEquation::new(
+                FixpointSymbol::Mu,
+                PropositionalVariable::new("Y", std::slice::from_ref(&e)),
+                is_d.into(),
+            ),
+        ],
+        PropositionalVariableInstantiation::new("X", &[]),
+    );
+
+    let game = explore(&pbes).unwrap();
+    assert_eq!(solve(&game), Player::Even);
+    assert_eq!(instantiations(&game), ["X", "Y(d)"]);
+}
