@@ -165,7 +165,7 @@ merc_tools = { version = "3.0", path = "crates/core/tools" }
 merc_unsafety = { version = "3.0", path = "crates/core/unsafety" }
 merc_utilities = { version = "4.0", path = "crates/core/utilities" }
 
-merc_data = { version = "3.0", path = "crates/rewriter/data" }
+merc_data = { version = "4.0", path = "crates/rewriter/data" }
 merc_enumerate = { version = "1.0", path = "crates/rewriter/enumerate" }
 merc_macros = { version = "3.0", path = "crates/rewriter/macros" }
 merc_rec-tests = { path = "crates/rewriter/rec-tests" }
