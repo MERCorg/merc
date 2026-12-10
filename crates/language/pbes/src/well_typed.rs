@@ -9,18 +9,16 @@ use merc_aterm::Symb;
 use merc_aterm::Term;
 use merc_data::DataExpressionKind;
 use merc_data::DataExpressionRef;
-use merc_data::DataExpressionVisitor;
 use merc_data::DataVariable;
 use merc_data::DataVariableRef;
 use merc_utilities::Step;
-use merc_utilities::Visit;
+use merc_utilities::TermTraverse;
 
 use crate::Pbes;
 use crate::PbesExpressionRef;
 use crate::PbesKind;
 use crate::PropositionalVariable;
 use crate::PropositionalVariableInstantiationRef;
-use crate::try_visit_pbes_expr;
 
 /// Where in a PBES a [PbesWellTypedError] was found.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -183,19 +181,19 @@ impl Checker<'_> {
         // subexpression is skipped only when it is reached again within the same scope. The data
         // expressions keep their own record, since a data expression is also a PBES expression.
         let mut seen: HashSet<(PbesExpressionRef<'a>, usize)> = HashSet::new();
-        let result: Option<Infallible> = try_visit_pbes_expr(expr, 0, |expr, scope| {
+        let result: Option<Infallible> = expr.copy().try_visit_with(0, |expr, scope| {
             if !seen.insert((expr.copy(), scope)) {
                 return Ok(ControlFlow::Continue(Step::Prune));
             }
 
             match expr.kind() {
                 PbesKind::Data(expr) => {
-                    data.try_visit(&expr, scope)?;
+                    data.check(expr, scope)?;
                 }
                 PbesKind::Instantiation(instantiation) => {
                     self.check_instantiation(location, &instantiation)?;
                     for argument in list_elements(Term::copy(&instantiation).arg(1)) {
-                        data.try_visit(&DataExpressionRef::from(argument), scope)?;
+                        data.check(DataExpressionRef::from(argument), scope)?;
                     }
                 }
                 PbesKind::Forall(variables, _) | PbesKind::Exists(variables, _) => {
@@ -301,48 +299,48 @@ struct FreeVariableChecker<'c, 'a> {
     seen: HashSet<(DataExpressionRef<'a>, usize)>,
 }
 
-impl<'a> DataExpressionVisitor<'a> for FreeVariableChecker<'_, 'a> {
-    type Context = usize;
-    type Break = Infallible;
-    type Error = PbesWellTypedError;
+impl<'a> FreeVariableChecker<'_, 'a> {
+    /// Checks the free variables of `expr`, which occurs in `scope`.
+    fn check(&mut self, expr: DataExpressionRef<'a>, scope: usize) -> Result<(), PbesWellTypedError> {
+        let result: Option<Infallible> = expr.try_visit_with(scope, |expr, scope| {
+            if !self.seen.insert((expr.copy(), scope)) {
+                return Ok(ControlFlow::Continue(Step::Prune));
+            }
 
-    fn visit_node(
-        &mut self,
-        kind: &DataExpressionKind<'a>,
-        scope: usize,
-    ) -> Visit<Infallible, usize, Infallible, PbesWellTypedError> {
-        if !self.seen.insert((kind.expr(), scope)) {
-            return Ok(ControlFlow::Continue(Step::Prune));
-        }
-
-        let scope = match kind {
-            DataExpressionKind::Variable(variable) => {
-                if !self.scopes.binds(scope, variable)
-                    && !self.global_variables.iter().any(|global| global.copy() == *variable)
-                {
-                    return Err(PbesWellTypedError::UndeclaredFreeVariable {
-                        location: self.location.clone(),
-                        variable: variable.to_string(),
-                    });
+            let scope = match expr.kind() {
+                DataExpressionKind::Variable(variable) => {
+                    if !self.scopes.binds(scope, &variable)
+                        && !self.global_variables.iter().any(|global| global.copy() == variable)
+                    {
+                        return Err(PbesWellTypedError::UndeclaredFreeVariable {
+                            location: self.location.clone(),
+                            variable: variable.to_string(),
+                        });
+                    }
+                    scope
                 }
-                scope
-            }
-            DataExpressionKind::Abstraction(binder) => self.scopes.push(scope, binder.variables().to_vec(), false),
-            // The traversal passes this scope only to the body, the values stay outside it.
-            DataExpressionKind::WhereClause(clause) => {
-                let variables = clause
-                    .declarations()
-                    .iter()
-                    .map(|declaration| declaration.variable().protect())
-                    .collect();
-                self.scopes.push(scope, variables, false)
-            }
-            DataExpressionKind::FunctionSymbol(_)
-            | DataExpressionKind::MachineNumber(_)
-            | DataExpressionKind::Application(_) => scope,
-        };
+                DataExpressionKind::Abstraction(binder) => self.scopes.push(scope, binder.variables().to_vec(), false),
+                // The traversal passes this scope only to the body, the values stay outside it.
+                DataExpressionKind::WhereClause(clause) => {
+                    let variables = clause
+                        .declarations()
+                        .iter()
+                        .map(|declaration| declaration.variable().protect())
+                        .collect();
+                    self.scopes.push(scope, variables, false)
+                }
+                DataExpressionKind::FunctionSymbol(_)
+                | DataExpressionKind::MachineNumber(_)
+                | DataExpressionKind::Application(_) => scope,
+            };
 
-        Ok(ControlFlow::Continue(Step::Into(scope)))
+            Ok(ControlFlow::Continue(Step::Into(scope)))
+        })?;
+
+        match result {
+            None => Ok(()),
+            Some(never) => match never {},
+        }
     }
 }
 

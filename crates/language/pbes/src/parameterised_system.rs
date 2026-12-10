@@ -11,12 +11,11 @@ use merc_equations::ParameterisedSystem;
 use merc_equations::Visitor;
 use merc_equations::retained;
 use merc_utilities::Step;
-use merc_utilities::Visit;
+use merc_utilities::TermTraverse;
 
 use crate::Pbes;
 use crate::PbesExpression;
 use crate::PbesExpressionRef;
-use crate::PbesExpressionVisitor;
 use crate::PbesFold;
 use crate::PbesKind;
 use crate::PropositionalVariable;
@@ -127,8 +126,8 @@ impl<V> Walk<'_, V> {
         parent: usize,
         guard: Option<DataExpression>,
         bound: Vec<DataVariable>,
-    ) -> Visit<Infallible, usize, Infallible, Infallible> {
-        Ok(ControlFlow::Continue(Step::Into(self.push(parent, guard, bound))))
+    ) -> ControlFlow<Infallible, Step<Infallible, usize>> {
+        ControlFlow::Continue(Step::Into(self.push(parent, guard, bound)))
     }
 }
 
@@ -157,42 +156,42 @@ impl<V: Visitor> Walk<'_, V> {
             Arguments::Full(&arguments),
         );
     }
-}
 
-impl<'a, V: Visitor> PbesExpressionVisitor<'a> for Walk<'_, V> {
-    type Context = usize;
-    type Break = Infallible;
-    type Error = Infallible;
-
-    fn visit_node(&mut self, kind: &PbesKind<'a>, context: usize) -> Visit<Infallible, usize, Infallible, Infallible> {
-        match kind {
+    /// Presents the node `expr`, which is reached in the frame `context`, and gives the frame of
+    /// its operands.
+    fn step(
+        &mut self,
+        expr: &PbesExpressionRef<'_>,
+        context: usize,
+    ) -> ControlFlow<Infallible, Step<Infallible, usize>> {
+        match expr.kind() {
             PbesKind::Data(expr) => {
                 self.visitor.observe(&expr.protect());
-                Ok(ControlFlow::Continue(Step::Into(context)))
+                ControlFlow::Continue(Step::Into(context))
             }
             PbesKind::Instantiation(instantiation) => {
-                self.instantiation(instantiation, context);
-                Ok(ControlFlow::Continue(Step::Into(context)))
+                self.instantiation(&instantiation, context);
+                ControlFlow::Continue(Step::Into(context))
             }
             PbesKind::And(lhs, rhs) => {
-                let guard = as_data(lhs).or_else(|| as_data(rhs));
+                let guard = as_data(&lhs).or_else(|| as_data(&rhs));
                 self.into(context, guard, Vec::new())
             }
             PbesKind::Or(lhs, rhs) => {
-                let guard = as_data(lhs)
-                    .or_else(|| as_data(rhs))
+                let guard = as_data(&lhs)
+                    .or_else(|| as_data(&rhs))
                     .map(|data| DataExpression::negation(&data));
                 self.into(context, guard, Vec::new())
             }
             PbesKind::Imp(lhs, rhs) => {
                 // `lhs => rhs` is `!lhs || rhs`.
-                let guard = as_data(lhs).or_else(|| as_data(rhs).map(|data| DataExpression::negation(&data)));
+                let guard = as_data(&lhs).or_else(|| as_data(&rhs).map(|data| DataExpression::negation(&data)));
                 self.into(context, guard, Vec::new())
             }
             PbesKind::Forall(variables, _) | PbesKind::Exists(variables, _) => {
                 self.into(context, None, variables.iter().collect())
             }
-            PbesKind::True | PbesKind::False | PbesKind::Not(_) => Ok(ControlFlow::Continue(Step::Into(context))),
+            PbesKind::True | PbesKind::False | PbesKind::Not(_) => ControlFlow::Continue(Step::Into(context)),
         }
     }
 }
@@ -235,7 +234,7 @@ impl ParameterisedSystem for IndexedPbes {
             }],
         };
         let formula = &self.pbes.equations[equation.value()].formula;
-        walk.visit(&formula.copy(), 0);
+        let _: Option<Infallible> = formula.copy().visit_with(0, |expr, context| walk.step(expr, context));
     }
 
     fn map_data<F>(&mut self, equation: EquationIndex, f: &mut F)

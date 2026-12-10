@@ -4,15 +4,13 @@ use std::ops::ControlFlow;
 use ahash::AHashSet;
 use merc_aterm::Term;
 use merc_utilities::Step;
-use merc_utilities::Visit;
+use merc_utilities::TermTraverse;
 
 use crate::DataExpressionKind;
 use crate::DataExpressionRef;
-use crate::DataExpressionVisitor;
 use crate::DataVariable;
 use crate::DataVariableRef;
 use crate::is_data_variable;
-use crate::visit_data_expr;
 
 /// Returns true iff `term` contains no data variables, i.e. it is a ground term.
 ///
@@ -27,7 +25,7 @@ pub fn is_closed<'a, 'b, T: Term<'a, 'b>>(term: &'b T) -> bool {
     // than the size of the tree it unfolds to.
     let mut visited: AHashSet<DataExpressionRef<'a>> = AHashSet::new();
 
-    let variable: Option<()> = visit_data_expr(&DataExpressionRef::from(term.copy()), (), |expr, context| {
+    let variable: Option<()> = DataExpressionRef::from(term.copy()).visit_with((), |expr, context| {
         if !visited.insert(expr.copy()) {
             ControlFlow::Continue(Step::Prune)
         } else if is_data_variable(expr) {
@@ -60,7 +58,7 @@ pub fn mark_occurrences<'a, 'b, T: Term<'a, 'b>>(term: &'b T, variables: &[DataV
     // See is_closed for why keying on the term address is valid.
     let mut visited = AHashSet::new();
 
-    let _: Option<()> = visit_data_expr(&DataExpressionRef::from(term.copy()), (), |expr, context| {
+    let _: Option<()> = DataExpressionRef::from(term.copy()).visit_with((), |expr, context| {
         if !visited.insert(expr.index()) {
             ControlFlow::Continue(Step::Prune)
         } else if is_data_variable(expr) {
@@ -86,7 +84,7 @@ pub fn collect_variables<'a, 'b, T: Term<'a, 'b>>(term: &'b T, variables: &mut A
     // See is_closed for why keying on the term address is valid.
     let mut visited = AHashSet::new();
 
-    let _: Option<()> = visit_data_expr(&DataExpressionRef::from(term.copy()), (), |expr, context| {
+    let _: Option<()> = DataExpressionRef::from(term.copy()).visit_with((), |expr, context| {
         if !visited.insert(expr.index()) {
             ControlFlow::Continue(Step::Prune)
         } else if is_data_variable(expr) {
@@ -103,87 +101,52 @@ pub fn collect_variables<'a, 'b, T: Term<'a, 'b>>(term: &'b T, variables: &mut A
 /// Unlike [collect_variables], an occurrence that a binder or a where clause inside `term` binds
 /// is left out. The values of a where clause are outside the scope of its declarations.
 ///
-/// The variables are in the order of their first visit by [DataExpressionVisitor], so the result
-/// does not depend on hashing and is the same in every run.
+/// The variables are in the order of their first visit by [TermTraverse::visit_with], so the
+/// result does not depend on hashing and is the same in every run.
 pub fn free_variables<'a, 'b, T: Term<'a, 'b>>(term: &'b T) -> Vec<DataVariable> {
-    let mut visitor = FreeVariables {
-        scopes: Vec::new(),
-        visited: AHashSet::new(),
-        seen: AHashSet::new(),
-        free: Vec::new(),
-    };
-    visitor.visit(&DataExpressionRef::from(term.copy()), None);
-    visitor.free
-}
+    // The context is the innermost scope, an index into `scopes`, which forms a linked list of
+    // the variables bound around the visited node; `None` is the scope of the visited term.
+    let mut scopes: Vec<(DataVariable, Option<usize>)> = Vec::new();
+    // Whether an occurrence is free depends on the scope, so a shared subterm is visited once per
+    // scope in which it occurs.
+    let mut visited: AHashSet<(DataExpressionRef<'a>, Option<usize>)> = AHashSet::new();
+    let mut seen: AHashSet<DataVariableRef<'a>> = AHashSet::new();
+    let mut free = Vec::new();
 
-/// The context is the innermost scope, an index into `scopes`, which forms a linked list of the
-/// variables bound around the visited node; `None` is the scope of the visited term.
-struct FreeVariables<'a> {
-    scopes: Vec<(DataVariable, Option<usize>)>,
-    /// Whether an occurrence is free depends on the scope, so a shared subterm is visited once
-    /// per scope in which it occurs.
-    visited: AHashSet<(DataExpressionRef<'a>, Option<usize>)>,
-    seen: AHashSet<DataVariableRef<'a>>,
-    free: Vec<DataVariable>,
-}
-
-impl FreeVariables<'_> {
-    /// Returns the scope inside `scope` that binds `variable`.
-    fn bind(&mut self, variable: DataVariable, scope: Option<usize>) -> Option<usize> {
-        self.scopes.push((variable, scope));
-        Some(self.scopes.len() - 1)
-    }
-
-    /// Returns true iff `scope` or one of its enclosing scopes binds `variable`.
-    fn is_bound(&self, variable: &DataVariableRef<'_>, mut scope: Option<usize>) -> bool {
-        while let Some(index) = scope {
-            let (bound, parent) = &self.scopes[index];
-            if bound.copy() == *variable {
-                return true;
-            }
-            scope = *parent;
-        }
-        false
-    }
-}
-
-impl<'a> DataExpressionVisitor<'a> for FreeVariables<'a> {
-    type Context = Option<usize>;
-    type Break = Infallible;
-    type Error = Infallible;
-
-    fn visit_node(
-        &mut self,
-        kind: &DataExpressionKind<'a>,
-        mut scope: Option<usize>,
-    ) -> Visit<Infallible, Option<usize>, Infallible, Infallible> {
-        if !self.visited.insert((kind.expr(), scope)) {
-            return Ok(ControlFlow::Continue(Step::Prune));
+    let _: Option<Infallible> = DataExpressionRef::from(term.copy()).visit_with(None, |expr, mut scope| {
+        if !visited.insert((expr.copy(), scope)) {
+            return ControlFlow::Continue(Step::Prune);
         }
 
-        match kind {
+        match expr.kind() {
             DataExpressionKind::Variable(variable) => {
-                if !self.is_bound(variable, scope) && self.seen.insert(variable.copy()) {
-                    self.free.push(variable.protect());
+                let bound = std::iter::successors(scope, |&index| scopes[index].1)
+                    .any(|index| scopes[index].0.copy() == variable);
+                if !bound && seen.insert(variable.copy()) {
+                    free.push(variable.protect());
                 }
             }
             DataExpressionKind::Abstraction(binder) => {
                 for variable in binder.variables().iter() {
-                    scope = self.bind(variable, scope);
+                    scopes.push((variable, scope));
+                    scope = Some(scopes.len() - 1);
                 }
             }
             // The traversal passes this scope only to the body, the values stay outside it.
             DataExpressionKind::WhereClause(clause) => {
                 for declaration in clause.declarations().iter() {
-                    scope = self.bind(declaration.variable().protect(), scope);
+                    scopes.push((declaration.variable().protect(), scope));
+                    scope = Some(scopes.len() - 1);
                 }
             }
             DataExpressionKind::FunctionSymbol(_)
             | DataExpressionKind::MachineNumber(_)
             | DataExpressionKind::Application(_) => {}
         }
-        Ok(ControlFlow::Continue(Step::Into(scope)))
-    }
+        ControlFlow::Continue(Step::Into(scope))
+    });
+
+    free
 }
 
 #[cfg(test)]

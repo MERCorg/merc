@@ -8,12 +8,12 @@ use merc_data::DataExpression;
 use merc_data::DataExpressionKind;
 use merc_data::DataExpressionRef;
 use merc_data::DataVariable;
-use merc_data::visit_data_expr;
 use merc_sabre::RewriteEngine;
 use merc_sabre::utilities::VecSubstitution;
 use merc_utilities::ChainIter;
 use merc_utilities::ChainStack;
 use merc_utilities::Step;
+use merc_utilities::TermTraverse;
 
 use crate::QuantifierKind;
 use crate::binding::BindingArena;
@@ -154,15 +154,16 @@ fn find_one_point_equation<'a>(
 
 /// Returns whether `term` mentions any variable in `vars`.
 fn mentions_any(term: &DataExpressionRef<'_>, vars: &[DataVariable]) -> bool {
-    visit_data_expr(term, (), |expr, context| {
-        if let DataExpressionKind::Variable(variable) = expr.kind()
-            && vars.iter().any(|v| v.copy() == variable)
-        {
-            return ControlFlow::Break(());
-        }
-        ControlFlow::Continue(Step::Into(context))
-    })
-    .is_some()
+    term.copy()
+        .visit_with((), |expr, context| {
+            if let DataExpressionKind::Variable(variable) = expr.kind()
+                && vars.iter().any(|v| v.copy() == variable)
+            {
+                return ControlFlow::Break(());
+            }
+            ControlFlow::Continue(Step::Into(context))
+        })
+        .is_some()
 }
 
 #[cfg(test)]
