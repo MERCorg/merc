@@ -50,6 +50,8 @@ use merc_lts::LTS;
 use merc_lts::LtsBuilderMem;
 use merc_lts::MutexLtsBuilder;
 use merc_lts::read_mcrl2_aut;
+use merc_reduction::Equivalence;
+use merc_reduction::compare_lts;
 use merc_symbolic::LDD_CACHE_CAPACITY;
 use merc_symbolic::LDD_NODE_CAPACITY;
 use merc_symbolic::LddLenCache;
@@ -58,6 +60,10 @@ use merc_symbolic::SymbolicLpsOptions;
 use merc_symbolic::ldd_len;
 use merc_utilities::MercError;
 use merc_utilities::Timing;
+use merc_utilities::random_test;
+use rand::Rng;
+use rand::RngExt;
+use rand::seq::SliceRandom;
 use test_case::test_case;
 
 /// An example of `examples/mCRL2`, linearised by `mcrl22lps`.
@@ -568,4 +574,168 @@ fn test_undecided_locations_are_not_control_flow() {
     let lps = lps_over_two_constants(false);
     let cfg = CfgLinearProcessSpecification::new(TransformedLps::new(&lps).unwrap()).unwrap();
     assert!(cfg.control_flow_parameters().is_empty());
+}
+
+/// The names of the Boolean variables of the generated LPSs, which are both process parameters
+/// and summation variables, so that a summation variable can shadow a parameter.
+const NAMES: [&str; 3] = ["a", "b", "c"];
+
+/// The variable `NAMES[index]`.
+fn boolean(index: usize) -> DataVariable {
+    DataVariable::with_sort(NAMES[index], SortExpression::bool().copy())
+}
+
+/// A random Boolean data expression over the variables of [NAMES] at the positions in `scope`.
+fn random_data<R: Rng>(rng: &mut R, scope: &[usize]) -> DataExpression {
+    let atom = |rng: &mut R| -> DataExpression {
+        if scope.is_empty() || rng.random_bool(0.3) {
+            DataExpression::bool_literal(rng.random_bool(0.5))
+        } else {
+            boolean(scope[rng.random_range(0..scope.len())]).into()
+        }
+    };
+    match rng.random_range(0..6) {
+        0 => DataExpression::negation(&atom(rng)),
+        1 => DataExpression::and(&atom(rng), &atom(rng)),
+        2 => DataExpression::or(&atom(rng), &atom(rng)),
+        3 => DataExpression::equal(&SortExpression::bool(), &atom(rng), &atom(rng)),
+        _ => atom(rng),
+    }
+}
+
+/// A random LPS over Boolean parameters, with actions `a(Bool)` and `b`. The next values are
+/// often constants or keep the parameter, so that parameters are constant or only feed
+/// themselves.
+fn random_bool_lps<R: Rng>(rng: &mut R) -> LinearProcessSpecification {
+    let a = ActionLabel::new(ATermString::new("a"), vec![SortExpression::bool()]);
+    let b = ActionLabel::new(ATermString::new("b"), Vec::new());
+    let parameters: Vec<usize> = (0..NAMES.len()).filter(|_| rng.random_bool(0.7)).collect();
+
+    let action_summands = (0..rng.random_range(1..=3))
+        .map(|_| {
+            let summation: Vec<usize> = (0..NAMES.len()).filter(|_| rng.random_bool(0.25)).collect();
+            let mut scope = parameters.clone();
+            scope.extend(&summation);
+            let condition = random_data(rng, &scope);
+            let action = if rng.random_bool(0.5) {
+                Action::new(a.clone(), vec![random_data(rng, &scope)])
+            } else {
+                Action::new(b.clone(), Vec::new())
+            };
+            let next_state = parameters
+                .iter()
+                .map(|parameter| match rng.random_range(0..5) {
+                    0 => None,
+                    1 => Some(DataExpression::bool_literal(rng.random_bool(0.8))),
+                    2 => Some(boolean(*parameter).into()),
+                    _ => Some(random_data(rng, &scope)),
+                })
+                .collect();
+            ActionSummand::new(
+                summation.iter().map(|index| boolean(*index)).collect(),
+                condition,
+                MultiAction::untimed(vec![action]),
+                next_state,
+            )
+        })
+        .collect();
+
+    LinearProcessSpecification {
+        data_specification: Mcrl2DataSpecification::default(),
+        action_labels: vec![a, b],
+        global_variables: Vec::new(),
+        process_parameters: parameters.iter().map(|index| boolean(*index)).collect(),
+        action_summands,
+        deadlock_summands: Vec::new(),
+        initial_state: parameters
+            .iter()
+            .map(|_| DataExpression::bool_literal(rng.random_bool(0.5)))
+            .collect(),
+    }
+}
+
+/// The parameter and variable transformations, in a random order and combination, give an LPS
+/// that is strongly bisimilar to the input. An unused global variable is added at random, which
+/// [LpsTransformation::RemoveUnusedGlobalVariables] removes so that the result can be explored.
+#[test]
+#[cfg_attr(miri, ignore)] // Too slow under miri.
+fn test_random_parameter_transformations_preserve_strong_bisimilarity() {
+    // Every exploration builds a rewriter for the completed data specification, which takes
+    // seconds in a debug build, so the number of iterations is small.
+    random_test(20, |rng| {
+        let input = random_bool_lps(rng);
+
+        let mut transformations = vec![
+            LpsTransformation::RemoveUnusedSummationVariables,
+            LpsTransformation::EliminateConstantParameters,
+            LpsTransformation::RemoveUnusedParameters,
+        ];
+        transformations.shuffle(rng);
+        transformations.truncate(rng.random_range(1..=3));
+        let mut transformed = input.clone();
+        if rng.random_bool(0.3) {
+            transformed.global_variables = vec![DataVariable::with_sort("g", SortExpression::bool().copy())];
+            transformations.insert(0, LpsTransformation::RemoveUnusedGlobalVariables);
+        }
+        let result = preprocess(TransformedLps::new(&transformed).unwrap(), &transformations).unwrap();
+        let result_lps = result.lps().clone();
+
+        let explore = |lps: TransformedLps| {
+            explore_lps_explicit(
+                &mut builder(),
+                lps,
+                CachingStrategy::None,
+                ExplorationStrategy::Dfs,
+                false,
+                &Timing::new(),
+            )
+            .unwrap()
+        };
+        let (bisimilar, _) = compare_lts(
+            Equivalence::StrongBisim,
+            explore(TransformedLps::new(&input).unwrap()),
+            explore(result),
+            false,
+            false,
+            &Timing::new(),
+        );
+        assert!(
+            bisimilar,
+            "{transformations:?} gives an LPS that is not strongly bisimilar to\n{input}\nresult\n{result_lps}"
+        );
+    });
+}
+
+/// `proc P(a: Bool, b: Bool) = a -> a(a) . P(b = !b); init P(true, false);`: `a` is constant and `b`
+/// only feeds itself, so both are removed.
+#[test]
+#[cfg_attr(miri, ignore)] // Too slow under miri.
+fn test_constant_and_unused_parameters_are_removed() {
+    let (a, b) = (boolean(0), boolean(1));
+    let label = ActionLabel::new(ATermString::new("a"), vec![SortExpression::bool()]);
+    let lps = LinearProcessSpecification {
+        data_specification: Mcrl2DataSpecification::default(),
+        action_labels: vec![label.clone()],
+        global_variables: Vec::new(),
+        process_parameters: vec![a.clone(), b.clone()],
+        action_summands: vec![ActionSummand::new(
+            Vec::new(),
+            a.clone().into(),
+            MultiAction::untimed(vec![Action::new(label, vec![a.clone().into()])]),
+            vec![None, Some(DataExpression::negation(&b.clone().into()))],
+        )],
+        deadlock_summands: Vec::new(),
+        initial_state: vec![DataExpression::bool_literal(true), DataExpression::bool_literal(false)],
+    };
+
+    let result = preprocess(
+        TransformedLps::new(&lps).unwrap(),
+        &[
+            LpsTransformation::EliminateConstantParameters,
+            LpsTransformation::RemoveUnusedParameters,
+        ],
+    )
+    .unwrap();
+    assert!(result.lps().process_parameters.is_empty());
+    assert_eq!(explore(result, false).unwrap(), (1, 1));
 }
