@@ -53,7 +53,8 @@ allow = [
     "BSD-2-Clause",
     "BSD-3-Clause",
     "Zlib",
-    "Unicode-3.0"
+    "Unicode-3.0",
+    "ISC"
 ]
 # The confidence threshold for detecting a license from license text.
 confidence-threshold = 0.8
