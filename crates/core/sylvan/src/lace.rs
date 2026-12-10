@@ -70,23 +70,7 @@ pub(crate) fn run_value<R: Send, F: FnOnce() -> R + Send>(f: F) -> R {
         return f();
     }
 
-    struct Task<F, R> {
-        f: Option<F>,
-        result: Option<std::thread::Result<R>>,
-    }
-
-    unsafe extern "C" fn trampoline<F: FnOnce() -> R, R>(context: *mut c_void) {
-        // SAFETY: `context` points to the `Task` that `run_value` keeps alive until we return.
-        let task = unsafe { &mut *(context as *mut Task<F, R>) };
-        let f = task.f.take().expect("the task runs once");
-        // A panic must not unwind into C.
-        task.result = Some(catch_unwind(AssertUnwindSafe(f)));
-    }
-
-    let mut task = Task {
-        f: Some(f),
-        result: None,
-    };
+    let mut task = Task::new(f);
     let _submit = lock_submit();
     // Without a handle an operation is still possible on the constant sets, which own no reference.
     assert!(
@@ -95,31 +79,48 @@ pub(crate) fn run_value<R: Send, F: FnOnce() -> R + Send>(f: F) -> R {
     );
     // SAFETY: `lace_run_callback` blocks until the callback has finished, so `task` outlives it.
     unsafe {
-        ffi::lace_run_callback(Some(trampoline::<F, R>), &mut task as *mut Task<F, R> as *mut c_void);
+        ffi::lace_run_callback(Some(Task::<F, R>::trampoline), task.as_context());
     }
-
     match task.result.expect("the callback has run") {
         Ok(result) => result,
         Err(payload) => resume_unwind(payload),
     }
 }
 
-/// One half of a [`join`]: the closure, and its result once it ran. Each half is only touched by the
-/// worker that runs it, and Lace's `SYNC` orders that before the caller reads the result.
-struct Half<F, R> {
+/// A closure that a Lace worker runs, and its result once it ran.
+///
+/// The closure is `None` only after [`Task::trampoline`] has taken it out: the `Option` is how it moves out through
+/// the pointer that the C callback gets.
+struct Task<F, R> {
     f: Option<F>,
     result: Option<std::thread::Result<R>>,
 }
 
-impl<F: FnOnce() -> R, R> Half<F, R> {
-    fn run(&mut self) {
-        let f = self.f.take().expect("a half runs once");
-        // A panic must not unwind into C.
-        self.result = Some(catch_unwind(AssertUnwindSafe(f)));
+impl<F: FnOnce() -> R, R> Task<F, R> {
+    fn new(f: F) -> Self {
+        Task {
+            f: Some(f),
+            result: None,
+        }
     }
 
-    fn into_result(self) -> std::thread::Result<R> {
-        self.result.expect("Lace has run both halves")
+    /// The `context` for [`Task::trampoline`].
+    fn as_context(&mut self) -> *mut c_void {
+        self as *mut Self as *mut c_void
+    }
+
+    /// Runs the closure of the `Task` at `context`.
+    ///
+    /// # Safety
+    ///
+    /// `context` comes from [`Task::as_context`], and the task stays alive and is not accessed otherwise until
+    /// this call has returned.
+    unsafe extern "C" fn trampoline(context: *mut c_void) {
+        // SAFETY: The caller guarantees exclusive access to a live task, see above.
+        let task = unsafe { &mut *(context as *mut Self) };
+        let f = task.f.take().expect("a task runs once");
+        // A panic must not unwind into C.
+        task.result = Some(catch_unwind(AssertUnwindSafe(f)));
     }
 }
 
@@ -131,39 +132,26 @@ where
     A: FnOnce() -> RA + Send,
     B: FnOnce() -> RB + Send,
 {
-    struct Halves<A, B, RA, RB> {
-        a: Mutex<Half<A, RA>>,
-        b: Mutex<Half<B, RB>>,
-    }
-
-    unsafe extern "C" fn callback<A: FnOnce() -> RA, B: FnOnce() -> RB, RA, RB>(context: *mut c_void, index: usize) {
-        // SAFETY: `context` points to the `Halves` that `join` keeps alive until `sylvan_sys_join` returns.
-        let halves = unsafe { &*(context as *const Halves<A, B, RA, RB>) };
-        // Uncontended: every half is run by exactly one worker.
-        match index {
-            0 => halves.a.lock().unwrap_or_else(|e| e.into_inner()).run(),
-            _ => halves.b.lock().unwrap_or_else(|e| e.into_inner()).run(),
-        }
-    }
-
-    let halves = Halves {
-        a: Mutex::new(Half {
-            f: Some(a),
-            result: None,
-        }),
-        b: Mutex::new(Half {
-            f: Some(b),
-            result: None,
-        }),
-    };
+    let mut a = Task::new(a);
+    let mut b = Task::new(b);
     // A raw pointer is not `Send`, its address is.
-    let context = &halves as *const Halves<A, B, RA, RB> as usize;
-    // SAFETY: `sylvan_sys_join` must run on a worker, which `run_value` ensures, and it returns only after both
-    // halves ran, so `halves` outlives every use of `context`.
-    run_value(|| unsafe { ffi::sylvan_sys_join(Some(callback::<A, B, RA, RB>), context as *mut c_void) });
+    let context_a = a.as_context() as usize;
+    let context_b = b.as_context() as usize;
+    // SAFETY: `sylvan_sys_join` must run on a worker, which `run_value` ensures. Each callback gets its own task, so
+    // no task is accessed by two threads at once. `sylvan_sys_join` returns only after both callbacks returned, and
+    // Lace's SYNC orders the writes of the spawned callback before that, so both tasks outlive every use of their
+    // context, and are only read here afterwards.
+    run_value(|| unsafe {
+        ffi::sylvan_sys_join(
+            Some(Task::<A, RA>::trampoline),
+            context_a as *mut c_void,
+            Some(Task::<B, RB>::trampoline),
+            context_b as *mut c_void,
+        )
+    });
 
-    let a = halves.a.into_inner().unwrap_or_else(|e| e.into_inner()).into_result();
-    let b = halves.b.into_inner().unwrap_or_else(|e| e.into_inner()).into_result();
+    let a = a.result.expect("Lace has run `a`");
+    let b = b.result.expect("Lace has run `b`");
     match (a, b) {
         (Ok(a), Ok(b)) => (a, b),
         (Err(payload), _) | (_, Err(payload)) => resume_unwind(payload),

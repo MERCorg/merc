@@ -12,7 +12,6 @@ use sylvan_sys as ffi;
 
 use crate::Ldd;
 use crate::lace::run;
-use crate::ldd::LDD_FALSE;
 
 /// A saturation event: a group of transitions that saturation fires on the sets at its `top` position, see
 /// [`Ldd::saturate`].
@@ -61,7 +60,7 @@ where
     // SAFETY: `context` points to the `Context` that `saturate` keeps alive during the call.
     let context = unsafe { &*(context as *const Context<E, R, P>) };
     if context.failed.load(Ordering::Relaxed) {
-        return LDD_FALSE;
+        return ffi::lddmc_false;
     }
     // Saturation protects `set`, so borrowing it needs no reference of its own.
     let set = ManuallyDrop::new(Ldd { id: set });
@@ -71,11 +70,11 @@ where
         Ok(Ok(relation)) => ManuallyDrop::new(relation).id,
         Ok(Err(error)) => {
             context.fail(Some(error), None);
-            LDD_FALSE
+            ffi::lddmc_false
         }
         Err(payload) => {
             context.fail(None, Some(payload));
-            LDD_FALSE
+            ffi::lddmc_false
         }
     }
 }
