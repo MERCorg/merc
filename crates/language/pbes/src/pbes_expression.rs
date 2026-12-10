@@ -355,7 +355,7 @@ impl<'a> PbesExpressionRef<'a> {
         F: FnMut(&PbesExpressionRef<'a>) -> bool,
     {
         self.copy()
-            .visit(|expr| {
+            .visit(|expr, _kind| {
                 if predicate(expr) {
                     ControlFlow::Break(())
                 } else {

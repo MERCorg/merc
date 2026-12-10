@@ -17,14 +17,19 @@ use crate::DataExpressionRef;
 /// and [DataExpressionKind::WhereClause]. The variables bound by binders and where clauses are not
 /// visited as variables, only their occurrences are.
 impl<'a> TermTraverse for DataExpressionRef<'a> {
-    fn push_children<C: Copy>(&self, outer: C, inner: C, stack: &mut Vec<(Self, C)>) {
-        let kind = self.kind();
+    type Kind = DataExpressionKind<'a>;
+
+    fn classify(&self) -> DataExpressionKind<'a> {
+        self.kind()
+    }
+
+    fn push_children<C: Copy>(&self, kind: DataExpressionKind<'a>, outer: C, inner: C, stack: &mut Vec<(Self, C)>) {
         match kind {
             DataExpressionKind::Variable(_)
             | DataExpressionKind::FunctionSymbol(_)
             | DataExpressionKind::MachineNumber(_) => {}
             DataExpressionKind::Application(_) => {
-                // Reuses the classification above, `self.data_arguments()` would classify again.
+                // Reuses the classification, `self.data_arguments()` would classify again.
                 stack.extend(kind.data_arguments().map(|argument| (argument, inner)));
             }
             DataExpressionKind::Abstraction(_) => stack.push((self.arg(2).into(), inner)),
@@ -66,8 +71,8 @@ mod tests {
         let term = DataExpression::from_string("f(g(a), b)").unwrap();
 
         let mut names = Vec::new();
-        let result: Option<Infallible> = term.copy().visit(|expr| {
-            match expr.kind() {
+        let result: Option<Infallible> = term.copy().visit(|_expr, kind| {
+            match kind {
                 DataExpressionKind::FunctionSymbol(symbol) => names.push(symbol.name().value().to_string()),
                 DataExpressionKind::Application(application) => {
                     names.push(application.data_function_symbol().name().value().to_string())
@@ -88,9 +93,9 @@ mod tests {
 
         // Counting the applications visited before the break shows that `h` is never reached.
         let mut visited = 0;
-        let found = term.copy().visit_with((), |expr, context| {
+        let found = term.copy().visit_with((), |_expr, kind, context| {
             visited += 1;
-            if let DataExpressionKind::Variable(variable) = expr.kind() {
+            if let DataExpressionKind::Variable(variable) = kind {
                 ControlFlow::Break(variable.protect())
             } else {
                 ControlFlow::Continue(Step::Into(context))
@@ -106,7 +111,7 @@ mod tests {
         let term = DataExpression::from_string("f(g(a), b)").unwrap();
 
         let mut visited = Vec::new();
-        let result: Option<Infallible> = term.copy().visit_with((), |expr, _context| {
+        let result: Option<Infallible> = term.copy().visit_with((), |expr, _kind, _context| {
             visited.push(format!("{expr}"));
 
             // Everything below `g` is skipped, so `a` is never visited.
@@ -127,7 +132,7 @@ mod tests {
 
         // The context is the depth of the node, which is one more than its parent's.
         let mut depths = Vec::new();
-        let result: Option<Infallible> = term.copy().visit_with(0, |expr: &DataExpressionRef<'_>, depth| {
+        let result: Option<Infallible> = term.copy().visit_with(0, |expr: &DataExpressionRef<'_>, _kind, depth| {
             depths.push((format!("{expr}"), depth));
             ControlFlow::Continue(Step::Into(depth + 1))
         });
@@ -154,8 +159,8 @@ mod tests {
 
         // The context counts the where clauses that a node is in the scope of.
         let mut scopes = Vec::new();
-        let _: Option<()> = clause.copy().visit_with(0, |expr, inside| {
-            match expr.kind() {
+        let _: Option<()> = clause.copy().visit_with(0, |_expr, kind, inside| {
+            match kind {
                 DataExpressionKind::Variable(variable) => scopes.push((variable.name().to_string(), inside)),
                 DataExpressionKind::WhereClause(_) => return ControlFlow::Continue(Step::Into(inside + 1)),
                 _ => {}
@@ -177,8 +182,8 @@ mod tests {
             DataWhereClause::new(lambda, &[DataWhrDecl::new(y.clone(), x.clone().into())]).into();
 
         let mut variables = Vec::new();
-        let _: Option<()> = clause.copy().visit_with((), |expr, context| {
-            if let DataExpressionKind::Variable(variable) = expr.kind() {
+        let _: Option<()> = clause.copy().visit_with((), |_expr, kind, context| {
+            if let DataExpressionKind::Variable(variable) = kind {
                 variables.push(variable.name().to_string());
             }
             ControlFlow::Continue(Step::Into(context))

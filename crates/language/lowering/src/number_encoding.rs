@@ -27,7 +27,7 @@ where
     let mut visited: HashSet<DataExpressionRef<'_>> = HashSet::new();
 
     for expression in &expressions {
-        let binary = expression.copy().visit_with((), |expr, context| {
+        let binary = expression.copy().visit_with((), |expr, _kind, context| {
             if !visited.insert(expr.copy()) {
                 return ControlFlow::Continue(Step::Prune);
             }

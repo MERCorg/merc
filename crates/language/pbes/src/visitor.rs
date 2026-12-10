@@ -17,13 +17,21 @@ use crate::PropositionalVariableInstantiationRef;
 /// instantiation are not visited either. Visit a data expression of [PbesKind::Data] on its own to
 /// look inside it.
 impl<'a> TermTraverse for PbesExpressionRef<'a> {
-    fn push_children<C: Copy>(&self, _outer: C, inner: C, stack: &mut Vec<(Self, C)>) {
-        stack.extend(
-            operands(self.kind())
-                .into_iter()
-                .flatten()
-                .map(|operand| (operand, inner)),
-        );
+    type Kind = PbesKind<'a>;
+
+    fn classify(&self) -> PbesKind<'a> {
+        self.kind()
+    }
+
+    fn push_children<C: Copy>(&self, kind: PbesKind<'a>, _outer: C, inner: C, stack: &mut Vec<(Self, C)>) {
+        match kind {
+            PbesKind::True | PbesKind::False | PbesKind::Data(_) | PbesKind::Instantiation(_) => {}
+            PbesKind::Not(body) | PbesKind::Forall(_, body) | PbesKind::Exists(_, body) => stack.push((body, inner)),
+            PbesKind::And(lhs, rhs) | PbesKind::Or(lhs, rhs) | PbesKind::Imp(lhs, rhs) => {
+                stack.push((lhs, inner));
+                stack.push((rhs, inner));
+            }
+        }
     }
 }
 
@@ -206,8 +214,8 @@ mod tests {
     #[test]
     fn test_visit_order_is_left_to_right() {
         let mut names = Vec::new();
-        let result: Option<Infallible> = example().copy().visit(|expr| {
-            if let PbesKind::Instantiation(instantiation) = expr.kind() {
+        let result: Option<Infallible> = example().copy().visit(|_expr, kind| {
+            if let PbesKind::Instantiation(instantiation) = kind {
                 names.push(instantiation.name().value().to_string());
             }
             ControlFlow::Continue(())
@@ -220,7 +228,7 @@ mod tests {
     #[test]
     fn test_visit_breaks_early() {
         let mut visited = 0;
-        let found = example().copy().visit_with((), |expr, context| {
+        let found = example().copy().visit_with((), |expr, _kind, context| {
             visited += 1;
             if format!("{expr}") == "Y" {
                 ControlFlow::Break(())
@@ -237,14 +245,17 @@ mod tests {
     fn test_visit_prunes_and_threads_context() {
         // The context is the depth of the node; everything below the `&&` is skipped.
         let mut depths = Vec::new();
-        let result: Option<Infallible> = example().copy().visit_with(0, |expr: &PbesExpressionRef<'_>, depth| {
-            depths.push((format!("{expr}"), depth));
-            if format!("{expr}") == "X && Y" {
-                ControlFlow::Continue(Step::Prune)
-            } else {
-                ControlFlow::Continue(Step::Into(depth + 1))
-            }
-        });
+        let result: Option<Infallible> =
+            example()
+                .copy()
+                .visit_with(0, |expr: &PbesExpressionRef<'_>, _kind, depth| {
+                    depths.push((format!("{expr}"), depth));
+                    if format!("{expr}") == "X && Y" {
+                        ControlFlow::Continue(Step::Prune)
+                    } else {
+                        ControlFlow::Continue(Step::Into(depth + 1))
+                    }
+                });
 
         assert!(result.is_none());
         assert_eq!(

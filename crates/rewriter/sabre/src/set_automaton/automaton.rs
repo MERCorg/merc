@@ -805,14 +805,14 @@ pub fn is_first_order(expr: &DataExpression) -> bool {
     // the size of the term graph.
     let mut visited = HashSet::default();
 
-    let higher_order: Option<()> = expr.copy().visit_with((), |expr, context| {
+    let higher_order: Option<()> = expr.copy().visit_with((), |expr, kind, context| {
         if !visited.insert(expr.index()) {
             return ControlFlow::Continue(Step::Prune);
         }
 
         // The visitor descends into the arguments of an application but not into its head, so
         // every symbol and variable reached here occurs as a value.
-        let first_order = match expr.kind() {
+        let first_order = match kind {
             DataExpressionKind::Variable(variable) => !is_function_sort(&variable.sort()),
             DataExpressionKind::FunctionSymbol(symbol) => !is_function_sort(&symbol.sort()),
             DataExpressionKind::MachineNumber(_) => true,
@@ -981,8 +981,8 @@ fn rule_symbols<F: FnMut(DataFunctionSymbol, usize)>(rule: &Rule, record: &mut F
 
 /// Calls `record` with every data symbol in the term, and the arity that it occurs with.
 fn find_symbols<F: FnMut(DataFunctionSymbol, usize)>(t: &DataExpressionRef<'_>, record: &mut F) {
-    let _: Option<Infallible> = t.copy().visit(|expr| {
-        match expr.kind() {
+    let _: Option<Infallible> = t.copy().visit(|_expr, kind| {
+        match kind {
             DataExpressionKind::FunctionSymbol(function_symbol) => {
                 record(function_symbol.protect(), 0);
             }

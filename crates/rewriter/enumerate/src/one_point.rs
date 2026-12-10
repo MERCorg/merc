@@ -155,9 +155,9 @@ fn find_one_point_equation<'a>(
 /// Returns whether `term` mentions any variable in `vars`.
 fn mentions_any(term: &DataExpressionRef<'_>, vars: &[DataVariable]) -> bool {
     term.copy()
-        .visit_with((), |expr, context| {
-            if let DataExpressionKind::Variable(variable) = expr.kind()
-                && vars.iter().any(|v| v.copy() == variable)
+        .visit_with((), |_expr, kind, context| {
+            if let DataExpressionKind::Variable(variable) = kind
+                && vars.iter().any(|v| v.copy() == *variable)
             {
                 return ControlFlow::Break(());
             }
