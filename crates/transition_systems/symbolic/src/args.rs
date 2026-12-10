@@ -14,7 +14,19 @@ pub const LDD_NODE_CAPACITY: usize = 1 << 22;
 pub const LDD_CACHE_CAPACITY: usize = 1 << 22;
 
 #[cfg(feature = "clap")]
-pub use cli::*;
+pub use cli::BackendKind;
+#[cfg(feature = "clap")]
+pub use cli::ExplorationArgs;
+#[cfg(feature = "clap")]
+pub use cli::MaxIterationsArgs;
+#[cfg(feature = "clap")]
+pub use cli::ReorderArgs;
+#[cfg(feature = "clap")]
+pub use cli::SymbolicArgs;
+#[cfg(feature = "clap")]
+pub use cli::WithBackend;
+#[cfg(feature = "clap")]
+pub use cli::WithBddBackend;
 
 #[cfg(feature = "clap")]
 mod cli {
@@ -46,12 +58,12 @@ mod cli {
         /// The result of [`WithBackend::run`].
         type Output;
 
-        /// Runs with the LDD backend `storage`; `new_bdd` returns a BDD backend without variables, created on
+        /// Runs with the LDD backend `storage`; `new_bdd_backend` returns a BDD backend without variables, created on
         /// demand since a BDD manager of OxiDD allocates its tables up front.
         fn run<L: LddBackend, B: BddBackend>(
             self,
             storage: &L,
-            new_bdd: &dyn Fn() -> B,
+            new_bdd_backend: &dyn Fn() -> B,
         ) -> Result<Self::Output, MercError>;
     }
 
@@ -61,9 +73,9 @@ mod cli {
         /// The result of [`WithBddBackend::run`].
         type Output;
 
-        /// Runs with `new_bdd`, which returns a BDD backend without variables, created on demand since a BDD manager
+        /// Runs with `new_bdd_backend`, which returns a BDD backend without variables, created on demand since a BDD manager
         /// of OxiDD allocates its tables up front.
-        fn run<B: BddBackend>(self, new_bdd: &dyn Fn() -> B) -> Result<Self::Output, MercError>;
+        fn run<B: BddBackend>(self, new_bdd_backend: &dyn Fn() -> B) -> Result<Self::Output, MercError>;
     }
 
     /// The error for `--backend sylvan` in a build without Sylvan.

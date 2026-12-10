@@ -28,9 +28,9 @@ pub(crate) use ldd::*;
 pub(crate) use util::*;
 
 #[cfg(test)]
-pub(crate) use random_symbolic_lts::*;
+pub(crate) use random_symbolic_lts::random_symbolic_lts;
 #[cfg(test)]
-pub(crate) use random_vector_set::*;
+pub(crate) use random_vector_set::random_vector_set;
 
 pub use args::BDD_CACHE_CAPACITY;
 pub use args::BDD_NODE_CAPACITY;
