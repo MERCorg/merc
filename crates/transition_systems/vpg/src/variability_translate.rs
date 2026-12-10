@@ -22,7 +22,11 @@ use crate::warn_unknown_action_labels;
 
 /// Type checks `spec` and translates it against `fts` into a variability parity game. `spec`'s own
 /// `act` declarations are optional, as in [`crate::translate()`]; unlike that function, there's no
-/// desugaring step first, since regular-expression modalities (`*`/`+`) were never supported here.
+/// desugaring step first, since regular-expression modalities (`*`/`+`) are not supported here.
+///
+/// The configuration of the game is the one of `feature_diagram`, and its feature variables are
+/// [`FeatureDiagram::variables`]: the backend can hold other variables as well, so they are not assumed to be
+/// the first ones.
 pub fn translate_vpg<B: BddBackend>(
     backend: &B,
     fts: &FeatureTransitionSystem<String, B>,
@@ -128,13 +132,13 @@ mod tests {
     use crate::FeatureDiagram;
     use crate::compute_reachable;
     use crate::read_fts;
-    use crate::test_backends::bdd_backend_tests;
     use crate::translate_vpg;
+    use merc_symbolic::bdd_backend_tests;
 
     bdd_backend_tests!(test_vpg_running_example => check_vpg_running_example);
 
-    fn check_vpg_running_example<B: BddBackend>(new_backend: fn() -> B) {
-        let backend = &new_backend();
+    fn check_vpg_running_example<B: BddBackend>(new_bdd_backend: fn() -> B) {
+        let backend = &new_bdd_backend();
 
         let fd = FeatureDiagram::from_reader(
             backend,

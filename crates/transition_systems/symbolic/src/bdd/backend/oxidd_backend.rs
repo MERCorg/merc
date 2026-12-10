@@ -59,6 +59,9 @@ fn is_terminal_edge<'id>(
 }
 
 /// Applies the `_edge` operation `op` of OxiDD to the given functions.
+///
+/// This takes no lock: the manager is already acquired by the context, and [`BDDFunction::from_edge`] only
+/// increments the reference count of the manager.
 macro_rules! edge_op {
     ($ops:expr, $op:path, $($arg:expr),+) => {{
         let m = $ops.manager;
@@ -356,8 +359,19 @@ impl BddBackend for BDDManagerRef {
     }
 
     fn add_vars(&self, names: Vec<String>) -> Result<Range<VarNo>, MercError> {
-        self.with_manager_exclusive(|manager| manager.add_named_vars(names))
-            .map_err(|error| format!("failed to create the variables: {error}").into())
+        let count = VarNo::try_from(names.len())?;
+        Ok(self.with_manager_exclusive(|manager| {
+            let vars = manager.add_vars(count);
+            for (var, name) in vars.clone().zip(names) {
+                // OxiDD requires unique names, while the names are only for visualisation: a name that is in use, for
+                // example by the variables of another feature diagram, is told apart by the variable number.
+                if manager.set_var_name(var, name.as_str()).is_err() {
+                    // A name that is still in use is left out.
+                    let _ = manager.set_var_name(var, format!("{name}#{var}"));
+                }
+            }
+            vars
+        }))
     }
 
     fn set_var_order(&self, order: &[VarNo]) -> Result<(), MercError> {

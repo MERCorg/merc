@@ -289,7 +289,11 @@ struct ExploreSymbolic<'a> {
 impl WithBackend for ExploreSymbolic<'_> {
     type Output = bool;
 
-    fn run<L: LddBackend, B: BddBackend>(self, storage: &L, _new_bdd: &dyn Fn() -> B) -> Result<bool, MercError> {
+    fn run<L: LddBackend, B: BddBackend>(
+        self,
+        storage: &L,
+        _new_bdd_backend: &dyn Fn() -> B,
+    ) -> Result<bool, MercError> {
         let ExploreSymbolic {
             args,
             lps,

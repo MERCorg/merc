@@ -347,7 +347,7 @@ pub(crate) fn empty_set<B: LddBackend>(game: &SymbolicParityGame<B>) -> Result<B
 mod tests {
     use merc_symbolic::LddBackend;
 
-    use crate::test_backends::backend_tests;
+    use merc_symbolic::backend_tests;
     use rand::RngExt;
 
     use merc_io::DumpFiles;

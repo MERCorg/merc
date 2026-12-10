@@ -304,21 +304,21 @@ mod tests {
     use crate::SymbolicLtsBdd;
     use crate::convert_symbolic_lts;
     use crate::convert_symbolic_lts_bdd;
+    use crate::ldd_bdd_backend_tests;
     use crate::random_symbolic_lts;
     use crate::read_symbolic_lts;
-    use crate::test_backends::bdd_backend_tests;
 
-    bdd_backend_tests!(
+    ldd_bdd_backend_tests!(
         test_convert_symbolic_lts_bdd_abp => check_convert_symbolic_lts_bdd_abp,
         test_random_convert_symbolic_lts_bdd => check_random_convert_symbolic_lts_bdd,
     );
 
-    fn check_convert_symbolic_lts_bdd_abp<L: LddBackend, B: BddBackend>(ldd_manager: &L, new_backend: fn() -> B) {
+    fn check_convert_symbolic_lts_bdd_abp<L: LddBackend, B: BddBackend>(ldd_manager: &L, new_bdd_backend: fn() -> B) {
         test_logger();
 
         let input = include_bytes!("../../../../../examples/lts/abp.sym");
 
-        let bdd_manager = new_backend();
+        let bdd_manager = new_bdd_backend();
         let symbolic_lts = read_symbolic_lts(ldd_manager, &input[..]).unwrap();
         let symbolic_lts_bdd = SymbolicLtsBdd::from_symbolic_lts(ldd_manager, &bdd_manager, &symbolic_lts).unwrap();
 
@@ -329,13 +329,16 @@ mod tests {
         assert_eq!(lts.num_of_transitions(), 92);
     }
 
-    fn check_random_convert_symbolic_lts_bdd<L: LddBackend, B: BddBackend>(ldd_manager: &L, new_backend: fn() -> B) {
+    fn check_random_convert_symbolic_lts_bdd<L: LddBackend, B: BddBackend>(
+        ldd_manager: &L,
+        new_bdd_backend: fn() -> B,
+    ) {
         random_test(100, |rng| {
             let lts = random_symbolic_lts(rng, ldd_manager, 10, 5).unwrap();
             let mut builder = LtsBuilderMem::new(Vec::new(), Vec::new());
             let explicit_lts = convert_symbolic_lts(ldd_manager, &mut builder, &lts).unwrap();
 
-            let bdd_manager = new_backend();
+            let bdd_manager = new_bdd_backend();
             let lts_bdd = SymbolicLtsBdd::from_symbolic_lts(ldd_manager, &bdd_manager, &lts).unwrap();
 
             let mut builder = LtsBuilderMem::new(Vec::new(), Vec::new());

@@ -112,21 +112,21 @@ mod tests {
     use crate::BddBackend;
     use crate::LddBackend;
     use crate::SymbolicLtsBdd;
+    use crate::ldd_bdd_backend_tests;
     use crate::random_symbolic_lts;
     use crate::reachability;
     use crate::reachability_bdd;
-    use crate::test_backends::bdd_backend_tests;
 
-    bdd_backend_tests!(test_random_reachability => check_random_reachability);
+    ldd_bdd_backend_tests!(test_random_reachability => check_random_reachability);
 
-    fn check_random_reachability<L: LddBackend, B: BddBackend>(manager: &L, new_backend: fn() -> B) {
+    fn check_random_reachability<L: LddBackend, B: BddBackend>(manager: &L, new_bdd_backend: fn() -> B) {
         random_test(100, |rng| {
             // We don't really check anything here, just ensure that reachability runs without errors.
             let lts = random_symbolic_lts(rng, manager, 10, 5).unwrap();
             let reachable_states = reachability(manager, &lts, &Timing::new()).unwrap();
             let num_reachable_states = Some(manager.len(&reachable_states) as u128);
 
-            let manager_ref = new_backend();
+            let manager_ref = new_bdd_backend();
             let lts_bdd = SymbolicLtsBdd::from_symbolic_lts(manager, &manager_ref, &lts).unwrap();
 
             let reachable_states_bdd = reachability_bdd(&manager_ref, &lts_bdd, false).unwrap();

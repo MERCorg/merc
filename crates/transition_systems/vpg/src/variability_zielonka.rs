@@ -584,9 +584,9 @@ mod tests {
     use crate::VpgSolver;
     use crate::random_variability_parity_game;
     use crate::solve_variability_zielonka;
-    use crate::test_backends::bdd_backend_tests;
     use crate::verify_variability_product_zielonka_solution;
     use crate::write_vpg;
+    use merc_symbolic::bdd_backend_tests;
 
     bdd_backend_tests!(
         test_random_variability_parity_game_solve => check_random_variability_parity_game_solve,
@@ -596,11 +596,11 @@ mod tests {
             => check_random_variability_parity_game_solve_optimised_left_alternative_solving_agrees_with_family,
     );
 
-    fn check_random_variability_parity_game_solve<B: BddBackend>(new_backend: fn() -> B) {
+    fn check_random_variability_parity_game_solve<B: BddBackend>(new_bdd_backend: fn() -> B) {
         random_test(100, |rng| {
             let files = DumpFiles::new("test_random_variability_parity_game_solve");
 
-            let vpg = random_variability_parity_game(&new_backend(), rng, true, 20, 3, 3, 3).unwrap();
+            let vpg = random_variability_parity_game(&new_bdd_backend(), rng, true, 20, 3, 3, 3).unwrap();
 
             files.dump("input.vpg", |w| write_vpg(w, &vpg)).unwrap();
 
@@ -609,11 +609,11 @@ mod tests {
         })
     }
 
-    fn check_random_variability_parity_game_solve_optimised_left<B: BddBackend>(new_backend: fn() -> B) {
+    fn check_random_variability_parity_game_solve_optimised_left<B: BddBackend>(new_bdd_backend: fn() -> B) {
         random_test(100, |rng| {
             let files = DumpFiles::new("test_random_variability_parity_game_solve_optimised_left");
 
-            let vpg = random_variability_parity_game(&new_backend(), rng, true, 20, 3, 3, 3).unwrap();
+            let vpg = random_variability_parity_game(&new_bdd_backend(), rng, true, 20, 3, 3, 3).unwrap();
 
             files.dump("input.vpg", |w| write_vpg(w, &vpg)).unwrap();
 
@@ -628,12 +628,12 @@ mod tests {
     fn check_random_variability_parity_game_solve_optimised_left_alternative_solving_agrees_with_family<
         B: BddBackend,
     >(
-        new_backend: fn() -> B,
+        new_bdd_backend: fn() -> B,
     ) {
         random_test(50, |rng| {
             let files = DumpFiles::new("test_random_variability_parity_game_solve_optimised_left_alternative_solving");
 
-            let vpg = random_variability_parity_game(&new_backend(), rng, true, 20, 3, 3, 3).unwrap();
+            let vpg = random_variability_parity_game(&new_bdd_backend(), rng, true, 20, 3, 3, 3).unwrap();
 
             files.dump("input.vpg", |w| write_vpg(w, &vpg)).unwrap();
 

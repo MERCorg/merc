@@ -906,15 +906,15 @@ mod tests {
     use crate::compute_vars_bdd;
     use crate::convert_symbolic_lts;
     use crate::convert_symbolic_lts_bdd;
+    use crate::ldd_bdd_backend_tests;
     use crate::quotient_symbolic;
     use crate::random_bdd;
     use crate::random_symbolic_lts;
     use crate::read_symbolic_lts;
     use crate::required_bits_64;
     use crate::sigref_symbolic;
-    use crate::test_backends::bdd_backend_tests;
 
-    bdd_backend_tests!(
+    ldd_bdd_backend_tests!(
         test_random_encode_blocks => check_random_encode_blocks,
         test_random_sigref_split_signature => check_random_sigref_split_signature,
         test_szymanski_symbolic_refinement => check_szymanski_symbolic_refinement,
@@ -925,8 +925,8 @@ mod tests {
     );
 
     /// Returns a backend with `count` variables, and their functions.
-    fn with_vars<B: BddBackend>(new_backend: fn() -> B, count: u32) -> (B, Vec<B::Bdd>) {
-        let backend = new_backend();
+    fn with_vars<B: BddBackend>(new_bdd_backend: fn() -> B, count: u32) -> (B, Vec<B::Bdd>) {
+        let backend = new_bdd_backend();
         let vars: Vec<_> = backend
             .add_vars((0..count).map(|i| format!("b_{i}")).collect())
             .unwrap()
@@ -935,10 +935,10 @@ mod tests {
         (backend, functions)
     }
 
-    fn check_random_encode_blocks<L: LddBackend, B: BddBackend>(_ldd: &L, new_backend: fn() -> B) {
+    fn check_random_encode_blocks<L: LddBackend, B: BddBackend>(_ldd: &L, new_bdd_backend: fn() -> B) {
         random_test(100, |rng| {
             let block_number: u64 = rng.random();
-            let (backend, block_variables_bdds) = with_vars(new_backend, required_bits_64(block_number));
+            let (backend, block_variables_bdds) = with_vars(new_bdd_backend, required_bits_64(block_number));
 
             let encoded = encode_block(&backend, &block_variables_bdds, block_number).unwrap();
             let decoded = decode_block(&backend, &encoded);
@@ -950,18 +950,18 @@ mod tests {
         })
     }
 
-    fn check_random_sigref_split_signature<L: LddBackend, B: BddBackend>(ldd_manager: &L, new_backend: fn() -> B) {
+    fn check_random_sigref_split_signature<L: LddBackend, B: BddBackend>(ldd_manager: &L, new_bdd_backend: fn() -> B) {
         random_test(100, |rng| {
             let lts = random_symbolic_lts(rng, ldd_manager, 10, 5).unwrap();
 
-            let bdd_manager = new_backend();
+            let bdd_manager = new_bdd_backend();
             let lts_bdd = SymbolicLtsBdd::from_symbolic_lts(ldd_manager, &bdd_manager, &lts).unwrap();
 
             let (_, _, expected_num_blocks) =
                 sigref_symbolic(&bdd_manager, &lts_bdd, &Timing::new(), false, false, false, false).unwrap();
 
             // Create a separate manager since sigref_symbolic creates new block variables.
-            let bdd_manager_split = new_backend();
+            let bdd_manager_split = new_bdd_backend();
             let lts_bdd_split = SymbolicLtsBdd::from_symbolic_lts(ldd_manager, &bdd_manager_split, &lts).unwrap();
             let (_, _, split_num_blocks) = sigref_symbolic(
                 &bdd_manager_split,
@@ -981,14 +981,14 @@ mod tests {
         });
     }
 
-    fn check_szymanski_symbolic_refinement<L: LddBackend, B: BddBackend>(ldd_manager: &L, new_backend: fn() -> B) {
+    fn check_szymanski_symbolic_refinement<L: LddBackend, B: BddBackend>(ldd_manager: &L, new_bdd_backend: fn() -> B) {
         let lts = read_symbolic_lts(
             ldd_manager,
             include_bytes!("../../../../../examples/lts/Szymanski_3-bit_lin_wait_alt.sym") as &[u8],
         )
         .unwrap();
 
-        let bdd_manager = new_backend();
+        let bdd_manager = new_bdd_backend();
         let lts_bdd = SymbolicLtsBdd::from_symbolic_lts(ldd_manager, &bdd_manager, &lts).unwrap();
 
         let (_, _, num_of_blocks) =
@@ -999,14 +999,17 @@ mod tests {
         );
     }
 
-    fn check_symbolic_signature_refinement_abp<L: LddBackend, B: BddBackend>(ldd_manager: &L, new_backend: fn() -> B) {
+    fn check_symbolic_signature_refinement_abp<L: LddBackend, B: BddBackend>(
+        ldd_manager: &L,
+        new_bdd_backend: fn() -> B,
+    ) {
         let lts = read_symbolic_lts(
             ldd_manager,
             include_bytes!("../../../../../examples/lts/abp.sym") as &[u8],
         )
         .unwrap();
 
-        let bdd_manager = new_backend();
+        let bdd_manager = new_bdd_backend();
         let lts_bdd = SymbolicLtsBdd::from_symbolic_lts(ldd_manager, &bdd_manager, &lts).unwrap();
 
         let (_, _, num_of_blocks) =
@@ -1015,18 +1018,16 @@ mod tests {
     }
 
     /// x | y | z is not a cube: its high child at x is `true`, but its low child y | z is not `false`.
-    fn check_is_cube_rejects_disjunction<L: LddBackend, B: BddBackend>(_ldd: &L, new_backend: fn() -> B) {
-        let (backend, vars) = with_vars(new_backend, 3);
-        let disjunction = backend
-            .or(&backend.or(&vars[0], &vars[1]).unwrap(), &vars[2])
-            .unwrap();
+    fn check_is_cube_rejects_disjunction<L: LddBackend, B: BddBackend>(_ldd: &L, new_bdd_backend: fn() -> B) {
+        let (backend, vars) = with_vars(new_bdd_backend, 3);
+        let disjunction = backend.or(&backend.or(&vars[0], &vars[1]).unwrap(), &vars[2]).unwrap();
 
         assert!(!is_bdd_cube(&backend, &disjunction));
     }
 
-    fn check_random_is_cube<L: LddBackend, B: BddBackend>(_ldd: &L, new_backend: fn() -> B) {
+    fn check_random_is_cube<L: LddBackend, B: BddBackend>(_ldd: &L, new_bdd_backend: fn() -> B) {
         random_test(100, |rng| {
-            let (backend, bdd_vars) = with_vars(new_backend, 8);
+            let (backend, bdd_vars) = with_vars(new_bdd_backend, 8);
 
             let bdd = random_bdd(&backend, rng, &bdd_vars, 1).unwrap();
 
@@ -1037,11 +1038,11 @@ mod tests {
         })
     }
 
-    fn check_random_sigref<L: LddBackend, B: BddBackend>(ldd_manager: &L, new_backend: fn() -> B) {
+    fn check_random_sigref<L: LddBackend, B: BddBackend>(ldd_manager: &L, new_bdd_backend: fn() -> B) {
         random_test(100, |rng| {
             let lts = random_symbolic_lts(rng, ldd_manager, 10, 5).unwrap();
 
-            let bdd_manager = new_backend();
+            let bdd_manager = new_bdd_backend();
             let lts_bdd = SymbolicLtsBdd::from_symbolic_lts(ldd_manager, &bdd_manager, &lts).unwrap();
 
             let mut builder = LtsBuilderMem::new(Vec::new(), Vec::new());

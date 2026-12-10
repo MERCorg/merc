@@ -321,21 +321,21 @@ mod tests {
     use crate::FormatConfigSet;
     use crate::LddBackend;
     use crate::LddDisplay;
+    use crate::backend_tests;
     use crate::bdd_to_ldd;
     use crate::compute_bits;
     use crate::compute_highest;
     use crate::from_iter;
+    use crate::ldd_bdd_backend_tests;
     use crate::ldd_to_bdd;
     use crate::random_vector_set;
     use crate::required_bits;
-    use crate::test_backends::backend_tests;
-    use crate::test_backends::bdd_backend_tests;
 
     backend_tests!(
         test_random_compute_highest => check_random_compute_highest,
     );
 
-    bdd_backend_tests!(
+    ldd_bdd_backend_tests!(
         test_random_ldd_to_bdd => check_random_ldd_to_bdd,
     );
 
@@ -374,7 +374,7 @@ mod tests {
         })
     }
 
-    fn check_random_ldd_to_bdd<L: LddBackend, B: BddBackend>(manager: &L, new_backend: fn() -> B) {
+    fn check_random_ldd_to_bdd<L: LddBackend, B: BddBackend>(manager: &L, new_bdd_backend: fn() -> B) {
         random_test(100, |rng| {
             let set = random_vector_set(rng, 50, 3, 5);
 
@@ -385,7 +385,7 @@ mod tests {
             let bits = compute_bits(&highest);
             let bits_dd = manager.singleton(&bits).unwrap();
 
-            let backend = new_backend();
+            let backend = new_bdd_backend();
 
             let total_bits: u32 = bits.iter().sum();
             println!("Total bits: {}", total_bits);

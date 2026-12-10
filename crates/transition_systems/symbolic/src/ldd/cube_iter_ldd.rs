@@ -180,9 +180,9 @@ mod tests {
     use merc_utilities::random_test;
 
     use crate::LddBackend;
+    use crate::backend_tests;
     use crate::from_iter;
     use crate::random_vector_set;
-    use crate::test_backends::backend_tests;
 
     backend_tests!(
         test_random_iter => check_random_iter,
