@@ -2,7 +2,7 @@
 name = "merc_equations"
 description = "Transformations of the parameters of parameterised equation systems, such as linear processes and PBESs."
 readme = "README.md"
-keywords = ["pbes", "lps", "mcrl2"]
+keywords = ["pbes", "lps", "equation-system"]
 categories = ["science"]
 
 edition.workspace = true
