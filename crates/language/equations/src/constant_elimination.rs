@@ -90,15 +90,23 @@ pub fn eliminate_constant_parameters<S: ParameterisedSystem, R: RewriteEngine>(
         })
         .collect();
 
+    // An equation is visited when it is first reached and whenever the value of one of its
+    // parameters changes; an equation without parameters, or whose parameters all vary, is
+    // otherwise never visited.
     let (initial, arguments) = system.initial();
+    let mut reached = vec![false; equations];
+    let mut queued = vec![false; equations];
     let mut pending = Vec::new();
     for (position, argument) in arguments.iter().enumerate() {
         let value = (is_closed(argument) && is_first_order(argument)).then(|| rewriter.rewrite(argument));
         values[initial.value()][position].join(value);
     }
+    reached[initial.value()] = true;
+    queued[initial.value()] = true;
     pending.push(initial.value());
 
     while let Some(equation) = pending.pop() {
+        queued[equation] = false;
         let index = EquationIndex::new(equation);
         let sigma = constants(system.parameters(index), &values[equation]);
         let mut propagation = Propagation {
@@ -106,12 +114,26 @@ pub fn eliminate_constant_parameters<S: ParameterisedSystem, R: RewriteEngine>(
             sigma: &sigma,
             equation,
             values: &values[equation],
+            targets: Vec::new(),
             joins: Vec::new(),
         };
         system.visit(index, &mut propagation);
 
+        let mut changed = Vec::new();
+        for target in propagation.targets {
+            if !reached[target] {
+                reached[target] = true;
+                changed.push(target);
+            }
+        }
         for (target, position, value) in propagation.joins {
-            if values[target][position].join(value) && !pending.contains(&target) {
+            if values[target][position].join(value) {
+                changed.push(target);
+            }
+        }
+        for target in changed {
+            if !queued[target] {
+                queued[target] = true;
                 pending.push(target);
             }
         }
@@ -133,14 +155,17 @@ pub fn eliminate_constant_parameters<S: ParameterisedSystem, R: RewriteEngine>(
         }
         eliminated.push(sigma);
     }
-    for (equation, values) in values.iter().enumerate() {
-        if values.iter().any(|value| matches!(value, Value::Constant(_))) {
-            let keep: Vec<bool> = values
-                .iter()
-                .map(|value| !matches!(value, Value::Constant(_)))
-                .collect();
-            system.retain_parameters(EquationIndex::new(equation), &keep);
-        }
+    if eliminated.iter().any(|sigma| !sigma.is_empty()) {
+        let keep: Vec<Vec<bool>> = values
+            .iter()
+            .map(|values| {
+                values
+                    .iter()
+                    .map(|value| !matches!(value, Value::Constant(_)))
+                    .collect()
+            })
+            .collect();
+        system.retain_parameters(&keep);
     }
 
     info!(
@@ -208,6 +233,8 @@ struct Propagation<'a, R> {
     equation: usize,
     /// The values of the parameters of the equation, for the arguments that keep them.
     values: &'a [Value],
+    /// The targets of the instantiations whose guards are not `false`.
+    targets: Vec<usize>,
     /// `(target, position, value)`, with `None` for a value that is not constant.
     joins: Vec<(usize, usize, Option<DataExpression>)>,
 }
@@ -233,6 +260,8 @@ impl<R: RewriteEngine> Visitor for Propagation<'_, R> {
         if disabled {
             return;
         }
+
+        self.targets.push(target.value());
 
         for position in 0..arguments.len() {
             let value = match arguments.get(position) {
