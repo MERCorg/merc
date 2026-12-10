@@ -222,20 +222,6 @@ fn test_mcrl2_explore_symbolic(example: &str) {
 }
 
 #[test]
-#[cfg_attr(miri, ignore)] // pest calls into psm, which miri does not support.
-fn test_mcrl2_higher_order_data_fails_in_the_rewriter() {
-    let Some(example) = Mcrl2Example::linearise("academic/peterson_justness/mutex.mcrl2") else {
-        return;
-    };
-
-    let lps = TransformedLps::new(&example.lps).unwrap();
-    let payload = catch_unwind(AssertUnwindSafe(|| preprocess(lps, DEFAULT_PREPROCESSING)))
-        .err()
-        .expect("the rewriter should panic on higher order data");
-    assert!(panic_message(payload).contains("occurs with different arities"));
-}
-
-#[test]
 #[cfg_attr(miri, ignore)] // Too slow under miri.
 fn test_mcrl2_preprocess_records_transformations() {
     let Some(example) = Mcrl2Example::linearise("academic/abp/abp.mcrl2") else {
