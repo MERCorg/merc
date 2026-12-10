@@ -16,6 +16,7 @@ use crate::ForkJoinPool;
 use crate::GroupLearner;
 use crate::LddBackend;
 use crate::LddOps;
+use crate::Level;
 use crate::ReadWritePattern;
 use crate::SummandGrouping;
 use crate::SymbolicLPS;
@@ -31,6 +32,10 @@ type Value = u32;
 
 /// The number of tasks per worker that the projected states are split into when learning, to balance the load.
 const TASKS_PER_WORKER: usize = 4;
+
+/// The number of values that a learning task buffers before it unites the cubes into its relation: 4 MiB per
+/// task.
+const CUBE_BUFFER_LIMIT: usize = 1 << 20;
 
 /// A symbolic LDD view of any [`merc_explore::LPS`].
 ///
@@ -213,8 +218,8 @@ impl<L: LPS, B: LddBackend> SymbolicLps<PermutedLps<L>, B> {
             let read_indices: Vec<Value> = pattern.read_positions().map(|p| p as Value).collect();
             let write_indices: Vec<Value> = pattern.write_positions().map(|p| p as Value).collect();
 
-            let read_levels: Vec<usize> = read_indices.iter().map(|&i| i as usize).collect();
-            let write_levels: Vec<usize> = write_indices.iter().map(|&i| i as usize).collect();
+            let read_levels: Vec<Level> = read_indices.iter().map(|&i| i as usize).collect();
+            let write_levels: Vec<Level> = write_indices.iter().map(|&i| i as usize).collect();
             let BackendRelationMeta {
                 meta,
                 read_positions,
@@ -325,10 +330,10 @@ pub struct SymbolicLpsGroup<B: LddBackend = LDDManagerRef> {
     write_indices: Vec<Value>,
 
     /// Interleaved short-vector positions of `read_indices`.
-    read_positions: Vec<usize>,
+    read_positions: Vec<Level>,
 
     /// Interleaved short-vector positions of `write_indices`.
-    write_positions: Vec<usize>,
+    write_positions: Vec<Level>,
 
     /// Relational-product meta for `read_indices`/`write_indices`.
     meta: B::Ldd,
@@ -536,20 +541,29 @@ where
         let learn_task = |task: usize| {
             let range = task * count / tasks..(task + 1) * count / tasks;
 
+            // The cubes are united into the relation whenever the buffer is full, which bounds its memory. That
+            // happens outside the enumeration context, see `enumerate_state`.
+            let mut relation = ops.empty_set();
             let mut cubes = Vec::new();
-            self.contexts.local.with(
-                || lps.create_context(),
-                |context| {
-                    let mut scratch = LearnScratch::new(lps, vector_len, group.indices.len());
-                    for state in range {
-                        let short_state = &states[state * stride..(state + 1) * stride];
-                        enumerate_state(lps, group, &mut scratch, context, interning, &mut cubes, short_state)?;
-                    }
-                    Ok::<_, MercError>(())
-                },
-            )?;
+            let mut next = range.start;
+            while next < range.end {
+                self.contexts.local.with(
+                    || lps.create_context(),
+                    |context| {
+                        let mut scratch = LearnScratch::new(lps, vector_len, group.indices.len());
+                        while next < range.end && cubes.len() < CUBE_BUFFER_LIMIT {
+                            let short_state = &states[next * stride..(next + 1) * stride];
+                            enumerate_state(lps, group, &mut scratch, context, interning, &mut cubes, short_state)?;
+                            next += 1;
+                        }
+                        Ok::<_, MercError>(())
+                    },
+                )?;
 
-            ops.union_cubes(&ops.empty_set(), &cubes, vector_len)
+                relation = ops.union_cubes(&relation, &cubes, vector_len)?;
+                cubes.clear();
+            }
+            Ok(relation)
         };
         parallel_map_reduce(pool, 0..tasks, &learn_task, &|a, b| ops.union(&a, &b))
     }
@@ -823,35 +837,6 @@ mod tests {
                     .expect("reachability succeeds");
                 assert_eq!(backend.len(&result.states) as usize, expected, "{strategy:?} on Sylvan");
             }
-        }
-    }
-
-    /// Times the exploration of a large grid, to compare the cost of the plumbing between versions. Run with
-    /// `cargo test --release -p merc_symbolic --lib bench_grid_exploration -- --ignored --nocapture`.
-    #[test]
-    #[ignore]
-    fn bench_grid_exploration() {
-        let bounds = [40, 40, 40, 40, 40];
-        for strategy in [
-            ExplorationStrategy::BreadthFirst,
-            ExplorationStrategy::Fixpoint,
-            ExplorationStrategy::Saturation,
-        ] {
-            let mut best = f64::MAX;
-            for _ in 0..5 {
-                let start = std::time::Instant::now();
-                explored_count_with(
-                    &bounds,
-                    &SymbolicLpsOptions::default(),
-                    &ReachabilityOptions {
-                        strategy,
-                        ..ReachabilityOptions::default()
-                    },
-                    1,
-                );
-                best = best.min(start.elapsed().as_secs_f64());
-            }
-            println!("{strategy:?}: best of 5 = {:.1} ms", best * 1e3);
         }
     }
 
