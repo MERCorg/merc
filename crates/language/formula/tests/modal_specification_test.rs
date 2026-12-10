@@ -358,3 +358,26 @@ fn test_anonymous_struct_in_action_declaration_is_rejected() {
         "got {error:?}"
     );
 }
+
+#[test]
+#[cfg_attr(miri, ignore)] // Test is too slow under miri
+fn test_unary_minus_is_accepted_under_real_val_sort() {
+    check_ok("-val(2) + (mu X. X)", FormulaType::Real);
+    check_ok("-(mu X. X)", FormulaType::Real);
+}
+
+#[test]
+#[cfg_attr(miri, ignore)] // Test is too slow under miri
+fn test_unary_minus_is_rejected_under_bool_val_sort() {
+    // As in mCRL2, which reports "No unary minus (-) allowed in a boolean modal formula".
+    let error = check_err("-(mu X. X)", FormulaType::Bool);
+    assert!(
+        matches!(error, ModalError::UnaryMinusInBooleanFormula { .. }),
+        "got {error:?}"
+    );
+    let error = check_err("val(true) && -<true>true", FormulaType::Bool);
+    assert!(
+        matches!(error, ModalError::UnaryMinusInBooleanFormula { .. }),
+        "got {error:?}"
+    );
+}

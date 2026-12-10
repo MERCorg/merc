@@ -298,7 +298,8 @@ struct RuleFixity {
 /// # Panics
 ///
 /// Panics if `table` contains a `Fixity::Primary` entry — a primary rule is handled by
-/// `map_primary` alone and never belongs in this table.
+/// `map_primary` alone and never belongs in this table, or a level with both a prefix and an infix
+/// operator.
 fn build_pratt_parser(table: &[RuleFixity]) -> PrattParser<Rule> {
     let max_level = table
         .iter()
@@ -324,6 +325,18 @@ fn build_pratt_parser(table: &[RuleFixity]) -> PrattParser<Rule> {
                 Fixity::Primary => unreachable!("a primary rule never belongs in a *_OPERATORS table"),
             })
             .reduce(|a, b| a | b);
+        // pest parses the operand of a prefix operator up to the infix operators of a lower level,
+        // so it would contain an infix operator of the prefix operator's own level.
+        let has_fixity = |matches: fn(&Fixity) -> bool| {
+            table
+                .iter()
+                .any(|entry| matches(&entry.fixity) && entry.fixity.level() == level)
+        };
+        assert!(
+            !(has_fixity(|f| matches!(f, Fixity::Prefix(_))) && has_fixity(|f| matches!(f, Fixity::Infix(_, _)))),
+            "level {level} has both a prefix and an infix operator"
+        );
+
         if let Some(level_ops) = level_ops {
             parser = parser.op(level_ops);
         }

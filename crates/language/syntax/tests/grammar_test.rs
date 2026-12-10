@@ -1,4 +1,7 @@
 use indoc::indoc;
+use merc_syntax::DataExpr;
+use merc_syntax::StateFrmKind;
+use merc_syntax::StateFrmUnaryOp;
 use merc_syntax::UntypedDataSpecification;
 use pest::Parser;
 
@@ -520,4 +523,47 @@ fn empty_allow_and_comm_sets() {
     assert!(merc_syntax::parse_allow_action_names("{}").unwrap().is_empty());
     assert!(merc_syntax::parse_comm_expr_set("{ }\r\n").unwrap().is_empty());
     assert_eq!(merc_syntax::parse_comm_expr_set("{a|b -> c}").unwrap().len(), 1);
+}
+
+/// A prefix operator binds tighter than an infix operator of its own level, so its operand stops
+/// before `*` and `.`, as in mCRL2; a quantifier still extends over the rest of the expression.
+#[test_case("-a + b", "(-a) + b" ; "minus before addition")]
+#[test_case("-a * b", "(-a) * b" ; "minus before multiplication")]
+#[test_case("-a * b + c", "((-a) * b) + c" ; "minus before multiplication and addition")]
+#[test_case("- - a * b", "(-(-a)) * b" ; "double minus before multiplication")]
+#[test_case("-l . 0", "(-l) . 0" ; "minus before element at")]
+#[test_case("!a * b", "(!a) * b" ; "negation before multiplication")]
+#[test_case("#l . 0", "(#l) . 0" ; "size before element at")]
+#[test_case("a * -b * c", "(a * (-b)) * c" ; "minus inside multiplication")]
+#[test_case("-f(a) * b", "(-(f(a))) * b" ; "minus before application")]
+#[test_case("-a div b", "(-a) div b" ; "minus before integer division")]
+#[test_case("!exists d: Bool . d && q", "!(exists d: Bool . (d && q))" ; "negation before quantifier")]
+#[cfg_attr(miri, ignore)] // pest calls into psm, which miri does not support.
+fn prefix_operator_binds_tighter_than_infix_operator_of_its_level(input: &str, grouped: &str) {
+    assert_eq!(
+        DataExpr::parse(input).expect("the input should parse"),
+        DataExpr::parse(grouped).expect("the grouped form should parse"),
+        "'{input}' should be grouped as '{grouped}'"
+    );
+}
+
+/// Unary minus in a state formula binds tighter than addition, as in mCRL2.
+#[test]
+#[cfg_attr(miri, ignore)] // pest calls into psm, which miri does not support.
+fn state_formula_unary_minus_binds_tighter_than_addition() {
+    let parse = |text: &str| {
+        UntypedStateFrmSpec::parse(text)
+            .unwrap_or_else(|error| panic!("'{text}' should parse: {error}"))
+            .formula
+    };
+
+    let formula = parse("-val(a) + val(b)");
+    assert_eq!(formula, parse("(-val(a)) + val(b)"));
+    assert_ne!(formula, parse("-(val(a) + val(b))"));
+    assert_eq!(parse(&formula.to_string()), formula, "printing changes the formula");
+
+    let StateFrmKind::Unary { op, .. } = &parse("-<a>true").node else {
+        panic!("'-<a>true' should be a unary formula");
+    };
+    assert_eq!(*op, StateFrmUnaryOp::Minus);
 }

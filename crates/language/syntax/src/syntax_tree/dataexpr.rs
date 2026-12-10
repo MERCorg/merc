@@ -397,7 +397,7 @@ fn write_expression(f: &mut fmt::Formatter, expr: &DataExpr, minimal: bool) -> f
 ///    operator does not group;
 ///  - when the operator continues after it (`followed`) and a prefix operator on its right spine
 ///    does not bind tighter than the operator, since that prefix operator would then extend over
-///    the continuation, as `forall` does in `(a && forall x: Nat. b) || c` and `-` in `(-a) * b`.
+///    the continuation, as `forall` does in `(a && forall x: Nat. b) || c`.
 fn write_operand(
     f: &mut fmt::Formatter,
     operand: &DataExpr,
@@ -574,23 +574,23 @@ const DATAEXPR_OPERATORS: &[RuleFixity] = &[
     },
     RuleFixity {
         rule: Rule::DataExprMinus,
-        fixity: Fixity::Prefix(12),
+        fixity: Fixity::Prefix(13),
     },
     RuleFixity {
         rule: Rule::DataExprNegation,
-        fixity: Fixity::Prefix(12),
+        fixity: Fixity::Prefix(13),
     },
     RuleFixity {
         rule: Rule::DataExprSize,
-        fixity: Fixity::Prefix(12),
+        fixity: Fixity::Prefix(13),
     },
     RuleFixity {
         rule: Rule::DataExprUpdate,
-        fixity: Fixity::Postfix(13),
+        fixity: Fixity::Postfix(14),
     },
     RuleFixity {
         rule: Rule::DataExprApplication,
-        fixity: Fixity::Postfix(13),
+        fixity: Fixity::Postfix(14),
     },
 ];
 
@@ -769,8 +769,8 @@ impl Operator for DataExprKind {
                 }
                 DataExprBinaryOp::Multiply | DataExprBinaryOp::At => Fixity::Infix(12, Assoc::Left),
             },
-            DataExprKind::Unary { .. } => Fixity::Prefix(12),
-            DataExprKind::FunctionUpdate { .. } | DataExprKind::Application { .. } => Fixity::Postfix(13),
+            DataExprKind::Unary { .. } => Fixity::Prefix(13),
+            DataExprKind::FunctionUpdate { .. } | DataExprKind::Application { .. } => Fixity::Postfix(14),
             DataExprKind::Id(_)
             | DataExprKind::Resolved(_, _)
             | DataExprKind::Number(_)
