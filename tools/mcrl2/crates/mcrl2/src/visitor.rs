@@ -5,7 +5,7 @@ use merc_utilities::BinaryChain;
 use merc_utilities::ChainIter;
 use merc_utilities::ChainStack;
 use merc_utilities::Step;
-use merc_utilities::Visit;
+use merc_utilities::TermTraverse;
 
 use crate::ATermRef;
 use crate::DataApplicationRef;
@@ -13,7 +13,6 @@ use crate::DataExpression;
 use crate::DataExpressionKind;
 use crate::DataExpressionRef;
 use crate::DataVariable;
-use crate::DataVariableRef;
 use crate::PbesExpression;
 use crate::PbesExpressionKind;
 use crate::PbesExpressionRef;
@@ -40,267 +39,79 @@ fn where_declarations<'a>(clause: ATermRef<'a>) -> Vec<(ATermRef<'a>, ATermRef<'
     declarations
 }
 
-/// A top-down traversal over data expressions that threads a context down the term.
-///
-/// A visitor implements [DataExpressionVisitor::visit_node], which is called with the
-/// [DataExpressionKind] of every node and matches on the kinds it cares about; the remaining ones
-/// keep descending by returning [Step::Into]. Every call returns a [Visit]: [ControlFlow::Break]
-/// stops the traversal, [Step::Prune] skips the children of the node and [Step::Into] descends
-/// into them with the given context. [Step::Replace] is uninhabited, since the traversal only
-/// inspects terms.
-///
-/// Terms are maximally shared, so a visitor whose work per node is not trivial should remember
-/// the nodes it has seen and prune the repeats, which keeps the traversal linear in the size of
-/// the term graph. Every node is a subterm of the visited expression and is passed with its
-/// lifetime `'a`.
-///
 /// The children of a node are the head and the arguments of an application, the body of a
 /// binder, and the values of the declarations of a where clause followed by its body. The other
-/// kinds have none, so the [Step] returned for them is ignored.
+/// kinds have none, so the step returned for them is ignored.
 ///
-/// The context follows the scoping of the variables. The context returned by
-/// [Step::Into] for a binder is passed to its body. For a where clause it is passed only to the
-/// body, which is in the scope of the declared variables, while the values of the declarations
-/// get the context that the where clause itself was visited with. A visitor that tells bound
-/// occurrences from free ones thus enters the scope of the bound variables in the context it
-/// returns for [DataExpressionKind::Abstraction] and [DataExpressionKind::WhereClause]. The
-/// variables bound by binders and where clauses are not visited as variables, only their
-/// occurrences are.
-pub trait DataExpressionVisitor<'a> {
-    /// Threaded from a node to its children.
-    type Context: Copy;
-
-    /// Produced when the traversal stops early.
-    type Break;
-
-    type Error;
-
-    /// Called on every node that is reached, before its children.
-    fn visit_node(
-        &mut self,
-        kind: &DataExpressionKind<'a>,
-        context: Self::Context,
-    ) -> Visit<Infallible, Self::Context, Self::Break, Self::Error>;
-
-    /// Visits `expr` and, unless [DataExpressionVisitor::visit_node] breaks or prunes, its
-    /// subexpressions.
-    fn try_visit(
-        &mut self,
-        expr: &DataExpressionRef<'a>,
-        context: Self::Context,
-    ) -> Result<Option<Self::Break>, Self::Error> {
-        traverse_data(expr, context, |_expr, kind, context| self.visit_node(kind, context))
-    }
-
-    /// See [DataExpressionVisitor::try_visit], for visitors that cannot fail.
-    fn visit(&mut self, expr: &DataExpressionRef<'a>, context: Self::Context) -> Option<Self::Break>
-    where
-        Self: DataExpressionVisitor<'a, Error = Infallible>,
-    {
-        match self.try_visit(expr, context) {
-            Ok(result) => result,
-            Err(error) => match error {},
-        }
-    }
-}
-
-/// Visits `expr` and its subexpressions top-down, calling `visitor` on every node.
-///
-/// See [DataExpressionVisitor] for the meaning of the context and the return value; implement
-/// that trait directly when the node kinds need to be treated differently.
-pub fn try_visit_data_expr<'a, C, T, E, F>(
-    expr: &DataExpressionRef<'a>,
-    context: C,
-    mut visitor: F,
-) -> Result<Option<T>, E>
-where
-    C: Copy,
-    F: FnMut(&DataExpressionRef<'a>, C) -> Visit<Infallible, C, T, E>,
-{
-    traverse_data(expr, context, |expr, _kind, context| visitor(expr, context))
-}
-
-/// See [try_visit_data_expr], for visitors that cannot fail.
-pub fn visit_data_expr<'a, C, T, F>(expr: &DataExpressionRef<'a>, context: C, mut visitor: F) -> Option<T>
-where
-    C: Copy,
-    F: FnMut(&DataExpressionRef<'a>, C) -> ControlFlow<T, Step<Infallible, C>>,
-{
-    match try_visit_data_expr::<C, T, Infallible, _>(expr, context, |expr, context| Ok(visitor(expr, context))) {
-        Ok(result) => result,
-        Err(error) => match error {},
-    }
-}
-
-/// The single traversal behind [DataExpressionVisitor] and [try_visit_data_expr]. It keeps its
-/// own worklist rather than using the call stack, so long chains such as those produced by
-/// quantifier enumeration are traversed without overflowing it.
-fn traverse_data<'a, C, T, E, F>(expr: &DataExpressionRef<'a>, context: C, mut visitor: F) -> Result<Option<T>, E>
-where
-    C: Copy,
-    F: FnMut(&DataExpressionRef<'a>, &DataExpressionKind<'a>, C) -> Visit<Infallible, C, T, E>,
-{
-    let mut stack: Vec<(DataExpressionRef<'a>, C)> = vec![(*expr, context)];
-
-    while let Some((expr, outer)) = stack.pop() {
-        let kind = expr.kind();
-        let context = match visitor(&expr, &kind, outer)? {
-            ControlFlow::Break(result) => return Ok(Some(result)),
-            ControlFlow::Continue(Step::Prune) => continue,
-            ControlFlow::Continue(Step::Replace(replacement)) => match replacement {},
-            ControlFlow::Continue(Step::Into(context)) => context,
-        };
-
-        // The children are pushed in reverse, so that they are visited left to right.
-        let term: ATermRef<'a> = *expr;
-        match kind {
+/// The context follows the scoping of the variables. The context returned for a binder is passed
+/// to its body. For a where clause it is passed only to the body, which is in the scope of the
+/// declared variables, while the values of the declarations get the context that the where clause
+/// itself was visited with. A callback that tells bound occurrences from free ones thus enters the
+/// scope of the bound variables in the context it returns for [DataExpressionKind::Abstraction]
+/// and [DataExpressionKind::WhereClause]. The variables bound by binders and where clauses are not
+/// visited as variables, only their occurrences are.
+impl<'a> TermTraverse for DataExpressionRef<'a> {
+    fn push_children<C: Copy>(&self, outer: C, inner: C, stack: &mut Vec<(Self, C)>) {
+        let term: ATermRef<'a> = **self;
+        match self.kind() {
             DataExpressionKind::Variable(_)
             | DataExpressionKind::FunctionSymbol(_)
             | DataExpressionKind::MachineNumber(_)
             | DataExpressionKind::UntypedIdentifier(_) => {}
             DataExpressionKind::Application(_) => {
                 // The head is the first argument of the term, so it is visited before the arguments.
-                for index in (0..term.get_head_symbol().arity()).rev() {
-                    stack.push((subterm(term, index).into(), context));
-                }
+                stack.extend((0..term.get_head_symbol().arity()).map(|index| (subterm(term, index).into(), inner)));
             }
-            DataExpressionKind::Abstraction(_) => stack.push((subterm(term, 2).into(), context)),
+            DataExpressionKind::Abstraction(_) => stack.push((subterm(term, 2).into(), inner)),
             DataExpressionKind::WhereClause(_) => {
-                stack.push((subterm(term, 0).into(), context));
                 // The values are outside the scope of the declarations.
-                for (_, value) in where_declarations(term).into_iter().rev() {
-                    stack.push((value.into(), outer));
-                }
+                stack.extend(
+                    where_declarations(term)
+                        .into_iter()
+                        .map(|(_, value)| (value.into(), outer)),
+                );
+                stack.push((subterm(term, 0).into(), inner));
             }
         }
     }
-
-    Ok(None)
 }
 
-/// A top-down traversal over PBES expressions that threads a context down the expression.
-///
-/// The same as [DataExpressionVisitor], but over the PBES operators. Data expressions are leaves:
-/// use a [DataExpressionVisitor] on [PbesExpressionKind::Data] to look inside them. The arguments
-/// of an instantiation are not visited either. The operands of a node are those of a negation,
-/// a conjunction, a disjunction or an implication, and the body of a quantifier.
-pub trait PbesExpressionVisitor<'a> {
-    /// Threaded from a node to its operands.
-    type Context: Copy;
-
-    /// Produced when the traversal stops early.
-    type Break;
-
-    type Error;
-
-    /// Called on every node that is reached, before its operands.
-    fn visit_node(
-        &mut self,
-        kind: &PbesExpressionKind<'a>,
-        context: Self::Context,
-    ) -> Visit<Infallible, Self::Context, Self::Break, Self::Error>;
-
-    /// Visits `expr` and, unless [PbesExpressionVisitor::visit_node] breaks or prunes, its
-    /// operands.
-    fn try_visit(
-        &mut self,
-        expr: &PbesExpressionRef<'a>,
-        context: Self::Context,
-    ) -> Result<Option<Self::Break>, Self::Error> {
-        traverse_pbes(expr, context, |_expr, kind, context| self.visit_node(kind, context))
-    }
-
-    /// See [PbesExpressionVisitor::try_visit], for visitors that cannot fail.
-    fn visit(&mut self, expr: &PbesExpressionRef<'a>, context: Self::Context) -> Option<Self::Break>
-    where
-        Self: PbesExpressionVisitor<'a, Error = Infallible>,
-    {
-        match self.try_visit(expr, context) {
-            Ok(result) => result,
-            Err(error) => match error {},
-        }
-    }
-}
-
-/// Visits `expr` and its subexpressions top-down, calling `visitor` on every node.
-///
-/// See [PbesExpressionVisitor] for the meaning of the context and the return value; implement
-/// that trait directly when the node kinds need to be treated differently.
-pub fn try_visit_pbes_expr<'a, C, T, E, F>(
-    expr: &PbesExpressionRef<'a>,
-    context: C,
-    mut visitor: F,
-) -> Result<Option<T>, E>
-where
-    C: Copy,
-    F: FnMut(&PbesExpressionRef<'a>, C) -> Visit<Infallible, C, T, E>,
-{
-    traverse_pbes(expr, context, |expr, _kind, context| visitor(expr, context))
-}
-
-/// See [try_visit_pbes_expr], for visitors that cannot fail.
-pub fn visit_pbes_expr<'a, C, T, F>(expr: &PbesExpressionRef<'a>, context: C, mut visitor: F) -> Option<T>
-where
-    C: Copy,
-    F: FnMut(&PbesExpressionRef<'a>, C) -> ControlFlow<T, Step<Infallible, C>>,
-{
-    match try_visit_pbes_expr::<C, T, Infallible, _>(expr, context, |expr, context| Ok(visitor(expr, context))) {
-        Ok(result) => result,
-        Err(error) => match error {},
-    }
-}
-
-/// The single traversal behind [PbesExpressionVisitor] and [try_visit_pbes_expr], with its own
-/// worklist like [traverse_data].
-fn traverse_pbes<'a, C, T, E, F>(expr: &PbesExpressionRef<'a>, context: C, mut visitor: F) -> Result<Option<T>, E>
-where
-    C: Copy,
-    F: FnMut(&PbesExpressionRef<'a>, &PbesExpressionKind<'a>, C) -> Visit<Infallible, C, T, E>,
-{
-    let mut stack: Vec<(PbesExpressionRef<'a>, C)> = vec![(*expr, context)];
-
-    while let Some((expr, context)) = stack.pop() {
-        let kind = expr.kind();
-        let context = match visitor(&expr, &kind, context)? {
-            ControlFlow::Break(result) => return Ok(Some(result)),
-            ControlFlow::Continue(Step::Prune) => continue,
-            ControlFlow::Continue(Step::Replace(replacement)) => match replacement {},
-            ControlFlow::Continue(Step::Into(context)) => context,
-        };
-
-        // The operands, pushed in reverse so that they are visited left to right.
-        let operands: &[usize] = match kind {
+/// The children of a node are the operands of a negation, a conjunction, a disjunction or an
+/// implication, and the body of a quantifier. Data expressions are leaves: visit the data
+/// expression of [PbesExpressionKind::Data] on its own to look inside it. The arguments of an
+/// instantiation are not visited either.
+impl<'a> TermTraverse for PbesExpressionRef<'a> {
+    fn push_children<C: Copy>(&self, _outer: C, inner: C, stack: &mut Vec<(Self, C)>) {
+        let operands: &[usize] = match self.kind() {
             PbesExpressionKind::Instantiation(_) | PbesExpressionKind::Data(_) => &[],
             PbesExpressionKind::Not(_) => &[0],
-            PbesExpressionKind::And(_) | PbesExpressionKind::Or(_) | PbesExpressionKind::Imp(_) => &[1, 0],
+            PbesExpressionKind::And(_) | PbesExpressionKind::Or(_) | PbesExpressionKind::Imp(_) => &[0, 1],
             PbesExpressionKind::Forall(_) | PbesExpressionKind::Exists(_) => &[1],
         };
-        let term: ATermRef<'a> = *expr;
-        stack.extend(operands.iter().map(|&index| (subterm(term, index).into(), context)));
+        let term: ATermRef<'a> = **self;
+        stack.extend(operands.iter().map(|&index| (subterm(term, index).into(), inner)));
     }
-
-    Ok(None)
 }
 
 /// Returns the propositional variable instantiations in `expr`, in order, once per occurrence.
 pub fn pbes_expression_pvi(expr: &PbesExpressionRef<'_>) -> Vec<PbesPropositionalVariableInstantiation> {
     let mut result = Vec::new();
-    visit_pbes_expr(expr, (), |expr, ()| {
+    let _: Option<Infallible> = expr.visit(|expr| {
         if let PbesExpressionKind::Instantiation(instantiation) = expr.kind() {
             result.push(instantiation.protect());
         }
-        ControlFlow::<Infallible, _>::Continue(Step::Into(()))
+        ControlFlow::Continue(())
     });
     result
 }
 
 /// Appends the variables occurring in `expr` to `result`, in order, once per occurrence.
-fn push_variable_occurrences(expr: &DataExpressionRef<'_>, result: &mut Vec<DataVariable>) {
-    visit_data_expr(expr, (), |expr, ()| {
+fn push_variable_occurrences(expr: DataExpressionRef<'_>, result: &mut Vec<DataVariable>) {
+    let _: Option<Infallible> = expr.visit(|expr| {
         if let DataExpressionKind::Variable(variable) = expr.kind() {
             result.push(variable.protect());
         }
-        ControlFlow::<Infallible, _>::Continue(Step::Into(()))
+        ControlFlow::Continue(())
     });
 }
 
@@ -308,112 +119,65 @@ fn push_variable_occurrences(expr: &DataExpressionRef<'_>, result: &mut Vec<Data
 /// declared by a binder or where clause are only listed where they occur.
 pub fn variable_occurrences_data_expression(expr: &DataExpressionRef<'_>) -> Vec<DataVariable> {
     let mut result = Vec::new();
-    push_variable_occurrences(expr, &mut result);
+    push_variable_occurrences(*expr, &mut result);
     result
 }
 
 /// Returns the variables occurring in the data expressions and instantiation arguments of
 /// `expr`, in order, once per occurrence.
 pub fn variable_occurrences_pbes_expression(expr: &PbesExpressionRef<'_>) -> Vec<DataVariable> {
-    struct Occurrences {
-        result: Vec<DataVariable>,
-    }
-
-    impl<'a> PbesExpressionVisitor<'a> for Occurrences {
-        type Context = ();
-        type Break = Infallible;
-        type Error = Infallible;
-
-        fn visit_node(
-            &mut self,
-            kind: &PbesExpressionKind<'a>,
-            (): (),
-        ) -> Visit<Infallible, (), Infallible, Infallible> {
-            match kind {
-                PbesExpressionKind::Data(expr) => push_variable_occurrences(expr, &mut self.result),
-                PbesExpressionKind::Instantiation(instantiation) => {
-                    for argument in instantiation.arguments().iter() {
-                        push_variable_occurrences(&argument.copy(), &mut self.result);
-                    }
+    let mut result = Vec::new();
+    let _: Option<Infallible> = expr.visit(|expr| {
+        match expr.kind() {
+            PbesExpressionKind::Data(expr) => push_variable_occurrences(expr, &mut result),
+            PbesExpressionKind::Instantiation(instantiation) => {
+                for argument in instantiation.arguments().iter() {
+                    push_variable_occurrences(argument.copy(), &mut result);
                 }
-                _ => {}
             }
-            Ok(ControlFlow::Continue(Step::Into(())))
+            _ => {}
         }
-    }
-
-    let mut occurrences = Occurrences { result: Vec::new() };
-    occurrences.visit(expr, ());
-    occurrences.result
+        ControlFlow::Continue(())
+    });
+    result
 }
 
 /// Returns the free variables of `expr`, in order, once per occurrence: the occurrences bound by
 /// an enclosing binder or where clause are skipped.
 pub fn free_variables_data_expression(expr: &DataExpressionRef<'_>) -> Vec<DataVariable> {
-    /// The context is the innermost scope, an index into `scopes`, which forms a linked list of
-    /// the variables bound around the visited node.
-    struct FreeVariables {
-        scopes: Vec<(DataVariable, Option<usize>)>,
-        result: Vec<DataVariable>,
-    }
+    // The context is the innermost scope, an index into `scopes`, which forms a linked list of
+    // the variables bound around the visited node.
+    let mut scopes: Vec<(DataVariable, Option<usize>)> = Vec::new();
+    let mut result = Vec::new();
 
-    impl FreeVariables {
-        fn bind(&mut self, variable: DataVariable, scope: Option<usize>) -> Option<usize> {
-            self.scopes.push((variable, scope));
-            Some(self.scopes.len() - 1)
-        }
-
-        fn is_bound(&self, variable: &DataVariableRef<'_>, mut scope: Option<usize>) -> bool {
-            while let Some(index) = scope {
-                let (bound, parent) = &self.scopes[index];
-                if bound.copy() == *variable {
-                    return true;
+    let _: Option<Infallible> = expr.visit_with(None, |expr, mut scope: Option<usize>| {
+        match expr.kind() {
+            DataExpressionKind::Variable(variable) => {
+                let bound = std::iter::successors(scope, |&index| scopes[index].1)
+                    .any(|index| scopes[index].0.copy() == variable);
+                if !bound {
+                    result.push(variable.protect());
                 }
-                scope = *parent;
             }
-            false
-        }
-    }
-
-    impl<'a> DataExpressionVisitor<'a> for FreeVariables {
-        type Context = Option<usize>;
-        type Break = Infallible;
-        type Error = Infallible;
-
-        fn visit_node(
-            &mut self,
-            kind: &DataExpressionKind<'a>,
-            mut scope: Option<usize>,
-        ) -> Visit<Infallible, Option<usize>, Infallible, Infallible> {
-            match kind {
-                DataExpressionKind::Variable(variable) => {
-                    if !self.is_bound(variable, scope) {
-                        self.result.push(variable.protect());
-                    }
+            DataExpressionKind::Abstraction(binder) => {
+                for variable in binder.variables() {
+                    scopes.push((variable, scope));
+                    scope = Some(scopes.len() - 1);
                 }
-                DataExpressionKind::Abstraction(binder) => {
-                    for variable in binder.variables() {
-                        scope = self.bind(variable, scope);
-                    }
-                }
-                // The traversal passes this scope only to the body, the values stay outside it.
-                DataExpressionKind::WhereClause(clause) => {
-                    for (variable, _) in where_declarations(**clause) {
-                        scope = self.bind(variable.protect().into(), scope);
-                    }
-                }
-                _ => {}
             }
-            Ok(ControlFlow::Continue(Step::Into(scope)))
+            // The traversal passes this scope only to the body, the values stay outside it.
+            DataExpressionKind::WhereClause(clause) => {
+                for (variable, _) in where_declarations(*clause) {
+                    scopes.push((variable.protect().into(), scope));
+                    scope = Some(scopes.len() - 1);
+                }
+            }
+            _ => {}
         }
-    }
+        ControlFlow::Continue(Step::Into(scope))
+    });
 
-    let mut visitor = FreeVariables {
-        scopes: Vec::new(),
-        result: Vec::new(),
-    };
-    visitor.visit(expr, None);
-    visitor.result
+    result
 }
 
 /// The binary connective whose chain is flattened.
@@ -506,13 +270,12 @@ mod tests {
     use std::ops::ControlFlow;
 
     use merc_utilities::Step;
-    use merc_utilities::Visit;
+    use merc_utilities::TermTraverse;
 
     use crate::ATerm;
     use crate::DataExpression;
     use crate::DataExpressionKind;
     use crate::DataExpressionRef;
-    use crate::DataExpressionVisitor;
     use crate::DataVariable;
     use crate::Pbes;
     use crate::PbesExpression;
@@ -526,11 +289,8 @@ mod tests {
     use crate::is_pbes_propositional_variable_instantiation;
     use crate::is_variable;
     use crate::pbes_expression_pvi;
-    use crate::try_visit_data_expr;
     use crate::variable_occurrences_data_expression;
     use crate::variable_occurrences_pbes_expression;
-    use crate::visit_data_expr;
-    use crate::visit_pbes_expr;
 
     #[test]
     fn test_variable_occurrences_under_binder() {
@@ -603,7 +363,7 @@ mod tests {
     fn test_visit_data_expr_order() {
         let formula = formula("Y");
         let mut visited = Vec::new();
-        let result = visit_data_expr(&DataExpressionRef::from(formula.copy()), (), |expr, ()| {
+        let result = DataExpressionRef::from(formula.copy()).visit_with((), |expr, ()| {
             visited.push(print_data(expr));
             ControlFlow::<Infallible, _>::Continue(Step::Into(()))
         });
@@ -629,7 +389,7 @@ mod tests {
     fn test_visit_data_expr_break() {
         let formula = formula("Y");
         let mut visited = 0;
-        let result = visit_data_expr(&DataExpressionRef::from(formula.copy()), (), |expr, ()| {
+        let result = DataExpressionRef::from(formula.copy()).visit_with((), |expr, ()| {
             visited += 1;
             if is_variable(expr) {
                 ControlFlow::Break(print_data(expr))
@@ -645,7 +405,7 @@ mod tests {
     fn test_visit_data_expr_prune() {
         let formula = formula("Y");
         let mut variables = Vec::new();
-        visit_data_expr(&DataExpressionRef::from(formula.copy()), (), |expr, ()| {
+        DataExpressionRef::from(formula.copy()).visit_with((), |expr, ()| {
             if is_abstraction(expr) {
                 return ControlFlow::<Infallible, _>::Continue(Step::Prune);
             }
@@ -661,7 +421,7 @@ mod tests {
     fn test_visit_data_expr_context_is_depth() {
         let formula = formula("Y");
         let mut variables = Vec::new();
-        visit_data_expr(&DataExpressionRef::from(formula.copy()), 0, |expr, depth| {
+        DataExpressionRef::from(formula.copy()).visit_with(0, |expr, depth| {
             if is_variable(expr) {
                 variables.push((print_data(expr), depth));
             }
@@ -683,7 +443,7 @@ mod tests {
         let formula = formula("Y");
         let mut visited = Vec::new();
         let result: Result<Option<Infallible>, String> =
-            try_visit_data_expr(&DataExpressionRef::from(formula.copy()), (), |expr, ()| {
+            DataExpressionRef::from(formula.copy()).try_visit_with((), |expr, ()| {
                 visited.push(print_data(expr));
                 if is_abstraction(expr) {
                     Err(format!("binder {}", print_data(expr)))
@@ -695,40 +455,22 @@ mod tests {
         assert_eq!(visited.len(), 4);
     }
 
-    /// Counts the variables bound by binders above each variable occurrence; the context is the
-    /// number of enclosing binders.
+    /// The context is the number of binders above each variable occurrence.
     #[test]
-    fn test_data_expression_visitor_trait() {
-        struct BinderDepth {
-            variables: Vec<(String, usize)>,
-        }
-
-        impl<'a> DataExpressionVisitor<'a> for BinderDepth {
-            type Context = usize;
-            type Break = Infallible;
-            type Error = Infallible;
-
-            fn visit_node(
-                &mut self,
-                kind: &DataExpressionKind<'a>,
-                binders: usize,
-            ) -> Visit<Infallible, usize, Infallible, Infallible> {
-                match kind {
-                    DataExpressionKind::Variable(variable) => {
-                        self.variables.push((variable.protect().to_string(), binders));
-                        Ok(ControlFlow::Continue(Step::Into(binders)))
-                    }
-                    DataExpressionKind::Abstraction(_) => Ok(ControlFlow::Continue(Step::Into(binders + 1))),
-                    _ => Ok(ControlFlow::Continue(Step::Into(binders))),
-                }
-            }
-        }
-
+    fn test_visit_data_expr_threads_binder_depth() {
         let formula = formula("V");
-        let mut visitor = BinderDepth { variables: Vec::new() };
-        assert_eq!(visitor.visit(&DataExpressionRef::from(formula.copy()), 0), None);
+        let mut variables = Vec::new();
+        let result: Option<Infallible> = DataExpressionRef::from(formula.copy()).visit_with(0, |expr, binders| {
+            match expr.kind() {
+                DataExpressionKind::Variable(variable) => variables.push((variable.protect().to_string(), binders)),
+                DataExpressionKind::Abstraction(_) => return ControlFlow::Continue(Step::Into(binders + 1)),
+                _ => {}
+            }
+            ControlFlow::Continue(Step::Into(binders))
+        });
+        assert_eq!(result, None);
         assert_eq!(
-            visitor.variables,
+            variables,
             [
                 ("z: Nat".to_string(), 1),
                 ("i: Nat".to_string(), 1),
@@ -748,7 +490,7 @@ mod tests {
         let mut seen = HashSet::new();
         let mut calls = 0;
         let mut variables = 0;
-        visit_data_expr(&term.copy(), (), |expr, ()| {
+        term.copy().visit_with((), |expr, ()| {
             calls += 1;
             if !seen.insert(expr.address()) {
                 return ControlFlow::<Infallible, _>::Continue(Step::Prune);
@@ -765,7 +507,7 @@ mod tests {
         // The first function symbol is the head of the outermost application, found without
         // walking the rest of the chain.
         let mut calls = 0;
-        let head = visit_data_expr(&term.copy(), (), |expr, ()| {
+        let head = term.copy().visit_with((), |expr, ()| {
             calls += 1;
             if is_function_symbol(expr) {
                 ControlFlow::Break(print_data(expr))
@@ -781,7 +523,7 @@ mod tests {
     fn test_visit_pbes_expr_order_prune_and_context() {
         let formula = formula("X");
         let mut visited = Vec::new();
-        visit_pbes_expr(&formula.copy(), 0, |expr, depth| {
+        formula.copy().visit_with(0, |expr, depth| {
             visited.push((print_pbes(expr), depth));
             ControlFlow::<Infallible, _>::Continue(Step::Into(depth + 1))
         });
@@ -809,7 +551,7 @@ mod tests {
 
         // Skipping the quantifiers leaves the instantiation below `!` and the data leaf `b`.
         let mut visited = Vec::new();
-        visit_pbes_expr(&formula.copy(), (), |expr, ()| {
+        formula.copy().visit_with((), |expr, ()| {
             if is_pbes_forall(expr) {
                 return ControlFlow::<Infallible, _>::Continue(Step::Prune);
             }
@@ -835,7 +577,7 @@ mod tests {
     fn test_visit_pbes_expr_break() {
         let formula = formula("Z");
         let mut calls = 0;
-        let first = visit_pbes_expr(&formula.copy(), (), |expr, ()| {
+        let first = formula.copy().visit_with((), |expr, ()| {
             calls += 1;
             if is_pbes_propositional_variable_instantiation(expr) {
                 ControlFlow::Break(print_pbes(expr))
