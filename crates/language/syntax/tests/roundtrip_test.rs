@@ -3,16 +3,27 @@
 
 use std::ops::ControlFlow;
 
+use rand::Rng;
 use rand::RngExt;
+use rand::seq::IndexedRandom;
 use test_case::test_case;
 
 use merc_syntax::ActFrmKind;
+use merc_syntax::Assignment;
 use merc_syntax::Bound;
 use merc_syntax::DataExpr;
+use merc_syntax::DataExprBinaryOp;
+use merc_syntax::DataExprKind;
+use merc_syntax::DataExprUnaryOp;
+use merc_syntax::DataExprUpdate;
+use merc_syntax::IdDecl;
 use merc_syntax::PbesExprKind;
 use merc_syntax::ProcExprBinaryOp;
 use merc_syntax::ProcessExprKind;
+use merc_syntax::Quantifier;
 use merc_syntax::RegFrmKind;
+use merc_syntax::Sort;
+use merc_syntax::SortExpressionKind;
 use merc_syntax::StateFrmKind;
 use merc_syntax::Traverse;
 use merc_syntax::UntypedDataSpecification;
@@ -23,6 +34,7 @@ use merc_syntax::UntypedStateFrmSpec;
 use merc_syntax::random_lps;
 use merc_syntax::random_pbes;
 use merc_syntax::random_process_specification;
+use merc_utilities::Span;
 use merc_utilities::random_test;
 
 /// PBES quantifiers used to panic because `forall`/`exists` were registered as
@@ -325,8 +337,142 @@ fn data_expression_minimal_parentheses(input: &str, printed: &str) {
     let expr = DataExpr::parse(input).expect("the input should parse");
     assert_eq!(expr.pretty().to_string(), printed);
     assert_eq!(DataExpr::parse(printed).expect("the printed form should parse"), expr);
+}
+
+/// The [Display](std::fmt::Display) of a data expression puts every operand that does not bind like
+/// an application between parentheses, and parsing it gives back the same expression.
+#[test_case("a + b * c", "a + (b * c)" ; "precedence")]
+#[test_case("a - b - c", "(a - b) - c" ; "left associative")]
+#[test_case("-a * b", "-(a * b)" ; "prefix")]
+#[test_case("f(a + b) + g(c)", "f(a + b) + g(c)" ; "applications")]
+#[test_case("forall x: Nat. a && b", "forall x: Nat. (a && b)" ; "binder")]
+#[test_case("x + 1 whr x = 2 + 3 end", "(x + 1) whr x = 2 + 3 end" ; "where clause")]
+#[cfg_attr(miri, ignore)] // pest calls into psm, which miri does not support.
+fn data_expression_full_parentheses(input: &str, printed: &str) {
+    let expr = DataExpr::parse(input).expect("the input should parse");
+    assert_eq!(expr.pretty().to_string(), printed);
+    assert_eq!(DataExpr::parse(printed).expect("the printed form should parse"), expr);
     assert_eq!(
         DataExpr::parse(&expr.to_string()).expect("the displayed form should parse"),
         expr
     );
+}
+
+/// A random syntax tree of at most `depth` levels of operators.
+fn random_expr<R: Rng>(rng: &mut R, depth: usize) -> DataExpr {
+    if depth == 0 || rng.random_bool(0.2) {
+        return match rng.random_range(0..2) {
+            0 => DataExprKind::Id(["a", "b", "c", "x"].choose(rng).expect("non-empty").to_string()).into(),
+            _ => DataExprKind::Number("1".to_string()).into(),
+        };
+    }
+
+    let sub = |rng: &mut R| Box::new(random_expr(rng, depth - 1));
+    let variable = || {
+        IdDecl::new(
+            "x".to_string(),
+            SortExpressionKind::Simple(Sort::Nat).into(),
+            Span::default(),
+        )
+    };
+
+    match rng.random_range(0..8) {
+        0 | 1 | 2 => DataExprKind::Binary {
+            op: DataExprBinaryOp::ALL.choose(rng).expect("non-empty").clone(),
+            lhs: sub(rng),
+            rhs: sub(rng),
+        },
+        3 => DataExprKind::Unary {
+            op: DataExprUnaryOp::ALL.choose(rng).expect("non-empty").clone(),
+            expr: sub(rng),
+        },
+        4 => {
+            let body = sub(rng);
+            match rng.random_range(0..3) {
+                0 => DataExprKind::Lambda {
+                    variables: vec![variable()],
+                    body,
+                },
+                1 => DataExprKind::Quantifier {
+                    op: Quantifier::Forall,
+                    variables: vec![variable()],
+                    body,
+                },
+                _ => DataExprKind::Quantifier {
+                    op: Quantifier::Exists,
+                    variables: vec![variable()],
+                    body,
+                },
+            }
+        }
+        5 => DataExprKind::Application {
+            function: sub(rng),
+            arguments: (0..rng.random_range(1..=2))
+                .map(|_| random_expr(rng, depth - 1))
+                .collect(),
+        },
+        6 => DataExprKind::FunctionUpdate {
+            expr: sub(rng),
+            update: Box::new(DataExprUpdate {
+                expr: random_expr(rng, depth - 1),
+                update: random_expr(rng, depth - 1),
+            }),
+        },
+        _ => DataExprKind::Whr {
+            expr: sub(rng),
+            assignments: vec![Assignment::new("x".to_string(), random_expr(rng, depth - 1))],
+        },
+    }
+    .into()
+}
+
+/// The printed text of a data expression parses back to the same syntax tree (spans are ignored
+/// by equality).
+#[test]
+#[cfg_attr(miri, ignore)] // pest calls into psm, which miri does not support.
+fn random_data_expression_print_parse_same_tree() {
+    random_test(2000, |rng| {
+        let expr = random_expr(rng, 4);
+        for printed in [expr.to_string(), expr.pretty().to_string()] {
+            let reparsed = DataExpr::parse(&printed)
+                .unwrap_or_else(|error| panic!("'{printed}' does not parse: {error}\n{expr:?}"));
+            assert_eq!(reparsed, expr, "printing '{printed}' changes the syntax tree");
+        }
+    });
+}
+
+/// The cases that the random test found, kept as a deterministic test of the same property.
+#[test_case("a - -b" ; "minus after minus")]
+#[test_case("--a" ; "double minus")]
+#[test_case("!!a" ; "double negation")]
+#[test_case("a < -b" ; "minus after less")]
+#[test_case("a => (b whr x = 1 end)" ; "where clause on the right")]
+#[test_case("f[a -> b](c)" ; "applied update")]
+#[test_case("(-a)[b -> c]" ; "updated prefix")]
+#[test_case("(a whr x = 1 end)(b)" ; "applied where clause")]
+#[cfg_attr(miri, ignore)] // pest calls into psm, which miri does not support.
+fn data_expression_print_parse_same_tree(input: &str) {
+    let expr = DataExpr::parse(input).expect("the input should parse");
+    for printed in [expr.to_string(), expr.pretty().to_string()] {
+        let reparsed = DataExpr::parse(&printed).unwrap_or_else(|error| panic!("'{printed}' does not parse: {error}"));
+        assert_eq!(reparsed, expr, "printing '{printed}' changes the syntax tree");
+    }
+}
+
+/// A boolean literal printed before a keyword operator (`whr`, `in`, `div`, `mod`) parses back as
+/// an identifier, since the grammar's `"true" ~ !Id` skips the whitespace before the keyword.
+#[test]
+#[cfg_attr(miri, ignore)] // pest calls into psm, which miri does not support.
+fn boolean_literal_before_keyword_print_parse_same_tree() {
+    for op in [DataExprBinaryOp::In, DataExprBinaryOp::IntDiv, DataExprBinaryOp::Mod] {
+        let expr: DataExpr = DataExprKind::Binary {
+            op,
+            lhs: Box::new(DataExprKind::Bool(true).into()),
+            rhs: Box::new(DataExprKind::Id("a".to_string()).into()),
+        }
+        .into();
+        let printed = expr.to_string();
+        let reparsed = DataExpr::parse(&printed).expect("the printed form should parse");
+        assert_eq!(reparsed, expr, "printing '{printed}' changes the syntax tree");
+    }
 }

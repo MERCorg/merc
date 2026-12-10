@@ -360,10 +360,9 @@ impl Unifier {
         }
     }
 
-    /// The strict supersorts of `id` in ascending distance (`Pos` yields
-    /// `[Nat, Int, Real]`), or `None` for an unbound variable, whose supersorts
-    /// cannot be enumerated. Only the head constructor is widened: `Nat` has
-    /// supersorts, `List(Nat)` has none.
+    /// The strict supersorts of `id` in [SortInterner::partial_cmp], nearest first, or `None` for an
+    /// unbound variable, whose supersorts cannot be enumerated. Only the head constructor is
+    /// widened, so a container whose own constructor has no supersort has none.
     pub(crate) fn strict_super_sorts(
         &mut self,
         interner: &mut SortInterner,
@@ -372,8 +371,8 @@ impl Unifier {
         self.strict_related_sorts(interner, id, Direction::Super)
     }
 
-    /// The strict subsorts of `id` in ascending distance (`Real` yields
-    /// `[Int, Nat, Pos]`), or `None` for an unbound variable.
+    /// The strict subsorts of `id` in [SortInterner::partial_cmp], nearest first, or `None` for an
+    /// unbound variable. Only the head constructor is narrowed.
     pub(crate) fn strict_sub_sorts(
         &mut self,
         interner: &mut SortInterner,
@@ -478,8 +477,7 @@ fn related_numbers(sort: Sort, direction: Direction) -> Vec<Sort> {
     }
 }
 
-/// The container constructor strictly above or below `op` in the finiteness
-/// ordering `FSet <= Set`, `FBag <= Bag`.
+/// The container constructor strictly above or below `op` in [SortInterner::partial_cmp].
 fn related_container(op: ComplexSort, direction: Direction) -> Option<ComplexSort> {
     match direction {
         Direction::Super => match op {
