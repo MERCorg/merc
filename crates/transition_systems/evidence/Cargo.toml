@@ -1,0 +1,32 @@
+[package]
+name = "merc_evidence"
+description = "Evidence generation for the solution of a PBES"
+readme = "README.md"
+
+edition.workspace = true
+homepage.workspace = true
+license.workspace = true
+repository.workspace = true
+rust-version.workspace = true
+version.workspace = true
+
+[dependencies]
+log.workspace = true
+
+merc_data.workspace = true
+merc_lts.workspace = true
+merc_pbes.workspace = true
+merc_utilities.workspace = true
+merc_vpg.workspace = true
+
+[dev-dependencies]
+merc_collections.workspace = true
+merc_explore.workspace = true
+merc_lowering.workspace = true
+merc_sabre.workspace = true
+merc_syntax.workspace = true
+merc_typecheck.workspace = true
+rand.workspace = true
+
+[lints]
+workspace = true

@@ -1326,6 +1326,25 @@ dependencies = [
 ]
 
 [[package]]
+name = "merc_evidence"
+version = "3.0.0"
+dependencies = [
+ "log",
+ "merc_collections",
+ "merc_data",
+ "merc_explore",
+ "merc_lowering",
+ "merc_lts",
+ "merc_pbes",
+ "merc_sabre",
+ "merc_syntax",
+ "merc_typecheck",
+ "merc_utilities",
+ "merc_vpg",
+ "rand",
+]
+
+[[package]]
 name = "merc_explore"
 version = "3.0.0"
 dependencies = [
@@ -1469,16 +1488,22 @@ dependencies = [
 name = "merc_pbes"
 version = "3.0.0"
 dependencies = [
+ "ahash",
  "delegate",
  "ena",
  "log",
  "merc_aterm",
  "merc_collections",
  "merc_data",
+ "merc_enumerate",
+ "merc_explore",
+ "merc_lowering",
  "merc_macros",
+ "merc_sabre",
  "merc_syntax",
  "merc_typecheck",
  "merc_utilities",
+ "merc_vpg",
  "rand",
  "rustc-hash 2.1.4",
  "test-case",
@@ -1708,13 +1733,14 @@ dependencies = [
 
 [[package]]
 name = "merc_tools"
-version = "2.0.0"
+version = "3.0.0"
 dependencies = [
  "clap",
  "env_logger",
  "log",
  "merc_utilities",
  "winapi",
+ "winresource",
 ]
 
 [[package]]
@@ -3457,6 +3483,15 @@ name = "winnow"
 version = "1.0.5"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "8c3b93199df0ab874cdf0c6a94f0a0dc3423fe41f1cafb62b8bd7b1deb277aef"
+
+[[package]]
+name = "winresource"
+version = "0.1.34"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "a2bc6d36480b829272a5bdabf08e6dca8004761c1da7e35efef800540c66221b"
+dependencies = [
+ "version_check",
+]
 
 [[package]]
 name = "wit-bindgen"

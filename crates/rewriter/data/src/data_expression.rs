@@ -131,15 +131,11 @@ mod inner {
             }
         }
 
-        /// Returns the arguments that [DataExpression::data_head] is applied to.
-        ///     - application       f(t_0, ..., t_n) -> [t_0, ..., t_n]
-        ///     - any other expression               -> []
-        ///
-        /// A binder or a where clause is its own head, so its sub-expressions are not arguments.
+        /// Returns the arguments that [DataExpression::data_head] is applied to, see
+        /// [DataExpressionKind::data_arguments].
         #[merc_ignore]
         pub fn data_arguments(&self) -> impl ExactSizeIterator<Item = DataExpressionRef<'_>> + use<'_> {
-            let skip = data_argument_skip_count(&self.kind(), self.term.get_head_symbol().arity());
-            self.term.arguments().skip(skip).map(|t| t.into())
+            self.kind().data_arguments()
         }
 
         /// Creates a closed [DataExpression] from a string, i.e., has no free variables.
@@ -753,20 +749,30 @@ pub enum DataExpressionKind<'a> {
     WhereClause(DataWhereClauseRef<'a>),
 }
 
-/// Returns the number of leading `ATerm` arguments, out of `arity`, that are *not* data
-/// arguments and must therefore be skipped by `data_arguments`.
-///
-///   - application `f(t_0, ..., t_n)` -> skip 1 (the head)
-///   - machine number                 -> skip 0 (int terms carry no `ATerm` children)
-///   - any other expression           -> skip all
-fn data_argument_skip_count(kind: &DataExpressionKind<'_>, arity: usize) -> usize {
-    match kind {
-        DataExpressionKind::Application(_) => 1,
-        DataExpressionKind::MachineNumber(_) => 0,
-        DataExpressionKind::FunctionSymbol(_)
-        | DataExpressionKind::Variable(_)
-        | DataExpressionKind::Abstraction(_)
-        | DataExpressionKind::WhereClause(_) => arity,
+impl<'a> DataExpressionKind<'a> {
+    /// Returns the arguments that the head of the classified expression is applied to.
+    ///     - application       f(t_0, ..., t_n) -> [t_0, ..., t_n]
+    ///     - any other expression               -> []
+    ///
+    /// A binder or a where clause is its own head, so its sub-expressions are not arguments.
+    ///
+    /// This is the only implementation of `data_arguments`: a traversal that already has the
+    /// kind calls it directly, so that the expression is not classified a second time.
+    pub fn data_arguments(
+        &self,
+    ) -> impl DoubleEndedIterator<Item = DataExpressionRef<'a>> + ExactSizeIterator + use<'a> {
+        // Skips the leading `ATerm` arguments that are not data arguments.
+        let (arguments, skip) = match self {
+            // The head.
+            DataExpressionKind::Application(application) => (application.arguments(), 1),
+            // Int terms carry no `ATerm` arguments.
+            DataExpressionKind::MachineNumber(number) => (number.arguments(), 0),
+            DataExpressionKind::Variable(variable) => (variable.arguments(), variable.arguments().len()),
+            DataExpressionKind::FunctionSymbol(symbol) => (symbol.arguments(), symbol.arguments().len()),
+            DataExpressionKind::Abstraction(abstraction) => (abstraction.arguments(), abstraction.arguments().len()),
+            DataExpressionKind::WhereClause(clause) => (clause.arguments(), clause.arguments().len()),
+        };
+        arguments.skip(skip).map(|t| t.into())
     }
 }
 
@@ -805,11 +811,10 @@ impl<'a> DataExpressionRef<'a> {
         construct(term)
     }
 
-    /// Returns the arguments that [DataExpressionRef::data_head] is applied to; see
-    /// [DataExpression::data_arguments].
+    /// Returns the arguments that [DataExpressionRef::data_head] is applied to, see
+    /// [DataExpressionKind::data_arguments].
     pub fn data_arguments(&self) -> impl ExactSizeIterator<Item = DataExpressionRef<'a>> + use<'a> {
-        let skip = data_argument_skip_count(&self.kind(), self.term.get_head_symbol().arity());
-        self.term.arguments().skip(skip).map(|t| t.into())
+        self.kind().data_arguments()
     }
 
     /// Returns the ith argument of a data application.

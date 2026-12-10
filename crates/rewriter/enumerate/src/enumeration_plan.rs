@@ -1,9 +1,12 @@
 #![forbid(unsafe_code)]
 
+use std::cmp::Reverse;
+
 use ahash::HashMap;
 use ahash::HashMapExt;
 use merc_aterm::Term;
 use merc_data::DataFunctionSymbol;
+use merc_data::DataVariable;
 use merc_data::Mcrl2DataSpecification;
 use merc_data::SortArrowRef;
 use merc_data::SortExpression;
@@ -193,6 +196,41 @@ impl EnumerationPlans {
     pub fn is_empty(&self) -> bool {
         self.plans.is_empty()
     }
+
+    /// Sorts `variables` into the order in which they are best enumerated: the variables of sorts
+    /// whose elements are all constants first, those with the most elements before the others,
+    /// then those of other finite sorts, then the rest. The sort is stable.
+    pub fn order_for_enumeration(&self, variables: &mut [DataVariable]) {
+        variables.sort_by_key(|variable| self.enumeration_priority(variable));
+    }
+
+    /// Where `variable` goes in the order of [Self::order_for_enumeration].
+    fn enumeration_priority(&self, variable: &DataVariable) -> EnumerationPriority {
+        let Some(plan) = self.get(&variable.sort()).map(|id| self.plan(id)) else {
+            return EnumerationPriority::Unbounded;
+        };
+        if !matches!(plan.enumerability(), SortEnumerability::Finite) {
+            EnumerationPriority::Unbounded
+        } else if plan.constructors().iter().all(|constructor| constructor.arity() == 0) {
+            EnumerationPriority::Enumerated {
+                elements: Reverse(plan.constructors().len()),
+            }
+        } else {
+            EnumerationPriority::Finite
+        }
+    }
+}
+
+/// Where a variable goes in the order of [EnumerationPlans::order_for_enumeration], from first to
+/// last.
+#[derive(PartialEq, Eq, PartialOrd, Ord)]
+enum EnumerationPriority {
+    /// A sort whose elements are all constants, where the sorts with the most elements come first.
+    Enumerated { elements: Reverse<usize> },
+    /// Another finite sort, whose constructors have arguments.
+    Finite,
+    /// A sort that is not known to be finite.
+    Unbounded,
 }
 
 /// Collects the sort universe in first-seen order: the specification's

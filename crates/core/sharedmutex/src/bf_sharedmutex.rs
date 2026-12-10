@@ -35,7 +35,17 @@ mod inner {
     pub use loom::sync::atomic::fence;
 }
 
-use inner::*;
+use inner::Arc;
+use inner::AtomicBool;
+#[cfg(loom)]
+use inner::ManuallyDrop;
+use inner::Mutex;
+use inner::MutexGuard;
+use inner::Ordering;
+use inner::TryLockError;
+use inner::UnsafeCell;
+use inner::fence;
+use inner::spin_loop;
 
 use crossbeam_utils::CachePadded;
 
