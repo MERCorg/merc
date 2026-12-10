@@ -17,8 +17,8 @@ pub struct OnePointEliminations {
     pub summand_origin: Vec<usize>,
 
     /// The eliminated summation variables and their values, for every action summand before the
-    /// transformation. The values only depend on the process parameters, since the LPS has no
-    /// global variables.
+    /// transformation. The values depend on the process parameters and the summation variables
+    /// that remain in the summand, since the LPS has no global variables.
     pub eliminated: Vec<VecSubstitution>,
 }
 

@@ -112,14 +112,6 @@ impl BindingArena {
     }
 
     /// Returns the immediate image bound to `variable` along `chain`, if any.
-    pub(crate) fn lookup<'g>(
-        guard: &BindingGuard<'g, '_>,
-        chain: BindingChain,
-        variable: &DataVariableRef<'_>,
-    ) -> Option<DataExpressionRef<'g>> {
-        Self::lookup_in(&guard.list, chain, variable)
-    }
-
     fn lookup_in<'g>(
         list: &ArenaList<Binding<'g>>,
         chain: BindingChain,

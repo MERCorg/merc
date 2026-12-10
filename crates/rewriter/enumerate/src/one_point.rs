@@ -23,7 +23,7 @@ use crate::binding::SingleSubstitution;
 
 /// Applies the one-point rule to a fixpoint, for a quantifier of `kind` over `vars`, or a `sum` as
 /// [`QuantifierKind::Exists`]. The rule eliminates a variable that a top-level (dis)equation
-/// fixes to a term mentioning none of the remaining variables.
+/// fixes to a term that does not mention it.
 ///
 /// The [`Enumerator`](crate::Enumerator) never applies the rule itself, so this
 /// is a preprocessing step for the caller.
@@ -36,9 +36,10 @@ use crate::binding::SingleSubstitution;
 ///
 /// Returns the variables that were not eliminated, in `vars` order, and the
 /// substitution of the eliminated variables, in `vars` order, by their values.
-/// Every value is in normal form and mentions none of `vars`, so the caller
-/// applies the substitution with [`RewriteEngine::rewrite_with`] to the other
-/// terms in the scope of `vars`, such as the assignments of a summand.
+/// No value mentions an eliminated variable, but a value may mention a remaining
+/// one, as `n` in the value of `m` for `m == n`. The caller applies the
+/// substitution with [`RewriteEngine::rewrite_with`] to the other terms in the
+/// scope of `vars`, such as the assignments of a summand.
 pub fn simplify_one_point<R: RewriteEngine>(
     rewriter: &mut R,
     kind: QuantifierKind,
@@ -46,36 +47,37 @@ pub fn simplify_one_point<R: RewriteEngine>(
     condition: &mut DataExpression,
 ) -> (Vec<DataVariable>, VecSubstitution) {
     let mut arena = BindingArena::default();
+    let arguments = &mut arena.arguments;
     arena.chain.write(|guard| {
         let (remaining, residual, bindings) =
             apply_one_point_rule(rewriter, guard, vars.to_vec(), condition.clone(), kind);
         *condition = residual;
 
-        // Every binding's value mentions only variables outside `vars`, so
-        // the chain needs no resolving and applies as a plain substitution.
-        let eliminated = vars
-            .iter()
-            .filter(|v| !remaining.contains(v))
-            .map(|v| {
-                let value = BindingArena::lookup(guard, bindings, &v.copy())
-                    .expect("an eliminated variable is bound")
-                    .protect();
-                (v.clone(), value)
-            })
-            .collect();
+        // The value of a binding may mention a variable that is bound after
+        // it, as `m := n` before `n := 5`, so the values are resolved along the
+        // chain. The remaining variables may occur in the values.
+        let eliminated: Vec<DataVariable> = vars.iter().filter(|v| !remaining.contains(v)).cloned().collect();
+        let mut values = Vec::with_capacity(eliminated.len());
+        BindingArena::resolve(guard, rewriter, arguments, bindings, &eliminated, &mut values);
+        debug_assert!(
+            values.iter().all(|value| !mentions_any(&value.copy(), &eliminated)),
+            "an eliminated variable occurs in the value of another"
+        );
 
-        (remaining, eliminated)
+        (remaining, eliminated.into_iter().zip(values).collect())
     })
 }
 
 /// Applies the one-point rule for `kind` to `(vars, body)` to a fixpoint:
 /// repeatedly finds a top-level (dis)equation `x == e` / `e == x` fixing one of
-/// the still-unbound variables to a term mentioning none of them, binds
+/// the still-unbound variables to a term that does not mention it, binds
 /// `x := e` directly instead of enumerating its sort, and rewrites the residual
-/// body under that binding.
+/// body under that binding. The term `e` may mention the other unbound
+/// variables, as in `m == n`, which a communication creates.
 ///
 /// Returns the narrowed variable list, the rewritten residual body, and the
-/// accumulated bindings.
+/// accumulated bindings. The value of a binding mentions no variable bound
+/// before it, but may mention one bound after it.
 ///
 /// `body` must already be in normal form: every subterm of a normal form is
 /// itself one, which is what makes the `e` side of a matched (dis)equation
@@ -104,8 +106,7 @@ fn apply_one_point_rule<R: RewriteEngine>(
 }
 
 /// Finds the first top-level (dis)equation of `body` fixing some `x ∈ vars` to
-/// a term `e` mentioning none of `vars` (including `x` itself), and returns
-/// `(x, e)`. Which connective is split on, and which shape counts, is decided
+/// a term `e` that does not mention `x`, and returns `(x, e)`. Which connective is split on, and which shape counts, is decided
 /// by `kind`.
 fn find_one_point_equation<'a>(
     vars: &[DataVariable],
@@ -143,7 +144,7 @@ fn find_one_point_equation<'a>(
                 continue;
             };
 
-            if vars.iter().any(|v| v.copy() == variable) && !mentions_any(other, vars) {
+            if vars.iter().any(|v| v.copy() == variable) && !mentions_any(other, &[variable.protect()]) {
                 return Some((variable.protect(), other.protect()));
             }
         }
@@ -443,5 +444,38 @@ mod tests {
 
         assert_eq!(vars, vec![n]);
         assert_eq!(residual, body);
+    }
+
+    /// `m == n` binds `m` to the other bound variable `n`, which `n == five` then binds, so the
+    /// value of `m` is resolved to `five`; with `k` left, `m == k` keeps `k` in the value.
+    #[test]
+    fn test_bound_variables_are_eliminated_in_terms_of_each_other() {
+        let mut rewriter = rewriter();
+        let (n, m, k) = (variable("n"), variable("m"), variable("k"));
+        let equal =
+            |lhs: &DataVariable, rhs: DataExpression| DataExpression::equal(&d_sort(), &lhs.clone().into(), &rhs);
+
+        let mut condition = DataExpression::and(&equal(&m, n.clone().into()), &equal(&n, constant("five")));
+        let (remaining, eliminated) = super::simplify_one_point(
+            &mut rewriter,
+            QuantifierKind::Exists,
+            &[n.clone(), m.clone()],
+            &mut condition,
+        );
+        assert!(remaining.is_empty());
+        assert_eq!(condition, DataExpression::bool_literal(true));
+        assert_eq!(eliminated.variables(), [n.clone(), m.clone()]);
+        assert_eq!(eliminated.values(), [constant("five"), constant("five")]);
+
+        let mut condition = equal(&m, k.clone().into());
+        let (remaining, eliminated) = super::simplify_one_point(
+            &mut rewriter,
+            QuantifierKind::Exists,
+            &[m.clone(), k.clone()],
+            &mut condition,
+        );
+        assert_eq!(remaining, vec![k.clone()]);
+        assert_eq!(eliminated.variables(), [m]);
+        assert_eq!(eliminated.values(), [DataExpression::from(k)]);
     }
 }
