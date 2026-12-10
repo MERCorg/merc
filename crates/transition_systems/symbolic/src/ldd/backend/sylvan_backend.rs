@@ -2,6 +2,7 @@ use merc_sylvan::Ldd;
 use merc_sylvan::Sylvan;
 use merc_sylvan::SylvanConfig;
 use merc_utilities::MercError;
+use rustc_hash::FxHashSet;
 
 use crate::ForkJoinPool;
 use crate::SatCount;
@@ -9,6 +10,7 @@ use crate::SatCount;
 use super::BackendRelationMeta;
 use super::LddBackend;
 use super::LddOps;
+use super::Level;
 use super::ProgressCallback;
 use super::RelationCallback;
 use super::SaturationEvent;
@@ -72,7 +74,7 @@ impl LddOps for SylvanBackend {
         Ok(a.difference(b))
     }
 
-    fn projection_meta(&self, keep: &[usize]) -> Result<Ldd, MercError> {
+    fn projection_meta(&self, keep: &[Level]) -> Result<Ldd, MercError> {
         Ok(self.sylvan.projection_meta(keep))
     }
 
@@ -80,22 +82,14 @@ impl LddOps for SylvanBackend {
         Ok(set.project(meta))
     }
 
-    fn relation_meta(&self, read: &[usize], write: &[usize]) -> Result<BackendRelationMeta<Ldd>, MercError> {
+    fn relation_meta(&self, read: &[Level], write: &[Level]) -> Result<BackendRelationMeta<Ldd>, MercError> {
         let (meta, read_positions, write_positions) = self.sylvan.relation_meta(read, write);
-        Ok(BackendRelationMeta {
-            meta,
-            read_positions,
-            write_positions,
-        })
+        Ok(BackendRelationMeta::new(meta, read_positions, write_positions))
     }
 
-    fn labeled_relation_meta(&self, read: &[usize], write: &[usize]) -> Result<BackendRelationMeta<Ldd>, MercError> {
+    fn labeled_relation_meta(&self, read: &[Level], write: &[Level]) -> Result<BackendRelationMeta<Ldd>, MercError> {
         let (meta, read_positions, write_positions) = self.sylvan.labeled_relation_meta(read, write);
-        Ok(BackendRelationMeta {
-            meta,
-            read_positions,
-            write_positions,
-        })
+        Ok(BackendRelationMeta::new(meta, read_positions, write_positions))
     }
 
     fn relational_successors(&self, set: &Ldd, relation: &Ldd, meta: &Ldd) -> Result<Ldd, MercError> {
@@ -126,8 +120,37 @@ impl LddOps for SylvanBackend {
         }
     }
 
-    fn make_node(&self, _level: usize, value: Value, down: &Ldd, right: &Ldd) -> Result<Ldd, MercError> {
+    fn make_node(&self, _level: Level, value: Value, down: &Ldd, right: &Ldd) -> Result<Ldd, MercError> {
         Ok(self.sylvan.make_node(value, down, right))
+    }
+
+    fn supports_copy_nodes(&self) -> bool {
+        true
+    }
+
+    fn make_copy_node(&self, down: &Ldd, right: &Ldd) -> Result<Ldd, MercError> {
+        if right.is_copy() {
+            return Err("the right sibling of a copy node cannot be a copy node".into());
+        }
+        Ok(self.sylvan.make_copy_node(down, right))
+    }
+
+    fn contains_copy_nodes(&self, set: &Ldd) -> bool {
+        // Visits every node once, since the nodes are shared.
+        let mut visited = FxHashSet::default();
+        let mut stack = vec![set.clone()];
+        while let Some(set) = stack.pop() {
+            if set.is_copy() {
+                return true;
+            }
+            if let Some((_, down, right)) = set.node()
+                && visited.insert(set)
+            {
+                stack.push(down);
+                stack.push(right);
+            }
+        }
+        false
     }
 
     fn supports_saturation(&self) -> bool {

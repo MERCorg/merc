@@ -12,16 +12,40 @@ use crate::RawLddTable;
 use crate::SymbolicLPS;
 use crate::TransitionGroup;
 use crate::Value;
+use crate::ldd::ldd_util::EMPTY_SET_INDEX;
+use crate::ldd::ldd_util::EMPTY_VECTOR_INDEX;
+use crate::ldd::ldd_util::FIRST_NODE_INDEX;
 use log::info;
 use merc_utilities::MercError;
 
 /// Returns the (initial state, transitions) read from the file in Sylvan's format.
 ///
-/// Sylvan marks a write-only position of a transition that leaves the variable unchanged with a copy node.
-/// Such a group is split into one group per set of copied positions, which does not write them. Copy nodes
-/// in any other position mean "any value" or "the value read", which cannot be expressed without copy
-/// nodes, so those files are rejected.
+/// The relations can contain copy nodes, see [`LddOps::make_copy_node`]. A backend that supports them, see
+/// [`LddOps::supports_copy_nodes`], obtains the relations as they are. For other backends only copy nodes in
+/// write-only positions are supported: those leave the variable unchanged, so such a group is split into one
+/// group per set of copied positions, which does not write them. Copy nodes in any other position mean "any
+/// value" or "the value read", which cannot be expressed without copy nodes, so those files are rejected.
+///
+/// The initial state must not contain copy nodes.
 pub fn read_sylvan<B: LddBackend, R: Read>(manager: &B, stream: &mut R) -> Result<SylvanLts<B>, MercError> {
+    read_sylvan_with(manager, stream, manager.supports_copy_nodes())
+}
+
+/// Like [`read_sylvan`], but always splits the groups whose relations copy write-only positions, also when the
+/// backend supports copy nodes, so that the relations are sets of vectors.
+pub fn read_sylvan_without_copy_nodes<B: LddBackend, R: Read>(
+    manager: &B,
+    stream: &mut R,
+) -> Result<SylvanLts<B>, MercError> {
+    read_sylvan_with(manager, stream, false)
+}
+
+/// Reads the file as [`read_sylvan`] does, keeping the copy nodes when `copy_nodes` holds.
+fn read_sylvan_with<B: LddBackend, R: Read>(
+    manager: &B,
+    stream: &mut R,
+    copy_nodes: bool,
+) -> Result<SylvanLts<B>, MercError> {
     info!("Reading symbolic LTS in Sylvan format...");
     let mut reader = SylvanReader::new();
 
@@ -57,7 +81,7 @@ pub fn read_sylvan<B: LddBackend, R: Read>(manager: &B, stream: &mut R) -> Resul
             }
         }
 
-        for (copied, relation) in reader.read_relation(manager, stream, &layers)? {
+        for (copied, relation) in reader.read_relation(manager, stream, &layers, copy_nodes)? {
             let write_proj: Vec<Value> = write_proj
                 .iter()
                 .copied()
@@ -204,19 +228,14 @@ type Split = BTreeMap<Vec<usize>, usize>;
 
 /// A reader for LDDs in the Sylvan .ldd format.
 pub struct SylvanReader<L> {
-    /// Assigns nodes to every index, where Sylvan also uses 0 and 1 for the terminals. The value of a copy
-    /// node is meaningless.
+    /// Assigns nodes to every index, where Sylvan also uses 0 and 1 for the terminals.
     nodes: RawLddTable<L>,
-
-    /// The indices of the copy nodes.
-    copies: FxHashSet<usize>,
 }
 
 impl<L: Clone + Eq + std::hash::Hash> SylvanReader<L> {
     pub fn new() -> Self {
         Self {
             nodes: RawLddTable::new(),
-            copies: FxHashSet::default(),
         }
     }
 
@@ -226,24 +245,29 @@ impl<L: Clone + Eq + std::hash::Hash> SylvanReader<L> {
         manager: &O,
         stream: &mut R,
     ) -> Result<L, MercError> {
-        let mut relations = self.read_relation(manager, stream, &[])?;
+        let mut relations = self.read_relation(manager, stream, &[], false)?;
         Ok(match relations.pop() {
             Some((_, ldd)) => ldd,
             None => manager.empty_set(),
         })
     }
 
-    /// Reads a relation with the given layers from the stream in the Sylvan format. Returns the relation
-    /// split by the variables that its transitions copy, see [read_sylvan]: for every set of copied
-    /// variables the transitions that copy exactly those, without the copied layers. The empty relation
-    /// is returned as a single empty relation that copies nothing.
+    /// Reads a relation with the given layers from the stream in the Sylvan format. When `copy_nodes` holds,
+    /// which requires that `manager` supports them, returns the relation as it is, which copies nothing. Otherwise returns
+    /// the relation split by the variables that its transitions copy, see [read_sylvan]: for every set of
+    /// copied variables the transitions that copy exactly those, without the copied layers. The empty
+    /// relation is returned as a single empty relation that copies nothing.
     pub fn read_relation<O: LddOps<Ldd = L> + ?Sized, R: Read>(
         &mut self,
         manager: &O,
         stream: &mut R,
         layers: &[Layer],
+        copy_nodes: bool,
     ) -> Result<Vec<(Vec<Value>, L)>, MercError> {
         let root = self.read_nodes(stream)?;
+        if copy_nodes {
+            return Ok(vec![(Vec::new(), self.nodes.build(manager, root)?)]);
+        }
 
         let mut out = RawLddTable::new();
         let split = self.split(root, 0, layers, &mut FxHashMap::default(), &mut out)?;
@@ -281,8 +305,8 @@ impl<L: Clone + Eq + std::hash::Hash> SylvanReader<L> {
         out: &mut RawLddTable<L>,
     ) -> Result<Split, MercError> {
         match index {
-            0 => return Ok(Split::new()),
-            1 => return Ok(Split::from([(Vec::new(), 1)])),
+            EMPTY_SET_INDEX => return Ok(Split::new()),
+            EMPTY_VECTOR_INDEX => return Ok(Split::from([(Vec::new(), EMPTY_VECTOR_INDEX)])),
             _ => {}
         }
         if let Some(result) = memo.get(&(index, layer)) {
@@ -292,10 +316,10 @@ impl<L: Clone + Eq + std::hash::Hash> SylvanReader<L> {
         let mut result = Split::new();
         let mut chain = Vec::new();
         let mut current = index;
-        while current >= 2 {
+        while current >= FIRST_NODE_INDEX {
             let (value, down, right) = self.nodes.node(current);
             let below = self.split(down, layer + 1, layers, memo, out)?;
-            if self.copies.contains(&current) {
+            if self.nodes.is_copy(current) {
                 if !matches!(layers.get(layer), Some(Layer::WriteOnly(_))) {
                     return Err("Sylvan copy nodes are only supported in write-only positions of a relation".into());
                 }
@@ -344,12 +368,12 @@ impl<L: Clone + Eq + std::hash::Hash> SylvanReader<L> {
             bytes[2..4].copy_from_slice(&b.to_le_bytes()[0..2]);
             let value = u32::from_le_bytes(bytes);
 
-            if b & 0x10000 != 0 {
-                self.copies.insert(self.nodes.len());
-            }
-
             // The level of a node is only known once it is used by an output LDD.
-            self.nodes.push(value as Value, down as usize, right as usize)?;
+            if b & 0x10000 != 0 {
+                self.nodes.push_copy(down as usize, right as usize)?;
+            } else {
+                self.nodes.push(value as Value, down as usize, right as usize)?;
+            }
         }
 
         let root = read_u64(stream)? as usize;
@@ -387,11 +411,14 @@ mod test {
     use merc_utilities::Timing;
 
     use crate::LddBackend;
+    use crate::backend_tests;
     use crate::reachability;
-    use crate::test_backends::backend_tests;
 
     use super::read_sylvan;
 
+    use merc_io::BitStreamWriter;
+
+    use crate::BinaryLddWriter;
     use crate::SymbolicLPS;
     use crate::TransitionGroup;
 
@@ -443,12 +470,16 @@ mod test {
         let bytes = copy_file(&relation, 7, &[0, 1]);
         let lts = read_sylvan(backend, &mut &bytes[..]).expect("Loading should work correctly");
 
-        // The group is split into the transitions that copy variable 1, and those that write it.
+        // With copy nodes the group is read as it is, and otherwise it is split into the transitions that copy
+        // variable 1, and those that write it.
         let groups = lts.transition_groups();
-        assert_eq!(groups.len(), 2);
         let mut writes: Vec<&[u32]> = groups.iter().map(|group| group.write_indices()).collect();
         writes.sort();
-        assert_eq!(writes, [&[0][..], &[0, 1][..]]);
+        if backend.supports_copy_nodes() {
+            assert_eq!(writes, [&[0, 1][..]]);
+        } else {
+            assert_eq!(writes, [&[0][..], &[0, 1][..]]);
+        }
 
         let states = reachability(backend, &lts, &Timing::new()).expect("Reachability should work correctly");
         let mut vectors = backend.vectors(&states);
@@ -456,14 +487,31 @@ mod test {
         assert_eq!(vectors, [vec![1, 5], vec![2, 5], vec![2, 7]]);
     }
 
-    /// A copy node in a read position means "any value", which cannot be expressed without copy nodes.
+    /// A copy node in a read position means "any value", which only a backend with copy nodes can express.
     fn check_copy_nodes_outside_write_only<B: LddBackend>(backend: &B) {
         let relation = [
             (2, 1, 0, false), // 4: write 2
             (0, 4, 0, true),  // 5: read any value
         ];
         let bytes = copy_file(&relation, 5, &[0]);
-        assert!(read_sylvan(backend, &mut &bytes[..]).is_err());
+        let result = read_sylvan(backend, &mut &bytes[..]);
+        if !backend.supports_copy_nodes() {
+            assert!(result.is_err());
+            return;
+        }
+
+        let lts = result.expect("a backend with copy nodes reads every relation");
+        let states = reachability(backend, &lts, &Timing::new()).expect("Reachability should work correctly");
+        let mut vectors = backend.vectors(&states);
+        vectors.sort();
+        assert_eq!(vectors, [vec![1, 5], vec![2, 5]]);
+
+        // The relation is not a set of vectors, so it cannot be written in merc's format.
+        let relation = lts.transition_groups()[0].relation();
+        assert!(backend.contains_copy_nodes(relation));
+        let mut bytes = Vec::new();
+        let mut writer = BinaryLddWriter::new(backend, BitStreamWriter::new(&mut bytes)).expect("writing to memory");
+        assert!(writer.write_ldd(relation).is_err());
     }
 
     fn check_load_anderson_4<B: LddBackend>(backend: &B) {

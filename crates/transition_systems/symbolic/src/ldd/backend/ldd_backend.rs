@@ -14,16 +14,29 @@ pub type LddOf<B> = <B as LddOps>::Ldd;
 /// The value stored at a single position of an LDD vector.
 pub type Value = u32;
 
+/// A position in the vectors of an LDD, which is also the depth of the nodes that hold the values at that position.
+pub type Level = usize;
+
 /// The result of [`LddOps::relation_meta`].
 pub struct BackendRelationMeta<L> {
     /// The meta LDD to pass to [`LddOps::relational_successors`] and [`LddOps::relational_predecessors`].
     pub meta: L,
 
     /// For every read parameter, in increasing order, its position in a vector of the relation.
-    pub read_positions: Vec<usize>,
+    pub read_positions: Vec<Level>,
 
     /// For every written parameter, in increasing order, its position in a vector of the relation.
-    pub write_positions: Vec<usize>,
+    pub write_positions: Vec<Level>,
+}
+
+impl<L> BackendRelationMeta<L> {
+    pub fn new(meta: L, read_positions: Vec<Level>, write_positions: Vec<Level>) -> Self {
+        Self {
+            meta,
+            read_positions,
+            write_positions,
+        }
+    }
 }
 
 /// Provides the relation of a saturation event for a node, see [`LddOps::saturate`].
@@ -40,7 +53,13 @@ pub struct SaturationEvent<L> {
     pub meta: L,
 
     /// The first position that the group reads or writes. The relation is fired on nodes at this position.
-    pub top: usize,
+    pub top: Level,
+}
+
+impl<L> SaturationEvent<L> {
+    pub fn new(meta: L, top: Level) -> Self {
+        Self { meta, top }
+    }
 }
 
 /// The operations on LDDs that the symbolic algorithms use, see [`LddBackend`].
@@ -89,7 +108,7 @@ pub trait LddOps: Sync {
     }
 
     /// Returns the meta LDD that [`LddOps::project`] uses to keep exactly the positions `keep`.
-    fn projection_meta(&self, keep: &[usize]) -> Result<Self::Ldd, MercError>;
+    fn projection_meta(&self, keep: &[Level]) -> Result<Self::Ldd, MercError>;
 
     /// Projects the vectors of `set` onto the positions encoded in `meta`.
     fn project(&self, set: &Self::Ldd, meta: &Self::Ldd) -> Result<Self::Ldd, MercError>;
@@ -98,14 +117,14 @@ pub trait LddOps: Sync {
     ///
     /// A position in both occupies two consecutive positions `[read, write]` of the vectors of the relation, and
     /// a position in only one of them a single one.
-    fn relation_meta(&self, read: &[usize], write: &[usize]) -> Result<BackendRelationMeta<Self::Ldd>, MercError>;
+    fn relation_meta(&self, read: &[Level], write: &[Level]) -> Result<BackendRelationMeta<Self::Ldd>, MercError>;
 
     /// Like [`LddOps::relation_meta`], for relations whose vectors end with one more value, an action label, that
     /// is not part of the states. Backends that ignore the levels beyond the meta can use the default.
     fn labeled_relation_meta(
         &self,
-        read: &[usize],
-        write: &[usize],
+        read: &[Level],
+        write: &[Level],
     ) -> Result<BackendRelationMeta<Self::Ldd>, MercError> {
         self.relation_meta(read, write)
     }
@@ -167,17 +186,38 @@ pub trait LddOps: Sync {
     /// [`LddBackend::with_ops`] context if the level was not reserved.
     fn make_node(
         &self,
-        level: usize,
+        level: Level,
         value: Value,
         down: &Self::Ldd,
         right: &Self::Ldd,
     ) -> Result<Self::Ldd, MercError>;
 
+    /// Whether the backend supports copy nodes, see [`LddOps::make_copy_node`].
+    fn supports_copy_nodes(&self) -> bool {
+        false
+    }
+
+    /// Returns a copy node, which only occurs in relations: at a read position it matches every value, and at a
+    /// write position it writes the value that was read. `down` is the rest of the relation for those vectors,
+    /// and `right` the other values at this position, which must not start with a copy node.
+    ///
+    /// A relation with copy nodes is not a set of vectors: only [`LddOps::relational_successors`],
+    /// [`LddOps::relational_predecessors`] and [`LddOps::saturate`] interpret it, and operations that enumerate
+    /// vectors reject it, see [`LddOps::contains_copy_nodes`]. Fails unless [`LddOps::supports_copy_nodes`].
+    fn make_copy_node(&self, _down: &Self::Ldd, _right: &Self::Ldd) -> Result<Self::Ldd, MercError> {
+        Err("this backend does not support copy nodes".into())
+    }
+
+    /// Whether `set` contains a copy node, see [`LddOps::make_copy_node`].
+    fn contains_copy_nodes(&self, _set: &Self::Ldd) -> bool {
+        false
+    }
+
     /// Returns `set` such that its root resides at position `level`, for [`LddOps::make_node`]. The sets that the
     /// operations return reside at position 0, and the children of a node at position `l` reside at `l + 1` (down)
     /// and `l` (right). The default returns `set`, which is right for backends whose nodes do not depend on their
     /// position.
-    fn relevel(&self, set: &Self::Ldd, _level: usize) -> Result<Self::Ldd, MercError> {
+    fn relevel(&self, set: &Self::Ldd, _level: Level) -> Result<Self::Ldd, MercError> {
         Ok(set.clone())
     }
 
@@ -242,19 +282,6 @@ pub trait LddOps: Sync {
     fn vectors(&self, set: &Self::Ldd) -> Vec<Vec<Value>> {
         let mut result = Vec::new();
         self.for_each_vector(set, &mut |vector| result.push(vector.to_vec()));
-        result
-    }
-
-    /// Formats `set` for trace messages, which can be large: only called when the message is enabled.
-    fn describe(&self, set: &Self::Ldd) -> String {
-        let mut result = String::from("{");
-        self.for_each_vector(set, &mut |vector| {
-            if result.len() > 1 {
-                result.push_str(", ");
-            }
-            result.push_str(&format!("{vector:?}"));
-        });
-        result.push('}');
         result
     }
 

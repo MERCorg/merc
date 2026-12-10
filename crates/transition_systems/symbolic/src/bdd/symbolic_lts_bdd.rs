@@ -24,6 +24,7 @@ use crate::Value;
 use crate::bdd_to_ldd;
 use crate::compute_bits;
 use crate::compute_highest;
+use crate::ldd::reject_copy_nodes;
 use crate::ldd_to_bdd;
 use crate::required_bits;
 
@@ -87,6 +88,7 @@ impl<L: TransitionLabel, B: BddBackend> SymbolicLtsBdd<L, B> {
 
         let mut action_label_highest = 0u32;
         for group in lts.transition_groups() {
+            reject_copy_nodes(manager, group.relation(), "the conversion to BDDs")?;
             let highest = compute_highest(manager, group.relation());
 
             // Deal with the special empty case.
@@ -587,33 +589,36 @@ mod tests {
     use crate::SymbolicLtsBdd;
     use crate::convert_symbolic_lts;
     use crate::convert_symbolic_lts_bdd;
+    use crate::ldd_bdd_backend_tests;
     use crate::random_symbolic_lts;
     use crate::read_symbolic_lts;
-    use crate::test_backends::bdd_backend_tests;
 
-    bdd_backend_tests!(
+    ldd_bdd_backend_tests!(
         test_from_symbolic_lts_bdd_abp => check_from_symbolic_lts_bdd_abp,
         test_random_to_symbolic_lts_conversion => check_random_to_symbolic_lts_conversion,
     );
 
-    fn check_from_symbolic_lts_bdd_abp<L: LddBackend, B: BddBackend>(ldd_manager: &L, new_backend: fn() -> B) {
+    fn check_from_symbolic_lts_bdd_abp<L: LddBackend, B: BddBackend>(ldd_manager: &L, new_bdd_backend: fn() -> B) {
         test_logger();
 
         let input = include_bytes!("../../../../../examples/lts/abp.sym");
 
-        let bdd_manager = new_backend();
+        let bdd_manager = new_bdd_backend();
         let symbolic_lts = read_symbolic_lts(ldd_manager, &input[..]).unwrap();
 
         // This only tests that the conversion does not panic.
         SymbolicLtsBdd::from_symbolic_lts(ldd_manager, &bdd_manager, &symbolic_lts).unwrap();
     }
 
-    fn check_random_to_symbolic_lts_conversion<L: LddBackend, B: BddBackend>(ldd_manager: &L, new_backend: fn() -> B) {
+    fn check_random_to_symbolic_lts_conversion<L: LddBackend, B: BddBackend>(
+        ldd_manager: &L,
+        new_bdd_backend: fn() -> B,
+    ) {
         random_test(10, |rng| {
             let mut chosen = None;
             for _ in 0..20 {
                 // A backend holds the variables of one LTS.
-                let bdd_manager = new_backend();
+                let bdd_manager = new_bdd_backend();
                 let lts = random_symbolic_lts(rng, ldd_manager, 5, 3).unwrap();
                 let lts_bdd = SymbolicLtsBdd::from_symbolic_lts(ldd_manager, &bdd_manager, &lts).unwrap();
 

@@ -1,4 +1,3 @@
-use std::cell::RefCell;
 use std::fmt;
 
 use itertools::Itertools;
@@ -47,12 +46,12 @@ impl<O: LddOps + ?Sized> fmt::Display for LddDot<'_, O> {
             }
         } else {
             // Every node is printed once; the terminals have the identifiers 0 and 1.
-            let printer = NodePrinter {
+            let mut printer = NodePrinter {
                 ops: self.ops,
-                ids: RefCell::new(FxHashMap::default()),
-                printed: RefCell::new(FxHashSet::default()),
+                ids: FxHashMap::default(),
+                printed: FxHashSet::default(),
             };
-            printer.print_node(f, self.ldd)?;
+            printer.print(f, self.ldd)?;
         }
 
         writeln!(f, "}}")
@@ -86,43 +85,45 @@ impl<O: LddOps + ?Sized> fmt::Display for LddDisplay<'_, O> {
 /// Prints the inner nodes of an LDD, numbering them from 2 in the order in which they are first seen.
 struct NodePrinter<'a, O: LddOps + ?Sized> {
     ops: &'a O,
-    ids: RefCell<FxHashMap<O::Ldd, usize>>,
-    printed: RefCell<FxHashSet<O::Ldd>>,
+    ids: FxHashMap<O::Ldd, usize>,
+    printed: FxHashSet<O::Ldd>,
 }
 
 impl<O: LddOps + ?Sized> NodePrinter<'_, O> {
     /// Returns the identifier of `ldd`.
-    fn id(&self, ldd: &O::Ldd) -> usize {
-        let mut ids = self.ids.borrow_mut();
-        let next = ids.len() + 2;
-        *ids.entry(ldd.clone()).or_insert(next)
+    fn id(&mut self, ldd: &O::Ldd) -> usize {
+        let next = self.ids.len() + 2;
+        *self.ids.entry(ldd.clone()).or_insert(next)
     }
 
-    fn print_node(&self, f: &mut fmt::Formatter<'_>, ldd: &O::Ldd) -> fmt::Result {
-        if self.ops.node(ldd).is_none() || !self.printed.borrow_mut().insert(ldd.clone()) {
-            return Ok(());
-        }
-        let id = self.id(ldd);
-
-        // Print the node values
-        write!(f, "{id} [shape=record, label=\"")?;
-        write!(
-            f,
-            "{}",
-            iter_right(self.ops, ldd)
-                .map(|Data(value, _, _)| format!("<{value}> {value}"))
-                .format("|")
-        )?;
-        writeln!(f, "\"];")?;
-
-        // Print the edges, and then the nodes below.
-        for Data(value, down, _) in iter_right(self.ops, ldd) {
-            if let Some((down_value, _, _)) = self.ops.node(&down) {
-                writeln!(f, "{id}:{value} -> {}:{down_value};", self.id(&down))?;
+    /// Prints the nodes reachable from `ldd` depth first, every node once.
+    fn print(&mut self, f: &mut fmt::Formatter<'_>, ldd: &O::Ldd) -> fmt::Result {
+        let mut stack = vec![ldd.clone()];
+        while let Some(ldd) = stack.pop() {
+            if self.ops.node(&ldd).is_none() || !self.printed.insert(ldd.clone()) {
+                continue;
             }
-        }
-        for Data(_, down, _) in iter_right(self.ops, ldd) {
-            self.print_node(f, &down)?;
+            let id = self.id(&ldd);
+
+            // Print the node values
+            write!(f, "{id} [shape=record, label=\"")?;
+            write!(
+                f,
+                "{}",
+                iter_right(self.ops, &ldd)
+                    .map(|Data(value, _, _)| format!("<{value}> {value}"))
+                    .format("|")
+            )?;
+            writeln!(f, "\"];")?;
+
+            // Print the edges, and then the nodes below, in the order of the edges.
+            let children: Vec<O::Ldd> = iter_right(self.ops, &ldd).map(|Data(_, down, _)| down).collect();
+            for (Data(value, _, _), down) in iter_right(self.ops, &ldd).zip(&children) {
+                if let Some((down_value, _, _)) = self.ops.node(down) {
+                    writeln!(f, "{id}:{value} -> {}:{down_value};", self.id(down))?;
+                }
+            }
+            stack.extend(children.into_iter().rev());
         }
 
         Ok(())

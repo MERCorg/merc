@@ -14,6 +14,9 @@ use crate::LddBackend;
 use crate::OxiddBackend;
 use crate::RawLddTable;
 use crate::iter_nodes;
+use crate::ldd::ldd_util::EMPTY_SET_INDEX;
+use crate::ldd::ldd_util::EMPTY_VECTOR_INDEX;
+use crate::ldd::ldd_util::reject_copy_nodes;
 
 /// The magic value for a binary LDD format stream.
 const BLF_MAGIC: u64 = 0x8baf;
@@ -49,10 +52,11 @@ impl<W: BitStreamWrite, B: LddBackend> BinaryLddWriter<W, B> {
         writer.write_bits(BLF_MAGIC, 16)?;
         writer.write_bits(BLF_VERSION, 16)?;
 
-        // Add the true and false constants
+        // The terminals have fixed indices in the format.
         let mut nodes = IndexedSet::new();
-        nodes.insert(manager.empty_set());
-        nodes.insert(manager.empty_vector());
+        let (empty_set, _) = nodes.insert(manager.empty_set());
+        let (empty_vector, _) = nodes.insert(manager.empty_vector());
+        debug_assert_eq!((*empty_set, *empty_vector), (EMPTY_SET_INDEX, EMPTY_VECTOR_INDEX));
 
         Ok(Self {
             writer,
@@ -63,6 +67,7 @@ impl<W: BitStreamWrite, B: LddBackend> BinaryLddWriter<W, B> {
 
     /// Writes an LDD to the stream.
     pub fn write_ldd(&mut self, ldd: &B::Ldd) -> Result<(), MercError> {
+        reject_copy_nodes(&self.backend, ldd, "the binary LDD format of merc")?;
         for (node, Data(value, down, right)) in iter_nodes(&self.backend, ldd, |node| {
             // Skip any LDD that we have already inserted in the stream
             !self.nodes.borrow().contains(node)
@@ -229,9 +234,9 @@ mod tests {
     use merc_io::BitStreamWriter;
     use merc_utilities::random_test;
 
+    use crate::backend_tests;
     use crate::from_iter;
     use crate::random_vector_set;
-    use crate::test_backends::backend_tests;
 
     use super::*;
 
