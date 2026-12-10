@@ -9,7 +9,6 @@ mod one_point_rule_rewrite;
 mod order_summand_variables;
 mod preprocess;
 mod replace_constants_by_variables;
-mod representative_generator;
 mod resolve_name_clashes;
 
 pub use complete_data_specification::complete_data_specification;
