@@ -78,8 +78,10 @@ impl ParameterisedSystem for LinearProcessSpecification {
         }
     }
 
-    fn retain_parameters(&mut self, equation: EquationIndex, keep: &[bool]) {
-        debug_assert_eq!(equation.value(), 0, "an LPS has one equation");
+    fn retain_parameters(&mut self, keep: &[Vec<bool>]) {
+        let [keep] = keep else {
+            panic!("an LPS has one equation, but {} are given", keep.len());
+        };
         for summand in &mut self.action_summands {
             summand.next_state = retained(std::mem::take(&mut summand.next_state), keep);
         }

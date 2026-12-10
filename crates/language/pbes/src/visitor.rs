@@ -57,6 +57,11 @@ pub enum PbesFold<'a, T> {
 /// The values are memoised in `cache`, so a subexpression that is shared, within `expr` or with
 /// the expressions of earlier calls that used the same cache, is folded only once. This keeps the
 /// work linear in the size of the term graph rather than of the tree it unfolds to.
+///
+/// # Preconditions
+///
+/// Every value in `cache` was computed by an earlier call with a `fold` that gives the same
+/// results as this one. Clear the cache before using it with another `fold`.
 pub fn fold_pbes_expr<T, S, F>(
     expr: &PbesExpressionRef<'_>,
     cache: &mut HashMap<PbesExpression, T, S>,
@@ -83,6 +88,11 @@ where
 ///
 /// The values are memoised per subexpression and context, so a subexpression is folded once for
 /// every context in which it occurs.
+///
+/// # Preconditions
+///
+/// Every value in `cache` was computed by an earlier call with an `enter` and a `fold` that give
+/// the same results as these. Clear the cache before using it with others.
 pub fn fold_pbes_expr_in_context<C, T, S, E, F>(
     expr: &PbesExpressionRef<'_>,
     context: C,

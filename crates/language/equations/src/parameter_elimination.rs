@@ -90,10 +90,10 @@ pub fn remove_unused_parameters<S: ParameterisedSystem>(system: &mut S) -> Vec<V
             .filter(|(_, keep)| !**keep)
             .map(|(parameter, _)| parameter.clone())
             .collect();
-        if !unused.is_empty() {
-            system.retain_parameters(index, keep);
-        }
         removed.push(unused);
+    }
+    if removed.iter().any(|unused| !unused.is_empty()) {
+        system.retain_parameters(&used);
     }
 
     info!(
