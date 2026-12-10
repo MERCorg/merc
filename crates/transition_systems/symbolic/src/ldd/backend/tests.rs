@@ -202,7 +202,7 @@ fn check_all<B: LddBackend>(backend: &B, iterations: usize) {
     });
 }
 
-/// A deterministic instance of the properties above, which is also small enough for miri.
+/// A small deterministic instance of the properties above.
 fn check_example<B: LddBackend>(backend: &B) {
     let a = backend.singleton(&[0, 1]).unwrap();
     let b = backend.singleton(&[0, 2]).unwrap();
@@ -226,6 +226,7 @@ fn check_example<B: LddBackend>(backend: &B) {
 }
 
 #[test]
+#[cfg_attr(miri, ignore)] // Oxidd does not work with miri
 fn test_oxidd_backend_example() {
     check_example(&oxidd_backend());
 }
@@ -238,6 +239,7 @@ fn test_oxidd_ops_context() {
 
 /// The levels must be reserved before the manager is acquired for the operations.
 #[test]
+#[cfg_attr(miri, ignore)] // Oxidd does not work with miri
 fn test_oxidd_ops_context_needs_reserved_levels() {
     let backend = oxidd_backend();
     assert!(backend.with_ops(|ops| ops.singleton(&[1, 2])).is_err());

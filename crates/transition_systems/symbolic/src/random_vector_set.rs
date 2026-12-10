@@ -1,7 +1,7 @@
 use oxidd::ldd::Value;
 use rand::Rng;
 use rand::RngExt;
-use std::collections::HashSet;
+use std::collections::BTreeSet;
 
 /// Returns a vector of the given length with random u64 values (from 0..max_value).
 pub fn random_vector<R: Rng>(rng: &mut R, length: usize, max_value: Value) -> Vec<Value> {
@@ -13,9 +13,10 @@ pub fn random_vector<R: Rng>(rng: &mut R, length: usize, max_value: Value) -> Ve
     vector
 }
 
-/// Returns a set of 'amount' vectors where every vector has the given length.
-pub fn random_vector_set<R: Rng>(rng: &mut R, amount: usize, length: usize, max_value: Value) -> HashSet<Vec<Value>> {
-    let mut result: HashSet<Vec<Value>> = HashSet::new();
+/// Returns a set of 'amount' vectors where every vector has the given length. The set is ordered, so
+/// that iterating over it consumes the same random numbers for the same seed.
+pub fn random_vector_set<R: Rng>(rng: &mut R, amount: usize, length: usize, max_value: Value) -> BTreeSet<Vec<Value>> {
+    let mut result: BTreeSet<Vec<Value>> = BTreeSet::new();
 
     // Insert 'amount' number of vectors into the result.
     for _ in 0..amount {

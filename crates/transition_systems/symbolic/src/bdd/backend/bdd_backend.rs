@@ -299,7 +299,7 @@ impl<T: BddOps + ?Sized> BddOps for &T {
 /// The BDD algorithms of this crate are written against this trait, which is implemented by
 ///
 /// - [`OxiddBddBackend`], always available, and
-/// - [`SylvanBackend`](crate::SylvanBackend), with the `sylvan` feature, which also implements the
+/// - `SylvanBackend`, with the `sylvan` feature, which also implements the
 ///   LDD backend: both share the one Sylvan instance of the process.
 ///
 /// The design follows the LDD backend: the backend is a cheap, cloneable handle, a function is the
@@ -314,7 +314,7 @@ impl<T: BddOps + ?Sized> BddOps for &T {
 /// the two coincide; OxiDD can change the order, see [`BddBackend::set_var_order`].
 ///
 /// The methods of [`BddOps`] and [`BddBackend`] that would clash with an LDD method of the same name on
-/// [`SylvanBackend`](crate::SylvanBackend) have distinct names.
+/// `SylvanBackend` have distinct names.
 pub trait BddBackend: BddOps + Clone + Send {
     /// Remembers the counts of nodes between calls of [`BddBackend::sat_count`].
     type SatCountCache: Default + Send;

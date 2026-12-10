@@ -320,7 +320,7 @@ pub trait LddOps: Sync {
 /// implemented by
 ///
 /// - [`OxiddBackend`], always available, which is OxiDD's [`LDDManagerRef`](oxidd::ldd::LDDManagerRef), and
-/// - [`SylvanBackend`](crate::SylvanBackend), with the `sylvan` feature, which uses the multi-core library Sylvan.
+/// - `SylvanBackend`, with the `sylvan` feature, which uses the multi-core library Sylvan.
 ///
 /// An LDD set is a set of vectors of equal length, whose positions hold [`Value`]s. A relation
 /// over such vectors is also an LDD, and its [meta](LddOps::relation_meta) describes which

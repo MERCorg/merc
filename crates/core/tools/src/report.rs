@@ -12,7 +12,6 @@ use merc_utilities::MercError;
 /// `Debug` representation is used instead, so developers additionally get the
 /// underlying error's debug output alongside the backtrace that [`MercError`]
 /// captures.
-#[must_use]
 pub fn report_error(result: Result<(), MercError>) -> ExitCode {
     match result {
         Ok(()) => ExitCode::SUCCESS,

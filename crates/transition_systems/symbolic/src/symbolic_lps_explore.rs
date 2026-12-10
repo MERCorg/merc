@@ -362,7 +362,7 @@ impl<B: LddBackend> TransitionGroup<B> for SymbolicLpsGroup<B> {
 }
 
 /// Reusable scratch buffers for learning the successors of one projected state at a time, see
-/// [`learn_one_state`].
+/// [`enumerate_state`].
 ///
 /// Every task of the parallel learner owns its own scratch state while sharing the interning.
 struct LearnScratch<L: LPS> {

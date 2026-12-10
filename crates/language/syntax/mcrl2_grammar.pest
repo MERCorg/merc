@@ -93,11 +93,11 @@ SortExprPrimary = _{
     | SortExprStruct
     | IdAt
 }
-    SortExprBool = { "Bool" ~ !Id }
-    SortExprPos  = { "Pos" ~ !Id }
-    SortExprNat  = { "Nat" ~ !Id }
-    SortExprInt  = { "Int" ~ !Id }
-    SortExprReal = { "Real" ~ !Id }
+    SortExprBool = @{ "Bool" ~ !Id }
+    SortExprPos  = @{ "Pos" ~ !Id }
+    SortExprNat  = @{ "Nat" ~ !Id }
+    SortExprInt  = @{ "Int" ~ !Id }
+    SortExprReal = @{ "Real" ~ !Id }
     SortExprList = { "List" ~ "(" ~ SortExpr ~ ")" }
     SortExprSet = { "Set" ~ "(" ~ SortExpr ~ ")" }
     SortExprBag  = { "Bag" ~ "(" ~ SortExpr ~ ")" }
@@ -161,8 +161,8 @@ DataExprPrimary = _{
     | Number
     | IdAt
 }
-    DataExprTrue = { "true" ~ !Id }
-    DataExprFalse = { "false" ~ !Id }
+    DataExprTrue = @{ "true" ~ !Id }
+    DataExprFalse = @{ "false" ~ !Id }
     DataExprEmptyList = { "[" ~ "]" }
     DataExprEmptySet = { "{" ~ "}" }
     DataExprEmptyBag = { "{" ~ ":" ~ "}" }
@@ -305,8 +305,8 @@ ProcExprPrimary = _{
     | ProcExprId
     | Action
 }
-    ProcExprDelta = { "delta" ~ !Id }                                            // Delta, deadlock, inaction
-    ProcExprTau = { "tau" ~ !Id }                                                // Tau, hidden action, empty multi-action
+    ProcExprDelta = @{ "delta" ~ !Id }                                            // Delta, deadlock, inaction
+    ProcExprTau = @{ "tau" ~ !Id }                                                // Tau, hidden action, empty multi-action
     ProcExprBlock = { "block" ~ "(" ~ ActIdSet ~ "," ~ ProcExpr ~ ")" }          // Block or encapsulation operator
     ProcExprAllow = { "allow" ~ "(" ~ MultActIdSet ~ "," ~ ProcExpr ~ ")" }      // Allow operator
     ProcExprHide = { "hide" ~ "(" ~ ActIdSet ~ "," ~ ProcExpr ~ ")" }            // Hiding operator

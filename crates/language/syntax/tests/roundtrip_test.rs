@@ -341,24 +341,20 @@ fn data_expression_minimal_parentheses(input: &str, printed: &str) {
     assert_eq!(DataExpr::parse(printed).expect("the printed form should parse"), expr);
 }
 
-/// The [Display](std::fmt::Display) of a data expression puts every operand that does not bind like
-/// an application between parentheses, and parsing it gives back the same expression.
-#[test_case("a + b * c", "a + (b * c)" ; "precedence")]
-#[test_case("a - b - c", "(a - b) - c" ; "left associative")]
-#[test_case("-a * b", "(-a) * b" ; "prefix")]
-#[test_case("-(a * b)", "-(a * b)" ; "prefix over infix")]
-#[test_case("f(a + b) + g(c)", "f(a + b) + g(c)" ; "applications")]
-#[test_case("forall x: Nat. a && b", "forall x: Nat. (a && b)" ; "binder")]
-#[test_case("x + 1 whr x = 2 + 3 end", "(x + 1) whr x = 2 + 3 end" ; "where clause")]
+/// The [Display](std::fmt::Display) of a data expression puts parentheses around every operator,
+/// and parsing it gives back the same expression.
+#[test_case("a + b * c", "(a + (b * c))" ; "precedence")]
+#[test_case("a - b - c", "((a - b) - c)" ; "left associative")]
+#[test_case("-a * b", "((- a) * b)" ; "prefix")]
+#[test_case("-(a * b)", "(- (a * b))" ; "prefix over infix")]
+#[test_case("f(a + b) + g(c)", "(f((a + b)) + g(c))" ; "applications")]
+#[test_case("forall x: Nat. a && b", "(forall x: Nat . (a && b))" ; "binder")]
+#[test_case("x + 1 whr x = 2 + 3 end", "((x + 1) whr x = (2 + 3) end)" ; "where clause")]
 #[cfg_attr(miri, ignore)] // pest calls into psm, which miri does not support.
 fn data_expression_full_parentheses(input: &str, printed: &str) {
     let expr = DataExpr::parse(input).expect("the input should parse");
-    assert_eq!(expr.pretty().to_string(), printed);
+    assert_eq!(expr.to_string(), printed);
     assert_eq!(DataExpr::parse(printed).expect("the printed form should parse"), expr);
-    assert_eq!(
-        DataExpr::parse(&expr.to_string()).expect("the displayed form should parse"),
-        expr
-    );
 }
 
 /// A random syntax tree of at most `depth` levels of operators.
@@ -380,7 +376,7 @@ fn random_expr<R: Rng>(rng: &mut R, depth: usize) -> DataExpr {
     };
 
     match rng.random_range(0..8) {
-        0 | 1 | 2 => DataExprKind::Binary {
+        0..=2 => DataExprKind::Binary {
             op: DataExprBinaryOp::ALL.choose(rng).expect("non-empty").clone(),
             lhs: sub(rng),
             rhs: sub(rng),
@@ -462,20 +458,22 @@ fn data_expression_print_parse_same_tree(input: &str) {
     }
 }
 
-/// A boolean literal printed before a keyword operator (`whr`, `in`, `div`, `mod`) parses back as
-/// an identifier, since the grammar's `"true" ~ !Id` skips the whitespace before the keyword.
+/// A boolean literal printed before a keyword operator (`in`, `div`, `mod`) parses back as the
+/// literal, not as an identifier: the literal may be followed by whitespace and a keyword.
 #[test]
 #[cfg_attr(miri, ignore)] // pest calls into psm, which miri does not support.
 fn boolean_literal_before_keyword_print_parse_same_tree() {
-    for op in [DataExprBinaryOp::In, DataExprBinaryOp::IntDiv, DataExprBinaryOp::Mod] {
-        let expr: DataExpr = DataExprKind::Binary {
-            op,
-            lhs: Box::new(DataExprKind::Bool(true).into()),
-            rhs: Box::new(DataExprKind::Id("a".to_string()).into()),
+    for value in [true, false] {
+        for op in [DataExprBinaryOp::In, DataExprBinaryOp::IntDiv, DataExprBinaryOp::Mod] {
+            let expr: DataExpr = DataExprKind::Binary {
+                op,
+                lhs: Box::new(DataExprKind::Bool(value).into()),
+                rhs: Box::new(DataExprKind::Id("a".to_string()).into()),
+            }
+            .into();
+            let printed = expr.to_string();
+            let reparsed = DataExpr::parse(&printed).expect("the printed form should parse");
+            assert_eq!(reparsed, expr, "printing '{printed}' changes the syntax tree");
         }
-        .into();
-        let printed = expr.to_string();
-        let reparsed = DataExpr::parse(&printed).expect("the printed form should parse");
-        assert_eq!(reparsed, expr, "printing '{printed}' changes the syntax tree");
     }
 }

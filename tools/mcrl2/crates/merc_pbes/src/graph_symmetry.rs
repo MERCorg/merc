@@ -363,9 +363,9 @@ pub fn build_sdg(pbes: &Pbes) -> Result<Sdg, MercError> {
     // Postconditions.
     debug_assert_eq!(builder.colours.len(), builder.rhs.len());
     debug_assert_eq!(builder.colours.len(), builder.graph.node_count());
-    for k in 0..n {
+    for colour in &builder.colours[..n] {
         debug_assert!(
-            matches!(builder.colours[k], VertexColour::Parameter(_)),
+            matches!(colour, VertexColour::Parameter(_)),
             "the first n vertices must be exactly the parameter vertices"
         );
     }
@@ -1270,9 +1270,9 @@ mod tests {
         let sdg = build_sdg(&pbes).unwrap();
 
         assert_eq!(sdg.num_parameters(), 4, "c.text.pbes has 4 parameters");
-        for k in 0..4 {
+        for (k, colour) in sdg.colours[..4].iter().enumerate() {
             assert!(
-                matches!(sdg.colours[k], VertexColour::Parameter(_)),
+                matches!(colour, VertexColour::Parameter(_)),
                 "vertex {k} should be the k'th parameter"
             );
         }

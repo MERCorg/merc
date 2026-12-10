@@ -272,7 +272,7 @@ fn descend<B: LddBackend>(storage: &B, ldd: &B::Ldd, levels: usize) -> B::Ldd {
     result
 }
 
-/// Provides the relations of the saturation events to [`LddBackend::saturate`], learning the
+/// Provides the relations of the saturation events to [`LddOps::saturate`], learning the
 /// relations of their groups for the nodes the events are about to fire on, see
 /// [`Self::relation_for`]. It is `Sync` when the group learner is.
 struct OnTheFly<'r, 'a, B: LddBackend, T> {
