@@ -181,17 +181,17 @@ impl Checker<'_> {
         // subexpression is skipped only when it is reached again within the same scope. The data
         // expressions keep their own record, since a data expression is also a PBES expression.
         let mut seen: HashSet<(PbesExpressionRef<'a>, usize)> = HashSet::new();
-        let result: Option<Infallible> = expr.copy().try_visit_with(0, |expr, scope| {
+        let result: Option<Infallible> = expr.copy().try_visit_with(0, |expr, kind, scope| {
             if !seen.insert((expr.copy(), scope)) {
                 return Ok(ControlFlow::Continue(Step::Prune));
             }
 
-            match expr.kind() {
+            match kind {
                 PbesKind::Data(expr) => {
-                    data.check(expr, scope)?;
+                    data.check(expr.copy(), scope)?;
                 }
                 PbesKind::Instantiation(instantiation) => {
-                    self.check_instantiation(location, &instantiation)?;
+                    self.check_instantiation(location, instantiation)?;
                     for argument in list_elements(Term::copy(&instantiation).arg(1)) {
                         data.check(DataExpressionRef::from(argument), scope)?;
                     }
@@ -302,15 +302,15 @@ struct FreeVariableChecker<'c, 'a> {
 impl<'a> FreeVariableChecker<'_, 'a> {
     /// Checks the free variables of `expr`, which occurs in `scope`.
     fn check(&mut self, expr: DataExpressionRef<'a>, scope: usize) -> Result<(), PbesWellTypedError> {
-        let result: Option<Infallible> = expr.try_visit_with(scope, |expr, scope| {
+        let result: Option<Infallible> = expr.try_visit_with(scope, |expr, kind, scope| {
             if !self.seen.insert((expr.copy(), scope)) {
                 return Ok(ControlFlow::Continue(Step::Prune));
             }
 
-            let scope = match expr.kind() {
+            let scope = match kind {
                 DataExpressionKind::Variable(variable) => {
-                    if !self.scopes.binds(scope, &variable)
-                        && !self.global_variables.iter().any(|global| global.copy() == variable)
+                    if !self.scopes.binds(scope, variable)
+                        && !self.global_variables.iter().any(|global| global.copy() == *variable)
                     {
                         return Err(PbesWellTypedError::UndeclaredFreeVariable {
                             location: self.location.clone(),

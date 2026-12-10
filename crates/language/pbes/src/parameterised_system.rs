@@ -162,30 +162,31 @@ impl<V: Visitor> Walk<'_, V> {
     fn step(
         &mut self,
         expr: &PbesExpressionRef<'_>,
+        kind: &PbesKind<'_>,
         context: usize,
     ) -> ControlFlow<Infallible, Step<Infallible, usize>> {
-        match expr.kind() {
+        match kind {
             PbesKind::Data(expr) => {
                 self.visitor.observe(&expr.protect());
                 ControlFlow::Continue(Step::Into(context))
             }
             PbesKind::Instantiation(instantiation) => {
-                self.instantiation(&instantiation, context);
+                self.instantiation(instantiation, context);
                 ControlFlow::Continue(Step::Into(context))
             }
             PbesKind::And(lhs, rhs) => {
-                let guard = as_data(&lhs).or_else(|| as_data(&rhs));
+                let guard = as_data(lhs).or_else(|| as_data(rhs));
                 self.into(context, guard, Vec::new())
             }
             PbesKind::Or(lhs, rhs) => {
-                let guard = as_data(&lhs)
-                    .or_else(|| as_data(&rhs))
+                let guard = as_data(lhs)
+                    .or_else(|| as_data(rhs))
                     .map(|data| DataExpression::negation(&data));
                 self.into(context, guard, Vec::new())
             }
             PbesKind::Imp(lhs, rhs) => {
                 // `lhs => rhs` is `!lhs || rhs`.
-                let guard = as_data(&lhs).or_else(|| as_data(&rhs).map(|data| DataExpression::negation(&data)));
+                let guard = as_data(lhs).or_else(|| as_data(rhs).map(|data| DataExpression::negation(&data)));
                 self.into(context, guard, Vec::new())
             }
             PbesKind::Forall(variables, _) | PbesKind::Exists(variables, _) => {
@@ -234,7 +235,9 @@ impl ParameterisedSystem for IndexedPbes {
             }],
         };
         let formula = &self.pbes.equations[equation.value()].formula;
-        let _: Option<Infallible> = formula.copy().visit_with(0, |expr, context| walk.step(expr, context));
+        let _: Option<Infallible> = formula
+            .copy()
+            .visit_with(0, |expr, kind, context| walk.step(expr, kind, context));
     }
 
     fn map_data<F>(&mut self, equation: EquationIndex, f: &mut F)

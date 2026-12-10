@@ -10,7 +10,6 @@ use crate::DataExpressionKind;
 use crate::DataExpressionRef;
 use crate::DataVariable;
 use crate::DataVariableRef;
-use crate::is_data_variable;
 
 /// Returns true iff `term` contains no data variables, i.e. it is a ground term.
 ///
@@ -25,10 +24,10 @@ pub fn is_closed<'a, 'b, T: Term<'a, 'b>>(term: &'b T) -> bool {
     // than the size of the tree it unfolds to.
     let mut visited: AHashSet<DataExpressionRef<'a>> = AHashSet::new();
 
-    let variable: Option<()> = DataExpressionRef::from(term.copy()).visit_with((), |expr, context| {
+    let variable: Option<()> = DataExpressionRef::from(term.copy()).visit_with((), |expr, kind, context| {
         if !visited.insert(expr.copy()) {
             ControlFlow::Continue(Step::Prune)
-        } else if is_data_variable(expr) {
+        } else if let DataExpressionKind::Variable(_) = kind {
             ControlFlow::Break(())
         } else {
             // A function symbol and a machine number have no children, and the head function
@@ -58,10 +57,10 @@ pub fn mark_occurrences<'a, 'b, T: Term<'a, 'b>>(term: &'b T, variables: &[DataV
     // See is_closed for why keying on the term address is valid.
     let mut visited = AHashSet::new();
 
-    let _: Option<()> = DataExpressionRef::from(term.copy()).visit_with((), |expr, context| {
+    let _: Option<()> = DataExpressionRef::from(term.copy()).visit_with((), |expr, kind, context| {
         if !visited.insert(expr.index()) {
             ControlFlow::Continue(Step::Prune)
-        } else if is_data_variable(expr) {
+        } else if let DataExpressionKind::Variable(_) = kind {
             for (variable, found) in variables.iter().zip(occurs.iter_mut()) {
                 *found |= variable.index() == expr.index();
             }
@@ -84,10 +83,10 @@ pub fn collect_variables<'a, 'b, T: Term<'a, 'b>>(term: &'b T, variables: &mut A
     // See is_closed for why keying on the term address is valid.
     let mut visited = AHashSet::new();
 
-    let _: Option<()> = DataExpressionRef::from(term.copy()).visit_with((), |expr, context| {
+    let _: Option<()> = DataExpressionRef::from(term.copy()).visit_with((), |expr, kind, context| {
         if !visited.insert(expr.index()) {
             ControlFlow::Continue(Step::Prune)
-        } else if is_data_variable(expr) {
+        } else if let DataExpressionKind::Variable(_) = kind {
             variables.insert(DataVariable::from(expr.protect()));
             ControlFlow::Continue(Step::Prune)
         } else {
@@ -113,15 +112,15 @@ pub fn free_variables<'a, 'b, T: Term<'a, 'b>>(term: &'b T) -> Vec<DataVariable>
     let mut seen: AHashSet<DataVariableRef<'a>> = AHashSet::new();
     let mut free = Vec::new();
 
-    let _: Option<Infallible> = DataExpressionRef::from(term.copy()).visit_with(None, |expr, mut scope| {
+    let _: Option<Infallible> = DataExpressionRef::from(term.copy()).visit_with(None, |expr, kind, mut scope| {
         if !visited.insert((expr.copy(), scope)) {
             return ControlFlow::Continue(Step::Prune);
         }
 
-        match expr.kind() {
+        match kind {
             DataExpressionKind::Variable(variable) => {
                 let bound = std::iter::successors(scope, |&index| scopes[index].1)
-                    .any(|index| scopes[index].0.copy() == variable);
+                    .any(|index| scopes[index].0.copy() == *variable);
                 if !bound && seen.insert(variable.copy()) {
                     free.push(variable.protect());
                 }

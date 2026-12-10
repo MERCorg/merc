@@ -36,8 +36,10 @@ pub type Visit<N, C, T, E> = Result<ControlFlow<T, Step<N, C>>, E>;
 /// A reference to a term whose children are references of the same type, such as a data or a
 /// PBES expression, traversed top-down with an explicit worklist rather than the call stack.
 ///
-/// [TermTraverse::push_children] is the only part that knows the shape of a term; the traversals
-/// are provided. Each calls its callback on every node that is reached, before its children, and
+/// [TermTraverse::classify] and [TermTraverse::push_children] are the only parts that know the
+/// shape of a term; the traversals are provided. Each classifies every node that is reached once,
+/// and calls its callback with the node and its [TermTraverse::Kind] before its children, so a
+/// callback matches on the kind it is given rather than classifying the node again. A traversal
 /// stops at the first break or error. The callback returns [Step::Into] to descend with a context
 /// for the children, or [Step::Prune] to skip them. [Step::Replace] is uninhabited: a rewritten
 /// term has to be rebuilt bottom-up.
@@ -47,12 +49,20 @@ pub type Visit<N, C, T, E> = Result<ControlFlow<T, Step<N, C>>, E>;
 /// repeats, which keeps the traversal linear in the size of the term graph rather than of the
 /// tree it unfolds to.
 pub trait TermTraverse: Sized {
-    /// Appends the children of `self` to `stack`, in the order in which they are visited.
+    /// The top-level shape of a term, which the callbacks and [TermTraverse::push_children]
+    /// match on.
+    type Kind;
+
+    /// The top-level shape of `self`.
+    fn classify(&self) -> Self::Kind;
+
+    /// Appends the children of `self`, whose shape is `kind`, to `stack`, in the order in which
+    /// they are visited.
     ///
     /// `outer` is the context that `self` was visited with and `inner` the one its callback
     /// returned. A child gets `inner`, unless it is outside the scope that `self` opens, such as
     /// the values of the declarations of a where clause, which get `outer`.
-    fn push_children<C: Copy>(&self, outer: C, inner: C, stack: &mut Vec<(Self, C)>);
+    fn push_children<C: Copy>(&self, kind: Self::Kind, outer: C, inner: C, stack: &mut Vec<(Self, C)>);
 
     /// Visits `self` and its subterms top-down, threading `context` from a node to its children.
     ///
@@ -61,11 +71,12 @@ pub trait TermTraverse: Sized {
     fn try_visit_with<C, T, E, F>(self, context: C, mut visitor: F) -> Result<Option<T>, E>
     where
         C: Copy,
-        F: FnMut(&Self, C) -> Visit<Infallible, C, T, E>,
+        F: FnMut(&Self, &Self::Kind, C) -> Visit<Infallible, C, T, E>,
     {
         let mut stack = vec![(self, context)];
         while let Some((node, outer)) = stack.pop() {
-            let inner = match visitor(&node, outer)? {
+            let kind = node.classify();
+            let inner = match visitor(&node, &kind, outer)? {
                 ControlFlow::Break(result) => return Ok(Some(result)),
                 ControlFlow::Continue(Step::Prune) => continue,
                 ControlFlow::Continue(Step::Replace(replacement)) => match replacement {},
@@ -74,7 +85,7 @@ pub trait TermTraverse: Sized {
 
             // Reversed, so that the children are popped in the order in which they were pushed.
             let start = stack.len();
-            node.push_children(outer, inner, &mut stack);
+            node.push_children(kind, outer, inner, &mut stack);
             stack[start..].reverse();
         }
 
@@ -85,9 +96,11 @@ pub trait TermTraverse: Sized {
     fn visit_with<C, T, F>(self, context: C, mut visitor: F) -> Option<T>
     where
         C: Copy,
-        F: FnMut(&Self, C) -> ControlFlow<T, Step<Infallible, C>>,
+        F: FnMut(&Self, &Self::Kind, C) -> ControlFlow<T, Step<Infallible, C>>,
     {
-        match self.try_visit_with::<C, T, Infallible, _>(context, |node, context| Ok(visitor(node, context))) {
+        match self
+            .try_visit_with::<C, T, Infallible, _>(context, |node, kind, context| Ok(visitor(node, kind, context)))
+        {
             Ok(result) => result,
             Err(error) => match error {},
         }
@@ -97,10 +110,10 @@ pub trait TermTraverse: Sized {
     /// context.
     fn try_visit<T, E, F>(self, mut visitor: F) -> Result<Option<T>, E>
     where
-        F: FnMut(&Self) -> Result<ControlFlow<T>, E>,
+        F: FnMut(&Self, &Self::Kind) -> Result<ControlFlow<T>, E>,
     {
-        self.try_visit_with((), |node, ()| {
-            Ok(match visitor(node)? {
+        self.try_visit_with((), |node, kind, ()| {
+            Ok(match visitor(node, kind)? {
                 ControlFlow::Break(result) => ControlFlow::Break(result),
                 ControlFlow::Continue(()) => ControlFlow::Continue(Step::Into(())),
             })
@@ -110,9 +123,9 @@ pub trait TermTraverse: Sized {
     /// See [TermTraverse::try_visit], for callbacks that cannot fail.
     fn visit<T, F>(self, mut visitor: F) -> Option<T>
     where
-        F: FnMut(&Self) -> ControlFlow<T>,
+        F: FnMut(&Self, &Self::Kind) -> ControlFlow<T>,
     {
-        match self.try_visit::<T, Infallible, _>(|node| Ok(visitor(node))) {
+        match self.try_visit::<T, Infallible, _>(|node, kind| Ok(visitor(node, kind))) {
             Ok(result) => result,
             Err(error) => match error {},
         }

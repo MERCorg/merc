@@ -72,11 +72,11 @@ impl Pbes {
         let mut visited = HashSet::new();
         for equation in &self.equations {
             expressions.extend(equation.variable.parameters().iter().map(DataExpression::from));
-            let _: Option<()> = equation.formula.copy().visit_with((), |expr, ()| {
+            let _: Option<()> = equation.formula.copy().visit_with((), |expr, kind, ()| {
                 if !visited.insert(expr.protect()) {
                     return ControlFlow::Continue(Step::Prune);
                 }
-                match expr.kind() {
+                match kind {
                     PbesKind::Data(data) => expressions.push(data.protect()),
                     PbesKind::Instantiation(instantiation) => expressions.extend(instantiation.arguments().iter()),
                     PbesKind::Forall(variables, _) | PbesKind::Exists(variables, _) => {
