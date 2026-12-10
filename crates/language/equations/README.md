@@ -1,8 +1,7 @@
 # Overview
 
 This crate implements the transformations of the parameters of a parameterised
-equation system once, for every kind of system of the
-[mCRL2](https://www.mcrl2.org/) toolset: a linear process (LPS), a
+equation system once, for every kind of system: a linear process (LPS), a
 parameterised Boolean equation system (PBES) and a parameterised real equation
 system (PRES).
 
@@ -16,12 +15,10 @@ equation, and `merc_pbes` for an `IndexedPbes`. The transformations are:
   representative of its sort;
 - [remove_unused_global_variables], which removes the global variables that do
   not occur;
-- [eliminate_constant_parameters], as mCRL2's `lpsconstelm`, `pbesconstelm` and
-  `presconstelm`, which replaces the parameters that have the same value in
-  every reachable instantiation;
-- [remove_unused_parameters], as mCRL2's `lpsparelm`, `pbesparelm` and
-  `presparelm`, which removes the parameters that the observed data does not
-  depend on.
+- [eliminate_constant_parameters], which replaces the parameters that have the
+  same value in every reachable instantiation;
+- [remove_unused_parameters], which removes the parameters that the observed
+  data does not depend on.
 
 ## Usage
 
