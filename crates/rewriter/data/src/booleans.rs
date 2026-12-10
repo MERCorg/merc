@@ -26,6 +26,7 @@ const NOT: &str = "!";
 const EQ: &str = "==";
 const NEQ: &str = "!=";
 const IMPLIES: &str = "=>";
+const IF: &str = "if";
 
 /// The top-level shape of a data expression as one of mCRL2's `Bool` connectives, borrowing its
 /// operands. Data expressions are open-ended, so anything else is [BoolKind::Other].
@@ -105,6 +106,18 @@ impl DataExpression {
     pub fn equal(domain: &SortExpression, lhs: &DataExpression, rhs: &DataExpression) -> DataExpression {
         let symbol = DataFunctionSymbol::with_signature(EQ, &[domain.clone(), domain.clone()], &SortExpression::bool());
         DataApplication::with_args(&symbol, &[lhs.copy(), rhs.copy()]).into()
+    }
+
+    /// Builds `if(condition, then, otherwise)`, where both branches have sort `sort`.
+    pub fn if_then_else(
+        sort: &SortExpression,
+        condition: &DataExpression,
+        then: &DataExpression,
+        otherwise: &DataExpression,
+    ) -> DataExpression {
+        let symbol =
+            DataFunctionSymbol::with_signature(IF, &[SortExpression::bool(), sort.clone(), sort.clone()], sort);
+        DataApplication::with_args(&symbol, &[condition.copy(), then.copy(), otherwise.copy()]).into()
     }
 
     /// Builds `lhs != rhs`, where both sides have sort `domain`.
