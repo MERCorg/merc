@@ -44,7 +44,7 @@ written to the binary ATerm format.
 
 Added `DataExpression::kind`, which returns a `DataExpressionKind` to match on
 the different kinds of data expressions. Data expressions can be traversed with
-`visit_data_expr` and the `DataExpressionVisitor` trait. Added constructors for
+the `TermTraverse` methods of `DataExpressionRef`, such as `visit_with`. Added constructors for
 the boolean connectives (e.g. `DataExpression::and`), the standard sorts (e.g.
 `SortExpression::nat`), evaluation of machine word operations with
 `try_evaluate_machine_word`.

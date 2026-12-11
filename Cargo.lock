@@ -1350,6 +1350,17 @@ dependencies = [
 ]
 
 [[package]]
+name = "merc_equations"
+version = "3.0.0"
+dependencies = [
+ "ahash",
+ "log",
+ "merc_data",
+ "merc_sabre",
+ "merc_utilities",
+]
+
+[[package]]
 name = "merc_explore"
 version = "3.0.0"
 dependencies = [
@@ -1427,6 +1438,7 @@ dependencies = [
  "merc_aterm",
  "merc_data",
  "merc_enumerate",
+ "merc_equations",
  "merc_explore",
  "merc_io",
  "merc_lowering",
@@ -1499,7 +1511,11 @@ dependencies = [
  "merc_aterm",
  "merc_collections",
  "merc_data",
+ "merc_equations",
+ "merc_io",
+ "merc_lowering",
  "merc_macros",
+ "merc_sabre",
  "merc_syntax",
  "merc_typecheck",
  "merc_utilities",

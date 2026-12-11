@@ -31,12 +31,10 @@ use merc_macros::merc_term;
 use merc_utilities::BinaryChain;
 use merc_utilities::Boolean;
 use merc_utilities::BooleanChain;
-use merc_utilities::Step;
+use merc_utilities::TermTraverse;
 use merc_utilities::optimized_disjunction;
 use merc_utilities::optimized_not;
 use merc_utilities::unique_chain_operands;
-
-use crate::visit_pbes_expr;
 
 thread_local! {
     static PBES_SYMBOLS: PbesSymbols = PbesSymbols::new();
@@ -356,14 +354,15 @@ impl<'a> PbesExpressionRef<'a> {
     where
         F: FnMut(&PbesExpressionRef<'a>) -> bool,
     {
-        visit_pbes_expr(self, (), |expr, ()| {
-            if predicate(expr) {
-                ControlFlow::Break(())
-            } else {
-                ControlFlow::Continue(Step::Into(()))
-            }
-        })
-        .is_some()
+        self.copy()
+            .visit(|expr, _kind| {
+                if predicate(expr) {
+                    ControlFlow::Break(())
+                } else {
+                    ControlFlow::Continue(())
+                }
+            })
+            .is_some()
     }
 }
 

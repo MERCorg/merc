@@ -1,158 +1,50 @@
-use std::convert::Infallible;
-use std::ops::ControlFlow;
-
 use merc_aterm::Symb;
 use merc_aterm::Term;
-use merc_utilities::Step;
-use merc_utilities::Visit;
+use merc_utilities::TermTraverse;
 
 use crate::DataExpressionKind;
 use crate::DataExpressionRef;
 
-/// A top-down traversal over data expressions that threads a context down the term.
-///
-/// A visitor implements [DataExpressionVisitor::visit_node], which is called with the
-/// [DataExpressionKind] of every node and matches on the kinds it cares about; the remaining ones
-/// keep descending by returning [Step::Into]. Every call returns a [Visit], so a traversal that
-/// has found what it was looking for stops without walking the rest of the term, and subterms
-/// that cannot contribute are skipped with [Step::Prune]. The context is passed from a node to its
-/// children, which lets a visitor track where it is without maintaining a stack of its own.
-///
-/// Terms are maximally shared, so the same subterm is typically reachable along many paths. A
-/// visitor whose work per node is not trivial should remember the nodes it has seen and prune the
-/// repeats, which keeps the traversal linear in the size of the term graph rather than of the tree
-/// it unfolds to. Every node is a subterm of the visited expression and is passed with its
-/// lifetime `'a`, so it can be kept as such a [DataExpressionRef] for as long as the expression is
-/// borrowed.
-///
-/// The traversal only inspects terms; [Step::Replace] is uninhabited here because a rewritten
-/// term has to be rebuilt bottom-up, which is what `TermBuilder` is for.
-///
 /// The children of a node are the arguments of an application (not its head), the body of a
 /// binder, and the values of the declarations of a where clause followed by its body. Variables,
-/// function symbols and machine numbers have none, so the [Step] returned for them is ignored.
+/// function symbols and machine numbers have none, so the step returned for them is ignored.
 ///
-/// The context follows the scoping of the variables. The context returned by
-/// [Step::Into] for a binder is passed to its body. For a where clause it is passed only to the
-/// body, which is in the scope of the declared variables, while the values of the declarations
-/// get the context that the where clause itself was visited with. A visitor that tells bound
-/// occurrences from free ones thus enters the scope of the bound variables in the context it
-/// returns for [DataExpressionKind::Abstraction] and [DataExpressionKind::WhereClause]. The
-/// variables bound by binders and where clauses are not visited as variables, only their
-/// occurrences are.
-pub trait DataExpressionVisitor<'a> {
-    /// Threaded from a node to its children.
-    type Context: Copy;
+/// The context follows the scoping of the variables. The context returned for a binder is passed
+/// to its body. For a where clause it is passed only to the body, which is in the scope of the
+/// declared variables, while the values of the declarations get the context that the where clause
+/// itself was visited with. A callback that tells bound occurrences from free ones thus enters the
+/// scope of the bound variables in the context it returns for [DataExpressionKind::Abstraction]
+/// and [DataExpressionKind::WhereClause]. The variables bound by binders and where clauses are not
+/// visited as variables, only their occurrences are.
+impl<'a> TermTraverse for DataExpressionRef<'a> {
+    type Kind = DataExpressionKind<'a>;
 
-    /// Produced when the traversal stops early.
-    type Break;
-
-    type Error;
-
-    /// Called on every node that is reached, before its children.
-    fn visit_node(
-        &mut self,
-        kind: &DataExpressionKind<'a>,
-        context: Self::Context,
-    ) -> Visit<Infallible, Self::Context, Self::Break, Self::Error>;
-
-    /// Visits `expr` and, unless [DataExpressionVisitor::visit_node] breaks or prunes, its
-    /// subexpressions.
-    fn try_visit(
-        &mut self,
-        expr: &DataExpressionRef<'a>,
-        context: Self::Context,
-    ) -> Result<Option<Self::Break>, Self::Error> {
-        traverse_data(expr, context, |_expr, kind, context| self.visit_node(kind, context))
+    fn classify(&self) -> DataExpressionKind<'a> {
+        self.kind()
     }
 
-    /// See [DataExpressionVisitor::try_visit], for visitors that cannot fail.
-    fn visit(&mut self, expr: &DataExpressionRef<'a>, context: Self::Context) -> Option<Self::Break>
-    where
-        Self: DataExpressionVisitor<'a, Error = Infallible>,
-    {
-        match self.try_visit(expr, context) {
-            Ok(result) => result,
-            Err(error) => match error {},
-        }
-    }
-}
-
-/// Visits `expr` and its subexpressions top-down, calling `visitor` on every node.
-///
-/// See [DataExpressionVisitor] for the meaning of the context and the return value; implement
-/// that trait directly when the node kinds need to be treated differently.
-pub fn try_visit_data_expr<'a, C, T, E, F>(
-    expr: &DataExpressionRef<'a>,
-    context: C,
-    mut visitor: F,
-) -> Result<Option<T>, E>
-where
-    C: Copy,
-    F: FnMut(&DataExpressionRef<'a>, C) -> Visit<Infallible, C, T, E>,
-{
-    traverse_data(expr, context, |expr, _kind, context| visitor(expr, context))
-}
-
-/// See [try_visit_data_expr], for visitors that cannot fail.
-pub fn visit_data_expr<'a, C, T, F>(expr: &DataExpressionRef<'a>, context: C, mut visitor: F) -> Option<T>
-where
-    C: Copy,
-    F: FnMut(&DataExpressionRef<'a>, C) -> ControlFlow<T, Step<Infallible, C>>,
-{
-    match try_visit_data_expr::<C, T, Infallible, _>(expr, context, |expr, context| Ok(visitor(expr, context))) {
-        Ok(result) => result,
-        Err(error) => match error {},
-    }
-}
-
-/// The single traversal behind [DataExpressionVisitor] and [try_visit_data_expr]. It keeps its
-/// own worklist rather than using the call stack, so a term that is deeper than the stack can
-/// hold is still traversed.
-fn traverse_data<'a, C, T, E, F>(expr: &DataExpressionRef<'a>, context: C, mut visitor: F) -> Result<Option<T>, E>
-where
-    C: Copy,
-    F: FnMut(&DataExpressionRef<'a>, &DataExpressionKind<'a>, C) -> Visit<Infallible, C, T, E>,
-{
-    let mut stack: Vec<(DataExpressionRef<'a>, C)> = vec![(expr.copy(), context)];
-
-    while let Some((expr, outer)) = stack.pop() {
-        let kind = expr.kind();
-        let context = match visitor(&expr, &kind, outer)? {
-            ControlFlow::Break(result) => return Ok(Some(result)),
-            ControlFlow::Continue(Step::Prune) => continue,
-            ControlFlow::Continue(Step::Replace(replacement)) => match replacement {},
-            ControlFlow::Continue(Step::Into(context)) => context,
-        };
-
-        // The children are pushed in reverse, so that they are visited left to right.
+    fn push_children<C: Copy>(&self, kind: DataExpressionKind<'a>, outer: C, inner: C, stack: &mut Vec<(Self, C)>) {
         match kind {
             DataExpressionKind::Variable(_)
             | DataExpressionKind::FunctionSymbol(_)
             | DataExpressionKind::MachineNumber(_) => {}
             DataExpressionKind::Application(_) => {
-                // Reuses the classification above, `expr.data_arguments()` would classify again.
-                stack.extend(kind.data_arguments().rev().map(|argument| (argument, context)));
+                // Reuses the classification, `self.data_arguments()` would classify again.
+                stack.extend(kind.data_arguments().map(|argument| (argument, inner)));
             }
-            DataExpressionKind::Abstraction(_) => stack.push((expr.arg(2).into(), context)),
+            DataExpressionKind::Abstraction(_) => stack.push((self.arg(2).into(), inner)),
             DataExpressionKind::WhereClause(_) => {
-                stack.push((expr.arg(0).into(), context));
-                // The declarations form a cons list of `DataVarIdInit(variable, value)`.
-                let mut declarations = Vec::new();
-                let mut list = expr.arg(1);
+                // The declarations form a cons list of `DataVarIdInit(variable, value)`, whose
+                // values are outside the scope of the declarations.
+                let mut list = self.arg(1);
                 while list.get_head_symbol().arity() == 2 {
-                    declarations.push(list.arg(0).arg(1));
+                    stack.push((list.arg(0).arg(1).into(), outer));
                     list = list.arg(1);
                 }
-                // The values are outside the scope of the declarations.
-                for value in declarations.into_iter().rev() {
-                    stack.push((value.into(), outer));
-                }
+                stack.push((self.arg(0).into(), inner));
             }
         }
     }
-
-    Ok(None)
 }
 
 #[cfg(test)]
@@ -162,7 +54,7 @@ mod tests {
 
     use ahash::AHashSet;
     use merc_utilities::Step;
-    use merc_utilities::Visit;
+    use merc_utilities::TermTraverse;
 
     use crate::BinderType;
     use crate::DataAbstraction;
@@ -173,43 +65,25 @@ mod tests {
     use crate::DataWhereClause;
     use crate::DataWhrDecl;
     use crate::SortExpression;
-    use crate::visitor::DataExpressionVisitor;
-    use crate::visitor::visit_data_expr;
-
-    /// Collects the name of every function symbol in the order in which it is visited.
-    #[derive(Default)]
-    struct SymbolNames {
-        names: Vec<String>,
-    }
-
-    impl<'a> DataExpressionVisitor<'a> for SymbolNames {
-        type Context = ();
-        type Break = Infallible;
-        type Error = Infallible;
-
-        fn visit_node(
-            &mut self,
-            kind: &DataExpressionKind<'a>,
-            context: (),
-        ) -> Visit<Infallible, (), Infallible, Infallible> {
-            match kind {
-                DataExpressionKind::FunctionSymbol(symbol) => self.names.push(symbol.name().value().to_string()),
-                DataExpressionKind::Application(application) => self
-                    .names
-                    .push(application.data_function_symbol().name().value().to_string()),
-                _ => {}
-            }
-            Ok(ControlFlow::Continue(Step::Into(context)))
-        }
-    }
 
     #[test]
     fn test_visit_order_is_top_down() {
         let term = DataExpression::from_string("f(g(a), b)").unwrap();
 
-        let mut visitor = SymbolNames::default();
-        assert!(visitor.visit(&term.copy(), ()).is_none());
-        assert_eq!(visitor.names, ["f", "g", "a", "b"]);
+        let mut names = Vec::new();
+        let result: Option<Infallible> = term.copy().visit(|_expr, kind| {
+            match kind {
+                DataExpressionKind::FunctionSymbol(symbol) => names.push(symbol.name().value().to_string()),
+                DataExpressionKind::Application(application) => {
+                    names.push(application.data_function_symbol().name().value().to_string())
+                }
+                _ => {}
+            }
+            ControlFlow::Continue(())
+        });
+
+        assert!(result.is_none());
+        assert_eq!(names, ["f", "g", "a", "b"]);
     }
 
     #[test]
@@ -219,9 +93,9 @@ mod tests {
 
         // Counting the applications visited before the break shows that `h` is never reached.
         let mut visited = 0;
-        let found = visit_data_expr(&term.copy(), (), |expr, context| {
+        let found = term.copy().visit_with((), |_expr, kind, context| {
             visited += 1;
-            if let DataExpressionKind::Variable(variable) = expr.kind() {
+            if let DataExpressionKind::Variable(variable) = kind {
                 ControlFlow::Break(variable.protect())
             } else {
                 ControlFlow::Continue(Step::Into(context))
@@ -237,7 +111,7 @@ mod tests {
         let term = DataExpression::from_string("f(g(a), b)").unwrap();
 
         let mut visited = Vec::new();
-        let result: Option<Infallible> = visit_data_expr(&term.copy(), (), |expr, _context| {
+        let result: Option<Infallible> = term.copy().visit_with((), |expr, _kind, _context| {
             visited.push(format!("{expr}"));
 
             // Everything below `g` is skipped, so `a` is never visited.
@@ -258,7 +132,7 @@ mod tests {
 
         // The context is the depth of the node, which is one more than its parent's.
         let mut depths = Vec::new();
-        let result: Option<Infallible> = visit_data_expr(&term.copy(), 0, |expr: &DataExpressionRef<'_>, depth| {
+        let result: Option<Infallible> = term.copy().visit_with(0, |expr: &DataExpressionRef<'_>, _kind, depth| {
             depths.push((format!("{expr}"), depth));
             ControlFlow::Continue(Step::Into(depth + 1))
         });
@@ -285,8 +159,8 @@ mod tests {
 
         // The context counts the where clauses that a node is in the scope of.
         let mut scopes = Vec::new();
-        let _: Option<()> = visit_data_expr(&clause.copy(), 0, |expr, inside| {
-            match expr.kind() {
+        let _: Option<()> = clause.copy().visit_with(0, |_expr, kind, inside| {
+            match kind {
                 DataExpressionKind::Variable(variable) => scopes.push((variable.name().to_string(), inside)),
                 DataExpressionKind::WhereClause(_) => return ControlFlow::Continue(Step::Into(inside + 1)),
                 _ => {}
@@ -308,8 +182,8 @@ mod tests {
             DataWhereClause::new(lambda, &[DataWhrDecl::new(y.clone(), x.clone().into())]).into();
 
         let mut variables = Vec::new();
-        let _: Option<()> = visit_data_expr(&clause.copy(), (), |expr, context| {
-            if let DataExpressionKind::Variable(variable) = expr.kind() {
+        let _: Option<()> = clause.copy().visit_with((), |_expr, kind, context| {
+            if let DataExpressionKind::Variable(variable) = kind {
                 variables.push(variable.name().to_string());
             }
             ControlFlow::Continue(Step::Into(context))

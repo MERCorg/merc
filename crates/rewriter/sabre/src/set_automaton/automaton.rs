@@ -17,7 +17,6 @@ use merc_data::DataAbstractionRef;
 use merc_data::DataExpression;
 use merc_data::DataExpressionKind;
 use merc_data::DataExpressionRef;
-use merc_data::DataExpressionVisitor;
 use merc_data::DataFunctionSymbol;
 use merc_data::DataVariable;
 use merc_data::MachineWordOp;
@@ -28,8 +27,9 @@ use merc_data::is_data_function_symbol;
 use merc_data::is_data_machine_number;
 use merc_data::is_data_variable;
 use merc_data::is_data_where_clause;
+use merc_data::is_function_sort;
 use merc_utilities::Step;
-use merc_utilities::Visit;
+use merc_utilities::TermTraverse;
 use rustc_hash::FxHashMap;
 use smallvec::SmallVec;
 use smallvec::smallvec;
@@ -795,6 +795,41 @@ fn add_symbol(function_symbol: DataFunctionSymbol, arity: usize, symbols: &mut H
     }
 }
 
+/// Returns true iff `expr` is a first-order term that the rewriters can rewrite: every application
+/// has a function symbol as its head, no variable or function symbol of a function sort occurs
+/// other than as such a head, and it has no binder or where clause. The rewriters do not support
+/// the other terms, and panic on some of them, so a caller that rewrites terms it did not build
+/// itself checks them first.
+pub fn is_first_order(expr: &DataExpression) -> bool {
+    // Terms are maximally shared, so the subterms already seen are pruned to keep this linear in
+    // the size of the term graph.
+    let mut visited = HashSet::default();
+
+    let higher_order: Option<()> = expr.copy().visit_with((), |expr, kind, context| {
+        if !visited.insert(expr.index()) {
+            return ControlFlow::Continue(Step::Prune);
+        }
+
+        // The visitor descends into the arguments of an application but not into its head, so
+        // every symbol and variable reached here occurs as a value.
+        let first_order = match kind {
+            DataExpressionKind::Variable(variable) => !is_function_sort(&variable.sort()),
+            DataExpressionKind::FunctionSymbol(symbol) => !is_function_sort(&symbol.sort()),
+            DataExpressionKind::MachineNumber(_) => true,
+            DataExpressionKind::Application(application) => is_data_function_symbol(&application.arg(0)),
+            DataExpressionKind::Abstraction(_) | DataExpressionKind::WhereClause(_) => false,
+        };
+
+        if first_order {
+            ControlFlow::Continue(Step::Into(context))
+        } else {
+            ControlFlow::Break(())
+        }
+    });
+
+    higher_order.is_none()
+}
+
 /// Returns false iff this is a higher order term, of the shape t(t_0, ..., t_n), contains a
 /// where clause, a binder (unless `binders` allows an `exists`/`forall`), or is an unknown term.
 fn is_supported_term(t: &DataExpression, binders: bool) -> bool {
@@ -946,52 +981,35 @@ fn rule_symbols<F: FnMut(DataFunctionSymbol, usize)>(rule: &Rule, record: &mut F
 
 /// Calls `record` with every data symbol in the term, and the arity that it occurs with.
 fn find_symbols<F: FnMut(DataFunctionSymbol, usize)>(t: &DataExpressionRef<'_>, record: &mut F) {
-    /// Collects the head symbol of every node, with the arity it occurs with.
-    struct FindSymbols<'f, F> {
-        record: &'f mut F,
-    }
-
-    impl<'a, F: FnMut(DataFunctionSymbol, usize)> DataExpressionVisitor<'a> for FindSymbols<'_, F> {
-        type Context = ();
-        type Break = Infallible;
-        type Error = Infallible;
-
-        fn visit_node(
-            &mut self,
-            kind: &DataExpressionKind<'a>,
-            context: (),
-        ) -> Visit<Infallible, (), Infallible, Infallible> {
-            match kind {
-                DataExpressionKind::FunctionSymbol(function_symbol) => {
-                    (self.record)(function_symbol.protect(), 0);
-                }
-                DataExpressionKind::Application(application) => {
-                    // REC specifications should never contain this so it can be a debug error.
-                    assert!(
-                        is_data_function_symbol(&application.data_function_symbol()),
-                        "Error in term {application}, higher order term rewrite systems are not supported"
-                    );
-
-                    (self.record)(
-                        application.data_function_symbol().protect(),
-                        application.data_arguments().len(),
-                    );
-                }
-                DataExpressionKind::MachineNumber(_) => {
-                    // A machine number has no function symbol of its own, so it is
-                    // represented by the shared stand-in symbol; see [machine_number_symbol].
-                    (self.record)(machine_number_symbol(), 0);
-                }
-                // Variables carry no symbol.
-                DataExpressionKind::Variable(_)
-                | DataExpressionKind::Abstraction(_)
-                | DataExpressionKind::WhereClause(_) => {}
+    let _: Option<Infallible> = t.copy().visit(|_expr, kind| {
+        match kind {
+            DataExpressionKind::FunctionSymbol(function_symbol) => {
+                record(function_symbol.protect(), 0);
             }
-            Ok(ControlFlow::Continue(Step::Into(context)))
-        }
-    }
+            DataExpressionKind::Application(application) => {
+                // REC specifications should never contain this so it can be a debug error.
+                assert!(
+                    is_data_function_symbol(&application.data_function_symbol()),
+                    "Error in term {application}, higher order term rewrite systems are not supported"
+                );
 
-    FindSymbols { record }.visit(t, ());
+                record(
+                    application.data_function_symbol().protect(),
+                    application.data_arguments().len(),
+                );
+            }
+            DataExpressionKind::MachineNumber(_) => {
+                // A machine number has no function symbol of its own, so it is represented by the
+                // shared stand-in symbol; see [machine_number_symbol].
+                record(machine_number_symbol(), 0);
+            }
+            // Variables carry no symbol.
+            DataExpressionKind::Variable(_)
+            | DataExpressionKind::Abstraction(_)
+            | DataExpressionKind::WhereClause(_) => {}
+        }
+        ControlFlow::Continue(())
+    });
 }
 
 #[cfg(test)]
@@ -999,9 +1017,12 @@ mod tests {
     use ahash::AHashSet;
     use merc_data::BinderType;
     use merc_data::DataAbstraction;
+    use merc_data::DataApplication;
     use merc_data::DataExpression;
     use merc_data::DataWhereClause;
     use merc_data::DataWhrDecl;
+    use merc_data::SortArrow;
+    use merc_data::SortExpression;
 
     use super::*;
     use crate::rewrite_specification::Condition;
@@ -1012,6 +1033,44 @@ mod tests {
             DataExpression::from_string_untyped(lhs, &variables).unwrap(),
             DataExpression::from_string_untyped(rhs, &variables).unwrap(),
         )
+    }
+
+    fn term(text: &str) -> DataExpression {
+        let variables: AHashSet<String> = ["x", "y"].iter().map(|v| v.to_string()).collect();
+        DataExpression::from_string_untyped(text, &variables).unwrap()
+    }
+
+    #[test]
+    fn test_is_first_order_accepts_applications_of_symbols() {
+        assert!(is_first_order(&term("f(x, g(a, y))")));
+    }
+
+    #[test]
+    fn test_is_first_order_rejects_a_variable_head() {
+        let application = DataApplication::with_args(&term("x"), &[term("a")]);
+        assert!(!is_first_order(&term_with_argument(application.into())));
+    }
+
+    #[test]
+    fn test_is_first_order_rejects_a_function_sorted_argument() {
+        let arrow = SortArrow::new(&[SortExpression::bool()], &SortExpression::bool());
+        let h = DataVariable::with_sort("h", SortExpression::from(arrow).copy());
+        assert!(!is_first_order(&term_with_argument(h.into())));
+    }
+
+    #[test]
+    fn test_is_first_order_rejects_binders_and_where_clauses() {
+        let x = DataVariable::from(term("x"));
+        let lambda = DataAbstraction::new(BinderType::Lambda, std::slice::from_ref(&x), term("x"));
+        assert!(!is_first_order(&term_with_argument(lambda.into())));
+
+        let clause = DataWhereClause::new(term("x"), &[DataWhrDecl::new(x, term("a"))]);
+        assert!(!is_first_order(&term_with_argument(clause.into())));
+    }
+
+    /// `f(a, argument)`, so that `argument` is checked below the root.
+    fn term_with_argument(argument: DataExpression) -> DataExpression {
+        DataApplication::with_args(&DataFunctionSymbol::new("f"), &[term("a"), argument]).into()
     }
 
     #[test]

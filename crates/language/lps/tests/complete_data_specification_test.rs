@@ -27,14 +27,13 @@ use merc_data::SortAlias;
 use merc_data::SortArrow;
 use merc_data::SortCons;
 use merc_data::SortExpression;
-use merc_data::is_data_application;
 use merc_data::no_value;
-use merc_data::visit_data_expr;
 use merc_lps::LinearProcessSpecification;
 use merc_lps::read_lps;
 use merc_lps::transformations::complete_data_specification;
 use merc_lps::transformations::normalise_sorts;
 use merc_utilities::Step;
+use merc_utilities::TermTraverse;
 
 /// An LPS without summands, with the given data specification and process parameters.
 fn lps(data_specification: Mcrl2DataSpecification, parameters: Vec<DataVariable>) -> LinearProcessSpecification {
@@ -108,14 +107,14 @@ fn function_symbols(expressions: &[DataExpression]) -> HashSet<DataFunctionSymbo
     // head that is not a function symbol is visited afterwards.
     let mut pending: Vec<DataExpressionRef<'_>> = expressions.iter().map(|expression| expression.copy()).collect();
     while let Some(expression) = pending.pop() {
-        let _: Option<()> = visit_data_expr(&expression, (), |expr, context| {
+        let _: Option<()> = expression.copy().visit_with((), |expr, kind, context| {
             if !visited.insert(expr.copy()) {
                 return ControlFlow::Continue(Step::Prune);
             }
             let head = expr.data_head();
             if let DataExpressionKind::FunctionSymbol(symbol) = head.kind() {
                 symbols.insert(symbol.protect());
-            } else if is_data_application(expr) {
+            } else if let DataExpressionKind::Application(_) = kind {
                 pending.push(head);
             }
             ControlFlow::Continue(Step::Into(context))

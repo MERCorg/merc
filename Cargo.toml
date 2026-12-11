@@ -45,6 +45,7 @@ members = [
     "crates/transition_systems/vpg",
     "crates/transition_systems/vpg/benchmarks",
 
+    "crates/language/equations",
     "crates/language/formula",
     "crates/language/lowering",
     "crates/language/lps",
@@ -192,6 +193,7 @@ merc_process = { version = "3.0", path = "crates/language/process" }
 merc_formula = { version = "3.0", path = "crates/language/formula" }
 merc_lowering = { version = "3.0", path = "crates/language/lowering" }
 merc_lps = { version = "3.0", path = "crates/language/lps" }
+merc_equations = { version = "3.0", path = "crates/language/equations" }
 
 # Vendored libraries
 merc_pest_consume = { version = "2.1", git = "https://github.com/MERCorg/pest_consume" }

@@ -1,127 +1,38 @@
 use std::collections::HashMap;
-use std::convert::Infallible;
 use std::hash::BuildHasher;
-use std::ops::ControlFlow;
+use std::hash::Hash;
 
 use merc_aterm::ATermList;
 use merc_data::DataExpressionRef;
 use merc_data::DataVariable;
-use merc_utilities::Step;
-use merc_utilities::Visit;
+use merc_utilities::TermTraverse;
 
 use crate::PbesExpression;
 use crate::PbesExpressionRef;
 use crate::PbesKind;
 use crate::PropositionalVariableInstantiationRef;
 
-/// A top-down traversal over PBES expressions that threads a context down the expression.
-///
-/// A visitor implements [PbesExpressionVisitor::visit_node], which is called with the [PbesKind]
-/// of every node and matches on the kinds it cares about; the remaining ones keep descending by
-/// returning [Step::Into]. Every call returns a [Visit], so a traversal that has found what it
-/// was looking for stops without walking the rest of the expression, and subexpressions that
-/// cannot contribute are skipped with [Step::Prune]. The context is passed from a node to its
-/// operands, which lets a visitor track where it is without maintaining a stack of its own.
-///
-/// Expressions are maximally shared, so the same subexpression is typically reachable along many
-/// paths. A visitor whose work per node is not trivial should remember the nodes it has seen and
-/// prune the repeats, or compute its result with [fold_pbes_expr] instead.
-///
-/// The traversal only inspects expressions; [Step::Replace] is uninhabited here. Constants, data
-/// expressions and instantiations are leaves, so the [Step] returned for them is ignored: use a
-/// `merc_data::DataExpressionVisitor` on [PbesKind::Data] to look inside a data expression. The
-/// arguments of an instantiation are not visited either.
-pub trait PbesExpressionVisitor<'a> {
-    /// Threaded from a node to its operands.
-    type Context: Copy;
+/// The children of a node are its PBES operands, left to right. Constants, data expressions and
+/// instantiations are leaves, so the step returned for them is ignored; the arguments of an
+/// instantiation are not visited either. Visit a data expression of [PbesKind::Data] on its own to
+/// look inside it.
+impl<'a> TermTraverse for PbesExpressionRef<'a> {
+    type Kind = PbesKind<'a>;
 
-    /// Produced when the traversal stops early.
-    type Break;
-
-    type Error;
-
-    /// Called on every node that is reached, before its operands.
-    fn visit_node(
-        &mut self,
-        kind: &PbesKind<'a>,
-        context: Self::Context,
-    ) -> Visit<Infallible, Self::Context, Self::Break, Self::Error>;
-
-    /// Visits `expr` and, unless [PbesExpressionVisitor::visit_node] breaks or prunes, its
-    /// operands, left to right.
-    fn try_visit(
-        &mut self,
-        expr: &PbesExpressionRef<'a>,
-        context: Self::Context,
-    ) -> Result<Option<Self::Break>, Self::Error> {
-        traverse_pbes(expr, context, |_expr, kind, context| self.visit_node(kind, context))
+    fn classify(&self) -> PbesKind<'a> {
+        self.kind()
     }
 
-    /// See [PbesExpressionVisitor::try_visit], for visitors that cannot fail.
-    fn visit(&mut self, expr: &PbesExpressionRef<'a>, context: Self::Context) -> Option<Self::Break>
-    where
-        Self: PbesExpressionVisitor<'a, Error = Infallible>,
-    {
-        match self.try_visit(expr, context) {
-            Ok(result) => result,
-            Err(error) => match error {},
+    fn push_children<C: Copy>(&self, kind: PbesKind<'a>, _outer: C, inner: C, stack: &mut Vec<(Self, C)>) {
+        match kind {
+            PbesKind::True | PbesKind::False | PbesKind::Data(_) | PbesKind::Instantiation(_) => {}
+            PbesKind::Not(body) | PbesKind::Forall(_, body) | PbesKind::Exists(_, body) => stack.push((body, inner)),
+            PbesKind::And(lhs, rhs) | PbesKind::Or(lhs, rhs) | PbesKind::Imp(lhs, rhs) => {
+                stack.push((lhs, inner));
+                stack.push((rhs, inner));
+            }
         }
     }
-}
-
-/// Visits `expr` and its subexpressions top-down, calling `visitor` on every node.
-///
-/// See [PbesExpressionVisitor] for the meaning of the context and the return value; implement
-/// that trait directly when the node kinds need to be treated differently.
-pub fn try_visit_pbes_expr<'a, C, T, E, F>(
-    expr: &PbesExpressionRef<'a>,
-    context: C,
-    mut visitor: F,
-) -> Result<Option<T>, E>
-where
-    C: Copy,
-    F: FnMut(&PbesExpressionRef<'a>, C) -> Visit<Infallible, C, T, E>,
-{
-    traverse_pbes(expr, context, |expr, _kind, context| visitor(expr, context))
-}
-
-/// See [try_visit_pbes_expr], for visitors that cannot fail.
-pub fn visit_pbes_expr<'a, C, T, F>(expr: &PbesExpressionRef<'a>, context: C, mut visitor: F) -> Option<T>
-where
-    C: Copy,
-    F: FnMut(&PbesExpressionRef<'a>, C) -> ControlFlow<T, Step<Infallible, C>>,
-{
-    match try_visit_pbes_expr::<C, T, Infallible, _>(expr, context, |expr, context| Ok(visitor(expr, context))) {
-        Ok(result) => result,
-        Err(error) => match error {},
-    }
-}
-
-/// The single traversal behind [PbesExpressionVisitor] and [try_visit_pbes_expr]. It keeps its
-/// own worklist rather than using the call stack, so long chains such as those produced by
-/// quantifier enumeration are traversed without overflowing it.
-fn traverse_pbes<'a, C, T, E, F>(expr: &PbesExpressionRef<'a>, context: C, mut visitor: F) -> Result<Option<T>, E>
-where
-    C: Copy,
-    F: FnMut(&PbesExpressionRef<'a>, &PbesKind<'a>, C) -> Visit<Infallible, C, T, E>,
-{
-    let mut stack = vec![(expr.copy(), context)];
-    while let Some((expr, context)) = stack.pop() {
-        let kind = expr.kind();
-        let context = match visitor(&expr, &kind, context)? {
-            ControlFlow::Break(result) => return Ok(Some(result)),
-            ControlFlow::Continue(Step::Prune) => continue,
-            ControlFlow::Continue(Step::Replace(replacement)) => match replacement {},
-            ControlFlow::Continue(Step::Into(context)) => context,
-        };
-
-        // Pushed in reverse, so that the operands are visited left to right.
-        let [lhs, rhs] = operands(kind);
-        stack.extend(rhs.map(|rhs| (rhs, context)));
-        stack.extend(lhs.map(|lhs| (lhs, context)));
-    }
-
-    Ok(None)
 }
 
 /// The shape of a PBES expression whose operands have been replaced by the values folded from
@@ -146,6 +57,11 @@ pub enum PbesFold<'a, T> {
 /// The values are memoised in `cache`, so a subexpression that is shared, within `expr` or with
 /// the expressions of earlier calls that used the same cache, is folded only once. This keeps the
 /// work linear in the size of the term graph rather than of the tree it unfolds to.
+///
+/// # Preconditions
+///
+/// Every value in `cache` was computed by an earlier call with a `fold` that gives the same
+/// results as this one. Clear the cache before using it with another `fold`.
 pub fn fold_pbes_expr<T, S, F>(
     expr: &PbesExpressionRef<'_>,
     cache: &mut HashMap<PbesExpression, T, S>,
@@ -156,24 +72,96 @@ where
     S: BuildHasher,
     F: FnMut(&PbesExpressionRef<'_>, PbesFold<'_, T>) -> T,
 {
-    // A post-order traversal with an explicit stack: a node is pushed again, marked as expanded,
-    // below its operands, so that it is folded once all of them have been.
-    let mut stack = vec![(expr.copy(), false)];
-    while let Some((expr, expanded)) = stack.pop() {
-        let key = expr.protect();
-        if cache.contains_key(&key) {
+    fold_in(
+        expr,
+        (),
+        cache,
+        |expr, _| expr.protect(),
+        |_, ()| (),
+        |expr, node, ()| fold(expr, node),
+    )
+}
+
+/// [fold_pbes_expr] for a value that also depends on a context, such as the variables bound by
+/// the enclosing quantifiers: `enter` gives the context of the operands of a node from its kind
+/// and its own context, and `fold` receives the context of the subexpression it folds.
+///
+/// The values are memoised per subexpression and context, so a subexpression is folded once for
+/// every context in which it occurs.
+///
+/// # Preconditions
+///
+/// Every value in `cache` was computed by an earlier call with an `enter` and a `fold` that give
+/// the same results as these. Clear the cache before using it with others.
+pub fn fold_pbes_expr_in_context<C, T, S, E, F>(
+    expr: &PbesExpressionRef<'_>,
+    context: C,
+    cache: &mut HashMap<(PbesExpression, C), T, S>,
+    enter: E,
+    fold: F,
+) -> T
+where
+    C: Clone + Eq + Hash,
+    T: Clone,
+    S: BuildHasher,
+    E: FnMut(&PbesKind<'_>, C) -> C,
+    F: FnMut(&PbesExpressionRef<'_>, PbesFold<'_, T>, C) -> T,
+{
+    fold_in(
+        expr,
+        context,
+        cache,
+        |expr, context| (expr.protect(), context.clone()),
+        enter,
+        fold,
+    )
+}
+
+/// The single fold behind [fold_pbes_expr] and [fold_pbes_expr_in_context], which memoises the
+/// value of a subexpression in a context under `key` of both.
+fn fold_in<C, K, T, S, G, E, F>(
+    expr: &PbesExpressionRef<'_>,
+    context: C,
+    cache: &mut HashMap<K, T, S>,
+    key: G,
+    mut enter: E,
+    mut fold: F,
+) -> T
+where
+    C: Clone,
+    K: Eq + Hash,
+    T: Clone,
+    S: BuildHasher,
+    G: Fn(&PbesExpressionRef<'_>, &C) -> K,
+    E: FnMut(&PbesKind<'_>, C) -> C,
+    F: FnMut(&PbesExpressionRef<'_>, PbesFold<'_, T>, C) -> T,
+{
+    // A post-order traversal with an explicit stack: a node is pushed again, with the context of
+    // its operands, below its operands, so that it is folded once all of them have been.
+    let mut stack = vec![(expr.copy(), context.clone(), None)];
+    while let Some((expr, context, inner)) = stack.pop() {
+        let node_key = key(&expr, &context);
+        if cache.contains_key(&node_key) {
             continue;
         }
 
         // A leaf has no operands to wait for, so it is folded right away.
-        if !expanded && let [Some(lhs), rhs] = operands(expr.kind()) {
-            stack.push((expr, true));
-            stack.extend(rhs.map(|rhs| (rhs, false)));
-            stack.push((lhs, false));
+        if inner.is_none()
+            && let [Some(lhs), rhs] = operands(expr.kind())
+        {
+            let inner = enter(&expr.kind(), context.clone());
+            stack.push((expr, context, Some(inner.clone())));
+            stack.extend(rhs.map(|rhs| (rhs, inner.clone(), None)));
+            stack.push((lhs, inner, None));
             continue;
         }
 
-        let value = |operand: PbesExpressionRef<'_>| cache[&operand.protect()].clone();
+        let value = |operand: PbesExpressionRef<'_>| {
+            let inner = inner
+                .as_ref()
+                .expect("a node with operands is folded after expanding them");
+            cache[&key(&operand, inner)].clone()
+        };
         let node = match expr.kind() {
             PbesKind::True => PbesFold::True,
             PbesKind::False => PbesFold::False,
@@ -186,11 +174,11 @@ where
             PbesKind::Forall(variables, body) => PbesFold::Forall(variables, value(body)),
             PbesKind::Exists(variables, body) => PbesFold::Exists(variables, value(body)),
         };
-        let value = fold(&expr, node);
-        cache.insert(key, value);
+        let value = fold(&expr, node, context);
+        cache.insert(node_key, value);
     }
 
-    cache[&expr.protect()].clone()
+    cache[&key(expr, &context)].clone()
 }
 
 /// The PBES operands directly below a node of the given shape, left to right.
@@ -208,17 +196,18 @@ mod tests {
     use std::convert::Infallible;
     use std::ops::ControlFlow;
 
+    use merc_data::DataVariable;
+    use merc_data::SortExpression;
     use merc_utilities::Step;
-    use merc_utilities::Visit;
+    use merc_utilities::TermTraverse;
 
     use crate::PbesExpression;
     use crate::PbesExpressionRef;
-    use crate::PbesExpressionVisitor;
     use crate::PbesFold;
     use crate::PbesKind;
     use crate::PropositionalVariableInstantiation;
     use crate::fold_pbes_expr;
-    use crate::visit_pbes_expr;
+    use crate::fold_pbes_expr_in_context;
 
     fn instantiation(name: &str) -> PbesExpression {
         PropositionalVariableInstantiation::new(name, &[]).into()
@@ -232,36 +221,24 @@ mod tests {
         )
     }
 
-    /// Collects the name of every instantiation in the order in which it is visited.
-    #[derive(Default)]
-    struct InstantiationNames {
-        names: Vec<String>,
-    }
-
-    impl<'a> PbesExpressionVisitor<'a> for InstantiationNames {
-        type Context = ();
-        type Break = Infallible;
-        type Error = Infallible;
-
-        fn visit_node(&mut self, kind: &PbesKind<'a>, context: ()) -> Visit<Infallible, (), Infallible, Infallible> {
-            if let PbesKind::Instantiation(instantiation) = kind {
-                self.names.push(instantiation.name().value().to_string());
-            }
-            Ok(ControlFlow::Continue(Step::Into(context)))
-        }
-    }
-
     #[test]
     fn test_visit_order_is_left_to_right() {
-        let mut visitor = InstantiationNames::default();
-        assert!(visitor.visit(&example().copy(), ()).is_none());
-        assert_eq!(visitor.names, ["X", "Y", "Z"]);
+        let mut names = Vec::new();
+        let result: Option<Infallible> = example().copy().visit(|_expr, kind| {
+            if let PbesKind::Instantiation(instantiation) = kind {
+                names.push(instantiation.name().value().to_string());
+            }
+            ControlFlow::Continue(())
+        });
+
+        assert!(result.is_none());
+        assert_eq!(names, ["X", "Y", "Z"]);
     }
 
     #[test]
     fn test_visit_breaks_early() {
         let mut visited = 0;
-        let found = visit_pbes_expr(&example().copy(), (), |expr, context| {
+        let found = example().copy().visit_with((), |expr, _kind, context| {
             visited += 1;
             if format!("{expr}") == "Y" {
                 ControlFlow::Break(())
@@ -279,14 +256,16 @@ mod tests {
         // The context is the depth of the node; everything below the `&&` is skipped.
         let mut depths = Vec::new();
         let result: Option<Infallible> =
-            visit_pbes_expr(&example().copy(), 0, |expr: &PbesExpressionRef<'_>, depth| {
-                depths.push((format!("{expr}"), depth));
-                if format!("{expr}") == "X && Y" {
-                    ControlFlow::Continue(Step::Prune)
-                } else {
-                    ControlFlow::Continue(Step::Into(depth + 1))
-                }
-            });
+            example()
+                .copy()
+                .visit_with(0, |expr: &PbesExpressionRef<'_>, _kind, depth| {
+                    depths.push((format!("{expr}"), depth));
+                    if format!("{expr}") == "X && Y" {
+                        ControlFlow::Continue(Step::Prune)
+                    } else {
+                        ControlFlow::Continue(Step::Into(depth + 1))
+                    }
+                });
 
         assert!(result.is_none());
         assert_eq!(
@@ -327,5 +306,37 @@ mod tests {
         let result = fold_pbes_expr(&shared.copy(), &mut cache, |expr, node| size(expr, node, &mut folded));
         assert_eq!(result, 3);
         assert!(folded.is_empty());
+    }
+
+    /// A subexpression is folded once for every context it occurs in, with the context that
+    /// `enter` gives below its ancestors.
+    #[test]
+    fn test_fold_in_context_is_memoised_per_context() {
+        let d = DataVariable::with_sort("d", SortExpression::bool().copy());
+        let shared = instantiation("X");
+        let quantified = PbesExpression::exists(std::slice::from_ref(&d), &shared);
+        let expr = PbesExpression::and(&PbesExpression::and(&shared, &quantified), &quantified);
+
+        // The context is the number of quantifiers around a subexpression.
+        let mut folded = Vec::new();
+        let mut cache = HashMap::new();
+        let enter = |kind: &PbesKind<'_>, depth: usize| match kind {
+            PbesKind::Forall(..) | PbesKind::Exists(..) => depth + 1,
+            _ => depth,
+        };
+        fold_pbes_expr_in_context(&expr.copy(), 0, &mut cache, enter, |expr, _node, depth| {
+            folded.push((format!("{expr}"), depth));
+        });
+
+        assert_eq!(
+            folded,
+            [
+                ("X".to_string(), 0),
+                ("X".to_string(), 1),
+                (format!("{quantified}"), 0),
+                (PbesExpression::and(&shared, &quantified).to_string(), 0),
+                (format!("{expr}"), 0),
+            ]
+        );
     }
 }

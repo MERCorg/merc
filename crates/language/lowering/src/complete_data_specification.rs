@@ -11,9 +11,7 @@ use merc_data::DataExpressionKind;
 use merc_data::DataExpressionRef;
 use merc_data::Mcrl2DataSpecification;
 use merc_data::SortExpression;
-use merc_data::is_data_application;
 use merc_data::is_structured_sort;
-use merc_data::visit_data_expr;
 use merc_syntax::SortDecl;
 use merc_syntax::SortExpression as SyntaxSortExpression;
 use merc_syntax::SortExpressionKind;
@@ -24,6 +22,7 @@ use merc_typecheck::DataSpecification;
 use merc_utilities::MercError;
 use merc_utilities::Span;
 use merc_utilities::Step;
+use merc_utilities::TermTraverse;
 
 use crate::lower_data_specification;
 use crate::number_encoding;
@@ -208,7 +207,7 @@ fn collect_context_sorts(
     let mut visited: HashSet<DataExpressionRef<'_>> = HashSet::new();
     let mut pending: Vec<DataExpressionRef<'_>> = expressions.iter().map(|expression| expression.copy()).collect();
     while let Some(expression) = pending.pop() {
-        let _: Option<()> = visit_data_expr(&expression, (), |expr, context| {
+        let _: Option<()> = expression.copy().visit_with((), |expr, kind, context| {
             if !visited.insert(expr.copy()) {
                 return ControlFlow::Continue(Step::Prune);
             }
@@ -217,10 +216,10 @@ fn collect_context_sorts(
             match head.kind() {
                 DataExpressionKind::FunctionSymbol(symbol) => add(symbol.sort().protect()),
                 DataExpressionKind::Variable(variable) => add(variable.sort().protect()),
-                _ if is_data_application(expr) => pending.push(head),
+                _ if matches!(kind, DataExpressionKind::Application(_)) => pending.push(head),
                 _ => {}
             }
-            match expr.kind() {
+            match kind {
                 DataExpressionKind::Abstraction(binder) => {
                     for variable in binder.variables().iter() {
                         add(variable.sort().protect());

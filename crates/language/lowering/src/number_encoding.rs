@@ -4,9 +4,9 @@ use std::ops::ControlFlow;
 use merc_data::DataExpression;
 use merc_data::DataExpressionKind;
 use merc_data::DataExpressionRef;
-use merc_data::visit_data_expr;
 use merc_typecheck::NumberEncoding;
 use merc_utilities::Step;
+use merc_utilities::TermTraverse;
 
 use crate::system_symbols::C_DUB;
 use crate::system_symbols::C_NAT;
@@ -27,7 +27,7 @@ where
     let mut visited: HashSet<DataExpressionRef<'_>> = HashSet::new();
 
     for expression in &expressions {
-        let binary = visit_data_expr(&expression.copy(), (), |expr, context| {
+        let binary = expression.copy().visit_with((), |expr, _kind, context| {
             if !visited.insert(expr.copy()) {
                 return ControlFlow::Continue(Step::Prune);
             }
