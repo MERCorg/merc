@@ -64,14 +64,12 @@ fn eliminate<R: RewriteEngine>(summand: &mut ActionSummand, engine: &mut R, name
         QuantifierKind::Exists,
         &summand.summation_variables,
         &mut condition,
-        &mut [],
     );
     if eliminated.is_empty() {
         return;
     }
 
-    let (variables, values): (Vec<_>, Vec<_>) = eliminated.into_iter().unzip();
-    let sigma = Substitution::from_pairs(&variables, values);
+    let sigma = Substitution::from_pairs(eliminated.variables(), eliminated.values().to_vec());
     summand.summation_variables = remaining;
     summand.condition = condition;
     // Substituting the arguments can change the order of the actions.

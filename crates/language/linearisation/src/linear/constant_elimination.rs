@@ -53,7 +53,7 @@ pub fn eliminate_constant_parameters<R: RewriteEngine>(
         .iter()
         .map(|value| {
             let mut free = AHashSet::new();
-            free_variables(value, &mut free);
+            free.extend(free_variables(value));
             free.is_empty().then(|| rewriter.rewrite(value.clone()))
         })
         .collect();

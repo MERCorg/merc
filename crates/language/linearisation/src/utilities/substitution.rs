@@ -52,7 +52,7 @@ impl Substitution {
     fn range(&self) -> AHashSet<DataVariable> {
         let mut range = AHashSet::new();
         for value in self.map.values() {
-            free_variables(value, &mut range);
+            range.extend(free_variables(value));
         }
         range
     }
@@ -236,7 +236,7 @@ mod tests {
 
         // The bound y is renamed, so the substituted y stays free.
         let mut free = AHashSet::new();
-        free_variables(&result, &mut free);
+        free.extend(free_variables(&result));
         assert_eq!(free, AHashSet::from_iter([y]));
     }
 

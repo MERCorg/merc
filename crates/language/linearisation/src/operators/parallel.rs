@@ -157,7 +157,7 @@ fn free(process: &LinearProcess) -> AHashSet<String> {
                 .chain(summand.next_state.iter().flatten())
         }))
     {
-        free_variables(expr, &mut free);
+        free.extend(free_variables(expr));
     }
     let bound: AHashSet<&DataVariable> = bound(process).collect();
     free.iter()

@@ -216,13 +216,13 @@ impl Gnf<'_> {
         // The variables in scope of `outer`, and those that occur free in it, as FSAlib's
         // `composeAvoid`: a summation variable of `inner` with one of these names is renamed.
         let mut free = AHashSet::new();
-        free_variables(&outer.condition, &mut free);
+        free.extend(free_variables(&outer.condition));
         for argument in call
             .arguments
             .iter()
             .chain(outer.tail.iter().flat_map(|call| &call.arguments))
         {
-            free_variables(argument, &mut free);
+            free.extend(free_variables(argument));
         }
         let in_scope: AHashSet<&str> = parameters
             .iter()

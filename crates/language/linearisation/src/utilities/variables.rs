@@ -11,12 +11,12 @@ pub fn process_free_variables<P>(expr: &ProcessExpression<P>, variables: &mut AH
     match expr {
         ProcessExpression::Action(action) => {
             for argument in &action.arguments {
-                free_variables(argument, variables);
+                variables.extend(free_variables(argument));
             }
         }
         ProcessExpression::Instance(_, arguments) => {
             for argument in arguments {
-                free_variables(argument, variables);
+                variables.extend(free_variables(argument));
             }
         }
         ProcessExpression::Delta | ProcessExpression::Tau => {}
@@ -24,22 +24,22 @@ pub fn process_free_variables<P>(expr: &ProcessExpression<P>, variables: &mut AH
         ProcessExpression::Stochastic(bound, weight, body) => bind(
             bound,
             |inner| {
-                free_variables(weight, inner);
+                inner.extend(free_variables(weight));
                 process_free_variables(body, inner);
             },
             variables,
         ),
         ProcessExpression::IfThen(condition, then) => {
-            free_variables(condition, variables);
+            variables.extend(free_variables(condition));
             process_free_variables(then, variables);
         }
         ProcessExpression::IfThenElse(condition, then, else_) => {
-            free_variables(condition, variables);
+            variables.extend(free_variables(condition));
             process_free_variables(then, variables);
             process_free_variables(else_, variables);
         }
         ProcessExpression::At(body, time) => {
-            free_variables(time, variables);
+            variables.extend(free_variables(time));
             process_free_variables(body, variables);
         }
         ProcessExpression::Allow(_, body)
