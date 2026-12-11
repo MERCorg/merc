@@ -35,16 +35,18 @@ where
     L: SymbolicLTS,
     B: LtsBuilder<L::Label>,
 {
-    // Compute for every read and write index its position in the transition vector.
+    // The backend determines the position of every read and write index in the transition vectors.
     let mut read_positions = Vec::new();
     let mut write_positions = Vec::new();
 
     for group in lts.transition_groups() {
         reject_copy_nodes(manager, group.relation(), "the conversion to an explicit LTS")?;
-        let (rpos, wpos) = compute_positions::<L::Backend, _>(group);
+        let read: Vec<usize> = group.read_indices().iter().map(|&index| index as usize).collect();
+        let write: Vec<usize> = group.write_indices().iter().map(|&index| index as usize).collect();
+        let meta = manager.labeled_relation_meta(&read, &write)?;
 
-        read_positions.push(rpos);
-        write_positions.push(wpos);
+        read_positions.push(meta.read_positions);
+        write_positions.push(meta.write_positions);
     }
 
     for (group_index, group) in lts.transition_groups().iter().enumerate() {
@@ -102,11 +104,17 @@ where
     // Avoid reallocations.
     let mut target = vec![0u32; manager.height(lts.states())];
 
-    // The transitions of every group, enumerated once instead of once per state.
-    let transitions: Vec<Vec<Vec<u32>>> = lts
+    // The value that every position of a transition vector must have to match the current state, see
+    // `for_each_matching`, and the vector that it is matched into.
+    let mut required: Vec<Option<u32>> = Vec::new();
+    let mut transition: Vec<u32> = Vec::new();
+
+    // The length of the transition vectors of every group, or `None` for an empty relation, which has no
+    // vectors.
+    let lengths: Vec<Option<usize>> = lts
         .transition_groups()
         .iter()
-        .map(|group| manager.vectors(group.relation()))
+        .map(|group| (!manager.is_empty(group.relation())).then(|| manager.height(group.relation())))
         .collect();
 
     let mut state_iter = iter(manager, lts.states());
@@ -120,50 +128,61 @@ where
 
         // Apply every transition group to this state.
         for (group_index, group) in lts.transition_groups().iter().enumerate() {
-            'skip: for transition in &transitions[group_index] {
-                // Try to match the read parameters of this vector.
-                for (index, i) in group.read_indices().iter().enumerate() {
-                    if state[*i as usize] != transition[read_positions[group_index][index]] {
-                        // If they do not match, skip this transition.
-                        continue 'skip;
-                    }
-                }
+            let Some(length) = lengths[group_index] else {
+                continue;
+            };
 
-                // Apply the transition writes to the state vector.
-                target.clone_from_slice(state);
-                trace!("transition {:?}", transition);
-                for (index, i) in group.write_indices().iter().enumerate() {
-                    target[*i as usize] = transition[write_positions[group_index][index]];
-                }
-
-                // Find the action label. A group without an action label position, e.g. one read from a
-                // Sylvan file, does not distinguish its transitions, so they all get the first action label
-                // of the LTS as their single default label.
-                let action_value = match group.action_label_index() {
-                    Some(index) => transition[index],
-                    None => 0,
-                };
-                let label = lts
-                    .action_labels()
-                    .get(action_value as usize)
-                    .ok_or("Transition has an action label that is not among the action labels of the LTS")?;
-
-                // Find the target state index.
-                let target_index = discovered
-                    .index(&target)
-                    .ok_or("Found state that was not in the state set")?;
-                // Include the action label in the dedup key: the same source/target pair can be
-                // connected by transitions with different labels, and dropping any of them would
-                // silently lose behavior.
-                if outgoing.insert((*state_index, action_value, *target_index)) {
-                    trace!(
-                        " Found transition in {group_index} from {:?} to {:?} with label {:?}",
-                        state, target, label
-                    );
-
-                    output.add_transition(StateIndex::new(*state_index), label, StateIndex::new(*target_index))?;
-                }
+            // Only the transitions whose read parameters match this state are enumerated.
+            required.clear();
+            required.resize(length, None);
+            for (index, i) in group.read_indices().iter().enumerate() {
+                required[read_positions[group_index][index]] = Some(state[*i as usize]);
             }
+
+            transition.clear();
+            for_each_matching(
+                manager,
+                group.relation(),
+                &required,
+                &mut transition,
+                &mut |transition| {
+                    // Apply the transition writes to the state vector.
+                    target.clone_from_slice(state);
+                    trace!("transition {:?}", transition);
+                    for (index, i) in group.write_indices().iter().enumerate() {
+                        target[*i as usize] = transition[write_positions[group_index][index]];
+                    }
+
+                    // Find the action label. A group without an action label position, e.g. one read from a
+                    // Sylvan file, does not distinguish its transitions, so they all get the first action label
+                    // of the LTS as their single default label.
+                    let action_value = match group.action_label_index() {
+                        Some(index) => transition[index],
+                        None => 0,
+                    };
+                    let label = lts
+                        .action_labels()
+                        .get(action_value as usize)
+                        .ok_or("Transition has an action label that is not among the action labels of the LTS")?;
+
+                    // Find the target state index.
+                    let target_index = discovered
+                        .index(&target)
+                        .ok_or("Found state that was not in the state set")?;
+                    // Include the action label in the dedup key: the same source/target pair can be
+                    // connected by transitions with different labels, and dropping any of them would
+                    // silently lose behavior.
+                    if outgoing.insert((*state_index, action_value, *target_index)) {
+                        trace!(
+                            " Found transition in {group_index} from {:?} to {:?} with label {:?}",
+                            state, target, label
+                        );
+
+                        output.add_transition(StateIndex::new(*state_index), label, StateIndex::new(*target_index))?;
+                    }
+                    Ok(())
+                },
+            )?;
         }
 
         progress.print((pos, output.num_of_transitions()));
@@ -184,42 +203,53 @@ where
     output.finish(StateIndex::new(*initial_state_index))
 }
 
-/// Computes the positions of the read and write indices in the transition vector.
-fn compute_positions<B: LddBackend, G: TransitionGroup<B>>(group: &G) -> (Vec<usize>, Vec<usize>) {
-    // Ensure indices are non-decreasing; merge relies on sorted inputs.
-    debug_assert!(group.read_indices().is_sorted(), "read_indices must be sorted");
-    debug_assert!(group.write_indices().is_sorted(), "write_indices must be sorted");
-
-    let mut rpos = Vec::with_capacity(group.read_indices().len());
-    let mut wpos = Vec::with_capacity(group.write_indices().len());
-
-    let mut ri = 0usize;
-    let mut wi = 0usize;
-    let mut index = 0usize;
-
-    while ri < group.read_indices().len() && wi < group.write_indices().len() {
-        if group.read_indices()[ri] <= group.write_indices()[wi] {
-            rpos.push(index);
-            ri += 1;
-        } else {
-            wpos.push(index);
-            wi += 1;
+/// Calls `found` with every vector of `set` that has the value `required[p]` at every position `p` where that
+/// is `Some`, in lexicographic order. `prefix` holds the values of the positions above `set`.
+///
+/// Only the branches that can match are visited: at a position with a required value the walk follows the right
+/// siblings until the first value that is not smaller, see [`LddOps::node`].
+///
+/// # Preconditions
+///
+/// - The vectors of `set` have `required.len() - prefix.len()` values, which holds for the relation of a
+///   transition group when `required` has one entry per position of its vectors.
+fn for_each_matching<O: LddOps + ?Sized>(
+    ops: &O,
+    set: &O::Ldd,
+    required: &[Option<u32>],
+    prefix: &mut Vec<u32>,
+    found: &mut dyn FnMut(&[u32]) -> Result<(), MercError>,
+) -> Result<(), MercError> {
+    let Some(&wanted) = required.get(prefix.len()) else {
+        // The terminal: the empty vector is in it iff it is not the empty set.
+        debug_assert!(
+            ops.node(set).is_none(),
+            "The vectors of the set are longer than required"
+        );
+        if !ops.is_empty(set) {
+            found(prefix)?;
         }
-        index += 1;
-    }
+        return Ok(());
+    };
 
-    while ri < group.read_indices().len() {
-        rpos.push(index);
-        ri += 1;
-        index += 1;
+    let mut current = set.clone();
+    while let Some((value, down, right)) = ops.node(&current) {
+        match wanted {
+            Some(wanted) if value < wanted => {}
+            Some(wanted) if value > wanted => break,
+            _ => {
+                prefix.push(value);
+                for_each_matching(ops, &down, required, prefix, found)?;
+                prefix.pop();
+                if wanted.is_some() {
+                    // The right siblings have larger values.
+                    break;
+                }
+            }
+        }
+        current = right;
     }
-
-    while wi < group.write_indices().len() {
-        wpos.push(index);
-        wi += 1;
-        index += 1;
-    }
-    (rpos, wpos)
+    Ok(())
 }
 
 #[cfg(test)]
