@@ -1429,6 +1429,32 @@ dependencies = [
 ]
 
 [[package]]
+name = "merc_linearisation"
+version = "3.0.0"
+dependencies = [
+ "ahash",
+ "itertools 0.15.0",
+ "log",
+ "merc_aterm",
+ "merc_collections",
+ "merc_data",
+ "merc_enumerate",
+ "merc_io",
+ "merc_lowering",
+ "merc_lps",
+ "merc_lts",
+ "merc_process",
+ "merc_reduction",
+ "merc_sabre",
+ "merc_syntax",
+ "merc_typecheck",
+ "merc_utilities",
+ "rand",
+ "test-case",
+ "thiserror",
+]
+
+[[package]]
 name = "merc_lowering"
 version = "3.0.0"
 dependencies = [

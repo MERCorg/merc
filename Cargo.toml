@@ -47,6 +47,7 @@ members = [
 
     "crates/language/equations",
     "crates/language/formula",
+    "crates/language/linearisation",
     "crates/language/lowering",
     "crates/language/lps",
     "crates/language/pbes",
@@ -195,6 +196,7 @@ merc_formula = { version = "3.0", path = "crates/language/formula" }
 merc_lowering = { version = "3.0", path = "crates/language/lowering" }
 merc_lps = { version = "3.0", path = "crates/language/lps" }
 merc_equations = { version = "3.0", path = "crates/language/equations" }
+merc_linearisation = { version = "3.0", path = "crates/language/linearisation" }
 
 # Vendored libraries
 merc_pest_consume = { version = "2.1", git = "https://github.com/MERCorg/pest_consume" }
