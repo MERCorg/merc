@@ -12,12 +12,59 @@ license.workspace = true
 repository.workspace = true
 rust-version.workspace = true
 
+# Settings for translating the set automaton construction to Lean with Aeneas, read by
+# `charon cargo --preset=aeneas` run in this directory.
+[package.metadata.charon]
+start_from = ["crate::set_automaton"]
+include = ["merc_data::data_expression::BinderType", "log::Level", "log::LevelFilter", "log::__private_api::GlobalLogger"]
+opaque = [
+    "merc_aterm",
+    "merc_data",
+    "merc_utilities",
+    "log",
+    "ahash",
+    "rustc_hash",
+    "smallvec",
+    "itertools",
+    "std::time",
+    "std::thread::local",
+    # Traversals over terms go through `DataExpressionVisitor`, whose signature Aeneas cannot translate.
+    "crate::set_automaton::automaton::is_supported_term",
+    "crate::set_automaton::automaton::is_supported_rule_with",
+    "crate::set_automaton::automaton::free_variables_occur_in",
+    "crate::set_automaton::automaton::free_variables_occur_in_rhs",
+    "crate::set_automaton::automaton::find_symbols",
+    "crate::set_automaton::automaton::rule_symbols",
+    "crate::set_automaton::automaton::remove_rules_with_conflicting_arities",
+    # The construction loop: hash maps, a queue, logging and iterator adaptors (whose
+    # instances Aeneas generates with fields its library does not have).
+    "crate::set_automaton::automaton::_::build",
+    # The arguments of a term, through the term library.
+    "crate::set_automaton::automaton::data_arguments_vec",
+    "{impl core::fmt::Debug for _}",
+    "{impl core::fmt::Display for _}",
+]
+exclude = [
+    "merc_aterm::transmutable",
+    "merc_aterm::protected",
+    "{impl merc_aterm::transmutable::Transmutable for _}",
+    "std::sys::thread_local",
+    "crate::set_automaton::display",
+    "merc_data::visitor",
+    "{impl merc_data::visitor::DataExpressionVisitor<_> for _}",
+    "crate::set_automaton::automaton::SetAutomaton::to_dot_graph",
+    # Returns an iterator adaptor with a closure; its type alone needs the `Map` instance.
+    "crate::set_automaton::automaton::_::iter_transitions",
+]
+
 [lints]
 workspace = true
 
 [features]
 # Derives the `clap::ValueEnum` trait.
 clap = ["dep:clap"]
+# Replaces code that Aeneas cannot translate by equivalent code that it can (see merc-verified).
+lean = []
 
 [dependencies]
 merc_aterm.workspace = true

@@ -433,6 +433,7 @@ impl State {
     /// Derives the outgoing transition for `symbol`: the match announcements it completes, and
     /// its destinations as sets of match goals rather than full states, since it is not yet known
     /// whether a destination state already exists.
+    #[cfg(not(feature = "lean"))]
     fn derive_transition(
         &self,
         symbol: &DataFunctionSymbol,
@@ -468,6 +469,46 @@ impl State {
         }
 
         // Sort the destination such that transitions which do not deepen the position are listed first
+        destinations.sort_unstable_by(|(pos1, _), (pos2, _)| pos1.cmp(pos2));
+        (outputs, destinations)
+    }
+
+    /// As the `derive_transition` above, with a loop instead of an iterator adaptor, for Aeneas.
+    #[cfg(feature = "lean")]
+    fn derive_transition(
+        &self,
+        symbol: &DataFunctionSymbol,
+        arity: usize,
+        rewrite_rules: &[Rule],
+        apma: bool,
+    ) -> (Vec<MatchAnnouncement>, Vec<(DataPosition, GoalsOrInitial)>) {
+        let mut derivative = self.compute_derivative(symbol, arity);
+
+        let mut outputs = vec![];
+        let mut i = 0;
+        while i < derivative.completed.len() {
+            outputs.push(derivative.completed[i].announcement.clone());
+            i += 1;
+        }
+
+        let mut new_match_goals = derivative.unchanged;
+        new_match_goals.append(&mut derivative.reduced);
+
+        let mut destinations = vec![];
+        if apma {
+            if !new_match_goals.is_empty() {
+                destinations.push((DataPosition::empty(), GoalsOrInitial::Goals(new_match_goals)));
+            }
+        } else {
+            Self::build_set_automaton_destinations(
+                &self.label,
+                arity,
+                rewrite_rules,
+                new_match_goals,
+                &mut destinations,
+            );
+        }
+
         destinations.sort_unstable_by(|(pos1, _), (pos2, _)| pos1.cmp(pos2));
         (outputs, destinations)
     }
@@ -516,6 +557,7 @@ impl State {
 
     /// Adds fresh match goals for argument positions `1..=arity` that are not
     /// covered by an existing partition.
+    #[cfg(not(feature = "lean"))]
     fn add_fresh_match_goals(
         label: &DataPosition,
         arity: usize,
@@ -583,8 +625,64 @@ impl State {
         }
     }
 
+    /// As the `add_fresh_match_goals` above, with index loops instead of closures, for Aeneas.
+    #[cfg(feature = "lean")]
+    fn add_fresh_match_goals(
+        label: &DataPosition,
+        arity: usize,
+        rewrite_rules: &[Rule],
+        obligations_per_partition: &[Vec<DataPosition>],
+        gcp_length_per_partition: &[usize],
+        destinations: &mut Vec<(DataPosition, GoalsOrInitial)>,
+    ) {
+        let mut i = 1;
+        while i < arity + 1 {
+            let mut pos = label.clone();
+            pos.push(i);
+
+            // The first partition with an obligation position comparable to `pos`.
+            let mut partition_key = None;
+            let mut k = 0;
+            while k < obligations_per_partition.len() && partition_key.is_none() {
+                let mut j = 0;
+                while j < obligations_per_partition[k].len() {
+                    if MatchGoal::pos_comparable(&pos, &obligations_per_partition[k][j]) {
+                        partition_key = Some(k);
+                    }
+                    j += 1;
+                }
+                k += 1;
+            }
+
+            if let Some(key) = partition_key {
+                let gcp_length = gcp_length_per_partition[key];
+                let pos = DataPosition::new(&pos.indices()[gcp_length..]);
+
+                if let GoalsOrInitial::Goals(goals) = &mut destinations[key].1 {
+                    let mut r = 0;
+                    while r < rewrite_rules.len() {
+                        let rr = &rewrite_rules[r];
+                        goals.push(MatchGoal {
+                            obligations: vec![MatchObligation::new(rr.lhs.clone(), pos.clone())],
+                            announcement: MatchAnnouncement {
+                                rule: rr.clone(),
+                                position: pos.clone(),
+                                symbols_seen: 0,
+                            },
+                        });
+                        r += 1;
+                    }
+                }
+            } else {
+                destinations.push((pos, GoalsOrInitial::InitialState));
+            }
+            i += 1;
+        }
+    }
+
     /// Classifies a match goal against the current symbol and label, returning
     /// which bucket it belongs to.
+    #[cfg(not(feature = "lean"))]
     fn classify_match_goal(
         mg: &MatchGoal,
         symbol: &DataFunctionSymbol,
@@ -623,8 +721,63 @@ impl State {
         MatchGoalClassification::Reducible
     }
 
+    /// As the `classify_match_goal` above, with index loops instead of closures, for Aeneas.
+    #[cfg(feature = "lean")]
+    fn classify_match_goal(
+        mg: &MatchGoal,
+        symbol: &DataFunctionSymbol,
+        label: &DataPosition,
+    ) -> MatchGoalClassification {
+        // Completed match goals: one obligation, at the label, with head `symbol` and only
+        // variables as arguments.
+        if mg.obligations.len() == 1 && Self::is_reduced(&mg.obligations[0], symbol, label) {
+            let arguments = data_arguments_vec(&mg.obligations[0].pattern);
+            let mut all_variables = true;
+            let mut i = 0;
+            while i < arguments.len() {
+                if !is_data_variable(&arguments[i]) {
+                    all_variables = false;
+                }
+                i += 1;
+            }
+            if all_variables {
+                return MatchGoalClassification::Completed;
+            }
+        }
+
+        // Discarded: an obligation at the label whose head symbol does not match. Unchanged:
+        // no obligation at the label.
+        let mut discarded = false;
+        let mut at_label = false;
+        let mut o = 0;
+        while o < mg.obligations.len() {
+            if mg.obligations[o].position == *label {
+                at_label = true;
+                if !Self::has_head(&mg.obligations[o], symbol) {
+                    discarded = true;
+                }
+            }
+            o += 1;
+        }
+
+        if discarded {
+            MatchGoalClassification::Discarded
+        } else if !at_label {
+            MatchGoalClassification::Unchanged
+        } else {
+            MatchGoalClassification::Reducible
+        }
+    }
+
+    /// The pattern of `mo` has head `symbol`, for Aeneas (see `is_reduced`).
+    #[cfg(feature = "lean")]
+    fn has_head(mo: &MatchObligation, symbol: &DataFunctionSymbol) -> bool {
+        mo.pattern.data_function_symbol() == symbol.copy()
+    }
+
     /// For a transition 'symbol' of state 'self' this function computes which match goals are
     /// completed, unchanged and reduced.
+    #[cfg(not(feature = "lean"))]
     fn compute_derivative(&self, symbol: &DataFunctionSymbol, arity: usize) -> Derivative {
         let mut result = Derivative {
             completed: vec![],
@@ -724,7 +877,102 @@ impl State {
         result
     }
 
+    /// As the `compute_derivative` above, without the tracing, with index loops and with the
+    /// arguments of a pattern as a vector, for Aeneas.
+    #[cfg(feature = "lean")]
+    fn compute_derivative(&self, symbol: &DataFunctionSymbol, arity: usize) -> Derivative {
+        let mut result = Derivative {
+            completed: vec![],
+            unchanged: vec![],
+            reduced: vec![],
+        };
+
+        let mut g = 0;
+        while g < self.match_goals.len() {
+            let mg = &self.match_goals[g];
+            match Self::classify_match_goal(mg, symbol, &self.label) {
+                MatchGoalClassification::Completed => {
+                    result.completed.push(mg.clone());
+                }
+                MatchGoalClassification::Discarded => {}
+                MatchGoalClassification::Unchanged => {
+                    let mut mg = mg.clone();
+                    if mg.announcement.rule.lhs != mg.obligations[0].pattern {
+                        mg.announcement.symbols_seen += 1;
+                    }
+                    result.unchanged.push(mg);
+                }
+                MatchGoalClassification::Reducible => {
+                    let mut new_obligations = Self::reduce_obligations(mg, symbol, &self.label, arity);
+                    new_obligations.sort_unstable_by_key(|mo1| mo1.position.len());
+                    let mut mg = mg.clone();
+                    mg.obligations = new_obligations;
+                    mg.announcement.symbols_seen += 1;
+
+                    result.reduced.push(mg);
+                }
+            }
+            g += 1;
+        }
+
+        result
+    }
+
+    /// The obligations of `mg` after observing `symbol` at `label`: an obligation at `label` is
+    /// replaced by the obligations for its arguments, the others are kept. A function of its own
+    /// for Aeneas (see `compute_derivative`).
+    #[cfg(feature = "lean")]
+    fn reduce_obligations(
+        mg: &MatchGoal,
+        symbol: &DataFunctionSymbol,
+        label: &DataPosition,
+        arity: usize,
+    ) -> Vec<MatchObligation> {
+        let mut new_obligations = vec![];
+        let mut o = 0;
+        while o < mg.obligations.len() {
+            if Self::is_reduced(&mg.obligations[o], symbol, label) {
+                Self::reduce_obligation(&mg.obligations[o], arity, &mut new_obligations);
+            } else {
+                new_obligations.push(mg.obligations[o].clone());
+            }
+            o += 1;
+        }
+        new_obligations
+    }
+
+    /// The obligation `mo` is at `label` and its pattern has head `symbol`. A function of its own
+    /// for Aeneas, which cannot join the borrowed symbols in a loop (see `compute_derivative`).
+    #[cfg(feature = "lean")]
+    fn is_reduced(mo: &MatchObligation, symbol: &DataFunctionSymbol, label: &DataPosition) -> bool {
+        mo.pattern.data_function_symbol() == symbol.copy() && mo.position == *label
+    }
+
+    /// Adds an obligation for every argument of `mo.pattern` that is not a variable, at the
+    /// position of that argument, for Aeneas (see `compute_derivative`).
+    #[cfg(feature = "lean")]
+    fn reduce_obligation(mo: &MatchObligation, arity: usize, new_obligations: &mut Vec<MatchObligation>) {
+        let arguments = data_arguments_vec(&mo.pattern);
+        assert!(
+            arguments.len() <= arity,
+            "A pattern associates a symbol with different arities"
+        );
+        let mut index = 0;
+        while index < arguments.len() {
+            if !is_data_variable(&arguments[index]) {
+                let mut new_pos = mo.position.clone();
+                new_pos.push(index + 1);
+                new_obligations.push(MatchObligation {
+                    pattern: arguments[index].clone(),
+                    position: new_pos,
+                });
+            }
+            index += 1;
+        }
+    }
+
     /// Create a state from a set of match goals
+    #[cfg(not(feature = "lean"))]
     fn new(goals: Vec<MatchGoal>) -> State {
         // The label of the state is the smallest position of the match obligations of the root match goals.
         // This design decision was taken as it presumably has two advantages.
@@ -746,6 +994,35 @@ impl State {
         }
     }
 
+    /// As the `new` above, with index loops instead of iterator adaptors, for Aeneas.
+    #[cfg(feature = "lean")]
+    fn new(goals: Vec<MatchGoal>) -> State {
+        let mut label: Option<DataPosition> = None;
+        let mut i = 0;
+        while i < goals.len() {
+            if goals[i].announcement.position.is_empty() {
+                let mut j = 0;
+                while j < goals[i].obligations.len() {
+                    let p = &goals[i].obligations[j].position;
+                    let smaller = match &label {
+                        None => true,
+                        Some(l) => p.cmp(l) == std::cmp::Ordering::Less,
+                    };
+                    if smaller {
+                        label = Some(p.clone());
+                    }
+                    j += 1;
+                }
+            }
+            i += 1;
+        }
+
+        State {
+            label: label.expect("A state has a root match goal, which has at least one obligation"),
+            match_goals: goals,
+        }
+    }
+
     /// Returns the label of the state
     pub fn label(&self) -> &DataPosition {
         &self.label
@@ -755,6 +1032,13 @@ impl State {
     pub fn match_goals(&self) -> &[MatchGoal] {
         &self.match_goals
     }
+}
+
+/// The arguments of a data expression, as a vector: Aeneas cannot translate the iterator that
+/// `data_arguments` returns. Opaque for Aeneas.
+#[cfg(feature = "lean")]
+fn data_arguments_vec(t: &DataExpression) -> Vec<DataExpression> {
+    t.data_arguments().map(|x| x.protect()).collect()
 }
 
 /// The stand-in function symbol under which every machine number is matched.

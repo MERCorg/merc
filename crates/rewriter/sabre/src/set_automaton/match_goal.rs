@@ -2,6 +2,7 @@ use std::cmp::min;
 use std::fmt;
 
 use crate::utilities::DataPosition;
+#[cfg(not(feature = "lean"))]
 use log::trace;
 
 use super::MatchAnnouncement;
@@ -74,6 +75,7 @@ impl MatchGoal {
     /// Returns a Vec of partitions of match goals. This partitioning can be
     /// done in multiple ways, but currently match goals are equivalent when
     /// their match announcements have a comparable position.
+    #[cfg(not(feature = "lean"))]
     pub fn partition(goals: Vec<MatchGoal>) -> Vec<Vec<MatchGoal>> {
         trace!("=== partition(match_goals = [ ===");
         for mg in &goals {
@@ -99,9 +101,40 @@ impl MatchGoal {
         partitions
     }
 
+    /// As the `partition` above, without the tracing and the closure, for Aeneas.
+    #[cfg(feature = "lean")]
+    pub fn partition(goals: Vec<MatchGoal>) -> Vec<Vec<MatchGoal>> {
+        // If one of the goals has a root position all goals are related.
+        let mut has_root = false;
+        let mut i = 0;
+        while i < goals.len() {
+            if goals[i].announcement.position.is_empty() {
+                has_root = true;
+            }
+            i += 1;
+        }
+
+        if has_root {
+            vec![goals]
+        } else {
+            partition_by_position(&goals)
+        }
+    }
+
     /// Computes the length of the longest common prefix of two slices.
+    #[cfg(not(feature = "lean"))]
     fn common_prefix_length(pos1: &[usize], pos2: &[usize]) -> usize {
         pos1.iter().zip(pos2).take_while(|(a, b)| a == b).count()
+    }
+
+    /// As the `common_prefix_length` above, with an index loop, for Aeneas.
+    #[cfg(feature = "lean")]
+    fn common_prefix_length(pos1: &[usize], pos2: &[usize]) -> usize {
+        let mut i = 0;
+        while i < pos1.len() && i < pos2.len() && pos1[i] == pos2[i] {
+            i += 1;
+        }
+        i
     }
 
     /// Checks for two positions whether one is a subposition of the other.
