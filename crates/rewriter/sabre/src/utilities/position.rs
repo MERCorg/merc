@@ -6,9 +6,7 @@ use std::collections::VecDeque;
 use merc_aterm::ATermRef;
 
 use merc_aterm::Term;
-#[cfg(not(feature = "lean"))]
 use smallvec::SmallVec;
-#[cfg(not(feature = "lean"))]
 use smallvec::smallvec;
 
 /// An ExplicitPosition stores a list of position indices. The index starts at 1.
@@ -20,43 +18,20 @@ use smallvec::smallvec;
 #[repr(transparent)]
 #[derive(Hash, Clone, Default, Eq, PartialEq, Ord, PartialOrd)]
 pub struct ExplicitPosition {
-    indices: Indices,
+    indices: SmallVec<[usize; 4]>,
 }
-
-/// The storage of the indices. For Aeneas a `Vec`, which it models, instead of the opaque
-/// `SmallVec`; both order their elements lexicographically.
-#[cfg(not(feature = "lean"))]
-type Indices = SmallVec<[usize; 4]>;
-#[cfg(feature = "lean")]
-type Indices = Vec<usize>;
 
 impl ExplicitPosition {
     /// Creates a new ExplicitPosition from a slice of indices.
-    #[cfg(not(feature = "lean"))]
     pub fn new(indices: &[usize]) -> Self {
         Self {
             indices: SmallVec::from(indices),
         }
     }
 
-    /// Creates a new ExplicitPosition from a slice of indices.
-    #[cfg(feature = "lean")]
-    pub fn new(indices: &[usize]) -> Self {
-        Self {
-            indices: indices.to_vec(),
-        }
-    }
-
     /// Create the empty position.
-    #[cfg(not(feature = "lean"))]
     pub fn empty() -> Self {
         Self { indices: smallvec![] }
-    }
-
-    /// Create the empty position.
-    #[cfg(feature = "lean")]
-    pub fn empty() -> Self {
-        Self { indices: Vec::new() }
     }
 
     /// Returns the length of the position indices

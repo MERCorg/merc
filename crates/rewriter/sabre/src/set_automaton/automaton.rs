@@ -482,7 +482,7 @@ impl State {
         rewrite_rules: &[Rule],
         apma: bool,
     ) -> (Vec<MatchAnnouncement>, Vec<(DataPosition, GoalsOrInitial)>) {
-        let mut derivative = self.compute_derivative(symbol, arity);
+        let derivative = self.compute_derivative(symbol, arity);
 
         let mut outputs = vec![];
         let mut i = 0;
@@ -492,7 +492,11 @@ impl State {
         }
 
         let mut new_match_goals = derivative.unchanged;
-        new_match_goals.append(&mut derivative.reduced);
+        let mut i = 0;
+        while i < derivative.reduced.len() {
+            new_match_goals.push(derivative.reduced[i].clone());
+            i += 1;
+        }
 
         let mut destinations = vec![];
         if apma {
@@ -530,8 +534,8 @@ impl State {
         let mut gcp_length_per_partition = vec![];
         for p in partitioned {
             let mut obligation_positions = vec![];
-            for goal in &p {
-                for obligation in &goal.obligations {
+            for goal in p.iter() {
+                for obligation in goal.obligations.iter() {
                     obligation_positions.push(obligation.position.clone());
                 }
             }
@@ -627,6 +631,8 @@ impl State {
 
     /// As the `add_fresh_match_goals` above, with index loops instead of closures, for Aeneas.
     #[cfg(feature = "lean")]
+    // `Vec::new()` and `push`: Aeneas fails on `vec![..]` in a dependency crate.
+    #[allow(clippy::vec_init_then_push)]
     fn add_fresh_match_goals(
         label: &DataPosition,
         arity: usize,
@@ -662,8 +668,11 @@ impl State {
                     let mut r = 0;
                     while r < rewrite_rules.len() {
                         let rr = &rewrite_rules[r];
+                        // Not `vec![..]`: Aeneas fails on `vec![..]` in a dependency crate.
+                        let mut obligations = Vec::new();
+                        obligations.push(MatchObligation::new(rr.lhs.clone(), pos.clone()));
                         goals.push(MatchGoal {
-                            obligations: vec![MatchObligation::new(rr.lhs.clone(), pos.clone())],
+                            obligations,
                             announcement: MatchAnnouncement {
                                 rule: rr.clone(),
                                 position: pos.clone(),
@@ -1006,7 +1015,8 @@ impl State {
                     let p = &goals[i].obligations[j].position;
                     let smaller = match &label {
                         None => true,
-                        Some(l) => p.cmp(l) == std::cmp::Ordering::Less,
+                        // A `match` rather than `==`, which Aeneas does not model on `Ordering`.
+                        Some(l) => matches!(p.cmp(l), std::cmp::Ordering::Less),
                     };
                     if smaller {
                         label = Some(p.clone());
@@ -1032,6 +1042,22 @@ impl State {
     pub fn match_goals(&self) -> &[MatchGoal] {
         &self.match_goals
     }
+}
+
+/// One step of the construction: the state of `goals` and its transition for `symbol`. Only for
+/// Aeneas, which translates a function of a dependency only when another function calls it:
+/// merc-verified starts its translation here, so that `State::new` and `derive_transition` are
+/// translated. Not called.
+#[cfg(feature = "lean")]
+#[allow(dead_code)]
+fn lean_step(
+    goals: Vec<MatchGoal>,
+    symbol: &DataFunctionSymbol,
+    arity: usize,
+    rewrite_rules: &[Rule],
+    apma: bool,
+) -> (Vec<MatchAnnouncement>, Vec<(DataPosition, GoalsOrInitial)>) {
+    State::new(goals).derive_transition(symbol, arity, rewrite_rules, apma)
 }
 
 /// The arguments of a data expression, as a vector: Aeneas cannot translate the iterator that

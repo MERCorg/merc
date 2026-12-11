@@ -28,9 +28,11 @@ impl MatchGoal {
     /// of a list of match goals.
     pub fn greatest_common_prefix(goals: &[MatchGoal]) -> DataPosition {
         // gcp is empty if there are no match goals
-        let Some(first) = goals.first() else {
+        // An index rather than `first()`, and `iter()` rather than `&v`, which Aeneas models.
+        if goals.is_empty() {
             return DataPosition::empty();
-        };
+        }
+        let first = &goals[0];
 
         // Initialise the prefix with the first match goal, can only shrink afterwards
         let prefix = &first.announcement.position;
@@ -45,7 +47,7 @@ impl MatchGoal {
                 &g.announcement.position.indices()[0..compare_length],
             );
 
-            for mo in &g.obligations {
+            for mo in g.obligations.iter() {
                 // Compare up to gcp_length or the length of the match obligation position
                 let compare_length = min(gcp_length, mo.position.len());
                 // gcp_length shrinks if they are not the same up to compare_length
@@ -62,10 +64,10 @@ impl MatchGoal {
 
     /// Removes the first len position indices of the match goal and obligation positions
     pub fn remove_prefix(mut goals: Vec<MatchGoal>, len: usize) -> Vec<MatchGoal> {
-        for goal in &mut goals {
+        for goal in goals.iter_mut() {
             // update match announcement
             goal.announcement.position = DataPosition::new(&goal.announcement.position.indices()[len..]);
-            for obligation in &mut goal.obligations {
+            for obligation in goal.obligations.iter_mut() {
                 obligation.position = DataPosition::new(&obligation.position.indices()[len..]);
             }
         }
@@ -103,6 +105,8 @@ impl MatchGoal {
 
     /// As the `partition` above, without the tracing and the closure, for Aeneas.
     #[cfg(feature = "lean")]
+    // `Vec::new()` and `push`: Aeneas fails on `vec![..]` in a dependency crate.
+    #[allow(clippy::vec_init_then_push)]
     pub fn partition(goals: Vec<MatchGoal>) -> Vec<Vec<MatchGoal>> {
         // If one of the goals has a root position all goals are related.
         let mut has_root = false;
@@ -115,7 +119,10 @@ impl MatchGoal {
         }
 
         if has_root {
-            vec![goals]
+            // Not `vec![goals]`: Aeneas fails on `vec![..]` in a dependency crate.
+            let mut partitions = Vec::new();
+            partitions.push(goals);
+            partitions
         } else {
             partition_by_position(&goals)
         }
