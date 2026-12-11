@@ -51,7 +51,7 @@ pub enum ExplorationStrategy {
     /// Saturation (van Dijk, Meijer, van de Pol, TACAS 2019), as `lpsreach --recursive-saturation`:
     /// every node is closed under the groups that start at its level and below, bottom-up, and the
     /// groups learn their transitions inside the saturation, at their top position. Always caches
-    /// the learned domains. It can learn in rounds, see the saturation rounds option.
+    /// the learned domains. It can learn in rounds, see [`ReachabilityOptions::saturation_rounds`].
     Saturation,
 }
 

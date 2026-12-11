@@ -42,20 +42,18 @@ pub struct SymbolicPbes<B: LddBackend = OxiddBackend> {
 /// symbolic exploration.
 ///
 /// The `encoding` decides how the equations are distributed over the transition groups and in
-/// which order their parameters are stored, mirroring the `--groups` and `--reorder` options of
-/// mCRL2's `pbessolvesymbolic`, and [`ReachabilityOptions::cached`] its `--cached` option: every
-/// group then remembers the parameter values it has already learned successors for, instead of
-/// re-enumerating them. `options` selects how the transition groups are applied, as for LPS symbolic
-/// exploration.
+/// which order their parameters are stored. `options` selects how the transition groups are
+/// applied, as for LPS symbolic exploration. With [`ReachabilityOptions::cached`] every group
+/// remembers the parameter values it has already learned successors for and only enumerates the
+/// new ones: this trades memory for enumeration work and does not change the learned relations.
 ///
 /// Without an explicit variable order ([`VariableOrder::None`]) the equation index is stored at the
 /// last level. Every summand reads the equation index, so at the first level it would be the top
 /// position of every transition group, and saturation would then fire all groups at the root and
 /// lose its locality. Any other order is used as given.
 ///
-/// Deadlock detection is always requested internally, regardless of
-/// [`ReachabilityOptions::detect_deadlocks`], since the resulting sinks are needed to build the game;
-/// there is no `--detect-deadlocks` flag here, unlike `merc-sym`/`merc-lps`.
+/// Deadlocks are always detected, regardless of [`ReachabilityOptions::detect_deadlocks`]: the
+/// states without successors become the sinks of the game.
 ///
 /// Builds the game from the interning of the same `SymbolicLps` that reachability ran with; the
 /// value → equation-index mapping is only valid for that one `SymbolicLps` and must not be
@@ -80,7 +78,7 @@ pub fn explore_pbes_symbolic_game<B: LddBackend>(
     let symbolic = SymbolicLps::with_options(storage, lps, &encoding)?;
     debug!("{symbolic:?}");
 
-    // `with_options` wraps the LPS in a `PermutedLps` to realise `--reorder`, so the equation
+    // `with_options` wraps the LPS in a `PermutedLps` to realise the variable order, so the equation
     // index (position 0 of the unpermuted state vector) is not necessarily at level 0.
     let level = symbolic.lps().position_of(0);
 

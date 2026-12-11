@@ -90,8 +90,8 @@ impl<'a, B: LddBackend, T: GroupLearner<B>> LearnedRelations<'a, B, T> {
         Ok(Self { metas, state })
     }
 
-    /// Returns whether the relations are learned, i.e. whether there is a learner.
-    pub fn is_learning(&self) -> bool {
+    /// Returns whether there is a learner, i.e. whether the relations are learned on the fly rather than given.
+    pub fn has_learner(&self) -> bool {
         matches!(self.state, State::Learning { .. })
     }
 

@@ -303,7 +303,7 @@ fn step_parallel_groups<B: LddBackend, T: GroupLearner<B> + Sync>(
         return Ok((empty.clone(), empty));
     }
 
-    if relations.is_learning() {
+    if relations.has_learner() {
         timing.measure("pg_learn", || {
             parallel_map_reduce(
                 storage.pool(),

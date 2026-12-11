@@ -830,7 +830,9 @@ mod tests {
             ] {
                 let symbolic = SymbolicLps::with_options(&backend, GridLps::new(&bounds), &options)
                     .expect("the encoding is valid");
-                // Saturation also in rounds that stop every pass right after it learned something.
+                // Saturation also in rounds with a zero learning time: the deadline has always passed, so every
+                // pass stops learning right after a relation grew, and the fixpoint must still be reached through
+                // the passes that follow.
                 let rounds: &[Option<Duration>] = if strategy == ExplorationStrategy::Saturation {
                     &[None, Some(Duration::ZERO)]
                 } else {
@@ -922,7 +924,9 @@ mod tests {
             // Every combination of coordinates below its bound is reachable.
             let expected = bounds.iter().map(|bound| bound + 1).product::<usize>();
 
-            for learn_time in [Duration::ZERO, Duration::from_secs(60)] {
+            // Zero stops every pass right after it grew, a microsecond lets the deadline pass during learning, and a
+            // minute never expires on these grids, so both outcomes of the deadline check are taken.
+            for learn_time in [Duration::ZERO, Duration::from_micros(1), Duration::from_secs(60)] {
                 for threads in [1, 4] {
                     let reachability_options = ReachabilityOptions {
                         strategy: ExplorationStrategy::Saturation,

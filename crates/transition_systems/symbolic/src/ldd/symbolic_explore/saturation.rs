@@ -338,22 +338,26 @@ impl<B: LddBackend, T: GroupLearner<B>> OnTheFly<'_, '_, B, T> {
     fn relation_for(&self, event: usize, set: &B::Ldd) -> Result<B::Ldd, MercError> {
         let state = &self.events[event];
 
-        if self.relations.is_learning() && !self.learning_stopped() && self.try_learn(state, set)? {
+        if self.may_learn() && self.try_learn(state, set)? {
             self.grew.store(true, Ordering::Relaxed);
         }
         Ok(self.relations.relation(state.group))
     }
 
-    /// Returns whether the pass has stopped learning, and stops it once the deadline has passed and a relation grew.
-    fn learning_stopped(&self) -> bool {
-        if self.stopped.load(Ordering::Relaxed) {
-            return true;
+    /// Returns whether the pass may still learn: there is a learner and the pass has not stopped learning. Stops
+    /// learning once the deadline has passed and a relation grew.
+    ///
+    /// The cheap atomic loads come before reading the clock, and once stopped only one load is done. Reading the
+    /// clock is negligible next to the enumeration that learning does.
+    fn may_learn(&self) -> bool {
+        if !self.relations.has_learner() || self.stopped.load(Ordering::Relaxed) {
+            return false;
         }
         let Some(deadline) = self.deadline else {
-            return false;
+            return true;
         };
         if !self.grew.load(Ordering::Relaxed) || Instant::now() < deadline {
-            return false;
+            return true;
         }
         if !self.stopped.swap(true, Ordering::Relaxed) {
             info!(
@@ -361,7 +365,7 @@ impl<B: LddBackend, T: GroupLearner<B>> OnTheFly<'_, '_, B, T> {
                 self.pass
             );
         }
-        true
+        false
     }
 
     /// Learns the transitions of the group of `state` for the vectors of `set`, which start at the
