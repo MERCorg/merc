@@ -1493,16 +1493,22 @@ dependencies = [
 name = "merc_pbes"
 version = "3.0.0"
 dependencies = [
+ "ahash",
  "delegate",
  "ena",
  "log",
  "merc_aterm",
  "merc_collections",
  "merc_data",
+ "merc_enumerate",
+ "merc_explore",
+ "merc_lowering",
  "merc_macros",
+ "merc_sabre",
  "merc_syntax",
  "merc_typecheck",
  "merc_utilities",
+ "merc_vpg",
  "rand",
  "rustc-hash 2.1.4",
  "test-case",

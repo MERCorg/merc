@@ -146,7 +146,11 @@ impl<T: FreeListEntry> Iterator for FreeListIterator<T> {
 
 #[cfg(kani)]
 mod verification {
-    use super::*;
+    use std::cell::Cell;
+    use std::ptr::NonNull;
+
+    use super::FreeList;
+    use super::FreeListEntry;
 
     /// A minimal `FreeListEntry` node holding only the intrusive link.
     struct Node {

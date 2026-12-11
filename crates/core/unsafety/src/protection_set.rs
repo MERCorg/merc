@@ -340,7 +340,8 @@ impl<'a, T> IntoIterator for &'a ProtectionSet<T> {
 
 #[cfg(kani)]
 mod verification {
-    use super::*;
+    use super::ProtectionIndex;
+    use super::ProtectionSet;
 
     /// Checks the `unprotect` contract — `self.contains_root(index)` must
     /// hold at the call — against a symbolic-length set of live protections

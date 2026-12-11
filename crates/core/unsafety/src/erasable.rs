@@ -141,7 +141,10 @@ pub type ErasedPtr = NonNull<Erased>;
 
 #[cfg(kani)]
 mod verification {
-    use super::*;
+    use std::ptr::NonNull;
+
+    use super::Erasable;
+    use super::Thin;
 
     /// Checks the `Erasable` trait's own round-trip contract (`# Safety` on
     /// [`Erasable::unerase`]) for the blanket `T: Sized` impl: for every non-null, well-aligned
