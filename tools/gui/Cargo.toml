@@ -28,7 +28,7 @@ clap = { version = "4.6", features = ["derive"] }
 cosmic-text = "0.19"
 env_logger = "0.11"
 # This version must be kept in sync with femtovg
-femtovg = { version = "0.28", features = ["swash", "wgpu"] }
+femtovg = { version = "0.29", features = ["swash", "wgpu"] }
 glam = "0.34"
 kurbo = "0.13"
 log = "0.4"
@@ -40,7 +40,7 @@ tiny-skia = "0.12"
 tokio = { version = "1.54", features = ["rt", "macros"] }
 vello = "0.12"
 vello_cpu = "0.5"
-wgpu = "30.0"
+wgpu = "31.0"
 
 # Used for benchmarks
 criterion = "0.8"
