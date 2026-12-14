@@ -69,3 +69,37 @@ pub(crate) fn thread_sanitizer(mut arguments: Vec<String>) -> Result<(), Box<dyn
 
     Ok(())
 }
+
+///
+/// Run the tests with the undefined behaviour sanitizer enabled for the C and C++ code, and the
+/// undefined behaviour checks of the standard library enabled for Rust.
+///
+/// Rust has no UBSan instrumentation of its own, so the C++ compiler (`CXX`, defaulting to `c++`)
+/// is used as the linker to link the runtime that matches the instrumented C and C++ code.
+///
+/// This only works under Linux currently and requires the nightly toolchain.
+///
+pub(crate) fn undefined_behaviour_sanitizer(mut arguments: Vec<String>) -> Result<(), Box<dyn Error>> {
+    // Only the target artifacts must be linked with the sanitizer runtime, not build scripts.
+    add_target_flag(&mut arguments);
+
+    let linker = std::env::var("CXX").unwrap_or_else(|_| "c++".to_string());
+
+    // Clang adds its (static) runtime for `-fsanitize=undefined`, but gcc omits `-lubsan`
+    // because rustc links with `-nodefaultlibs`, so it must be linked explicitly.
+    let is_clang = cmd!(&linker, "--version").read()?.contains("clang");
+    let runtime = if is_clang { "-fsanitize=undefined" } else { "-lubsan" };
+    let rustflags = format!("-Zub-checks=yes -Clinker={linker} -Clink-arg=-Wl,--no-as-needed -Clink-arg={runtime}");
+    let cflags = "-fsanitize=undefined -fno-omit-frame-pointer";
+
+    cmd("cargo", arguments)
+        .env("UBSAN_OPTIONS", "print_stacktrace=1:halt_on_error=1")
+        .env("RUSTFLAGS", &rustflags)
+        .env("RUSTDOCFLAGS", &rustflags)
+        .env("CFLAGS", cflags)
+        .env("CXXFLAGS", cflags)
+        .run()?;
+    println!("ok.");
+
+    Ok(())
+}
