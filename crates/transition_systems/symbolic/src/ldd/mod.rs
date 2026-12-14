@@ -15,6 +15,8 @@ pub use backend::LddOf;
 pub use backend::LddOps;
 pub use backend::Level;
 pub use backend::OxiddBackend;
+pub use backend::PredecessorEvent;
+pub use backend::SaturationEpoch;
 pub use backend::SaturationEvent;
 #[cfg(feature = "sylvan")]
 pub use backend::SylvanBackend;

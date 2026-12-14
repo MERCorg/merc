@@ -11,8 +11,10 @@ use super::BackendRelationMeta;
 use super::LddBackend;
 use super::LddOps;
 use super::Level;
+use super::PredecessorEvent;
 use super::ProgressCallback;
 use super::RelationCallback;
+use super::SaturationEpoch;
 use super::SaturationEvent;
 use super::Value;
 
@@ -173,6 +175,29 @@ impl LddOps for SylvanBackend {
             .collect();
         // The children of a node are saturated in parallel on the Lace workers; the callbacks are `Sync`.
         set.saturate(&events, relation, progress, self.sylvan.workers() > 1)
+    }
+
+    fn saturate_predecessors(
+        &self,
+        set: &Ldd,
+        constraint: &Ldd,
+        events: &[PredecessorEvent<Ldd>],
+        epoch: SaturationEpoch,
+    ) -> Result<Ldd, MercError> {
+        let events: Vec<_> = events
+            .iter()
+            .map(|event| merc_sylvan::PredecessorEvent {
+                meta: &event.meta,
+                relation: &event.relation,
+                top: event.top,
+            })
+            .collect();
+        Ok(set.saturate_predecessors(
+            constraint,
+            &events,
+            u64::from(epoch.as_u32()),
+            self.sylvan.workers() > 1,
+        ))
     }
 
     fn for_each_vector(&self, set: &Ldd, callback: &mut dyn FnMut(&[Value])) {

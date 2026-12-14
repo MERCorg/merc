@@ -95,7 +95,7 @@ log = { version = "0.4", features = ["kv"] }
 num = "0.4"
 oxidd = { version = "0.13", features = ["multi-threading"] }
 # Bindings to the Sylvan decision diagram library, used by the optional `sylvan` backend.
-sylvan-sys = { git = "https://github.com/MERCorg/sylvan-sys", rev = "4e6311005a4d690cf0df56b8a7394c1a017bc3ac" }
+sylvan-sys = { git = "https://github.com/MERCorg/sylvan-sys", rev = "50e30c733977c038237f65bbecca72c0aca275fc" }
 oxidd-dump = "0.8"
 oxidd-core = "0.13"
 oxidd-reorder = "0.8"
@@ -200,9 +200,9 @@ merc_pest_consume = { version = "2.1", git = "https://github.com/MERCorg/pest_co
 
 # Use a fork of oxidd until the saturation branch is integrated.
 [patch.crates-io]
-oxidd = { git = "https://github.com/mlaveaux/oxidd", rev = "766f525bb6a254fa79d6284e066cd4b7c36ab8c6" }
-oxidd-core = { git = "https://github.com/mlaveaux/oxidd", rev = "766f525bb6a254fa79d6284e066cd4b7c36ab8c6" }
-oxidd-dump = { git = "https://github.com/mlaveaux/oxidd", rev = "766f525bb6a254fa79d6284e066cd4b7c36ab8c6" }
-oxidd-reorder = { git = "https://github.com/mlaveaux/oxidd", rev = "766f525bb6a254fa79d6284e066cd4b7c36ab8c6" }
-oxidd-rules-bdd = { git = "https://github.com/mlaveaux/oxidd", rev = "766f525bb6a254fa79d6284e066cd4b7c36ab8c6" }
-oxidd-rules-ldd = { git = "https://github.com/mlaveaux/oxidd", rev = "766f525bb6a254fa79d6284e066cd4b7c36ab8c6" }
+oxidd = { git = "https://github.com/mlaveaux/oxidd", rev = "205474951aa19ccf5a9ef506dd1afcdd419f7b82" }
+oxidd-core = { git = "https://github.com/mlaveaux/oxidd", rev = "205474951aa19ccf5a9ef506dd1afcdd419f7b82" }
+oxidd-dump = { git = "https://github.com/mlaveaux/oxidd", rev = "205474951aa19ccf5a9ef506dd1afcdd419f7b82" }
+oxidd-reorder = { git = "https://github.com/mlaveaux/oxidd", rev = "205474951aa19ccf5a9ef506dd1afcdd419f7b82" }
+oxidd-rules-bdd = { git = "https://github.com/mlaveaux/oxidd", rev = "205474951aa19ccf5a9ef506dd1afcdd419f7b82" }
+oxidd-rules-ldd = { git = "https://github.com/mlaveaux/oxidd", rev = "205474951aa19ccf5a9ef506dd1afcdd419f7b82" }

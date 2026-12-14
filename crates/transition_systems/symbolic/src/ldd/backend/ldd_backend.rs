@@ -1,9 +1,32 @@
 use std::hash::Hash;
+use std::sync::atomic::AtomicU32;
+use std::sync::atomic::Ordering;
 
 use merc_utilities::MercError;
 
 use crate::ForkJoinPool;
 use crate::SatCount;
+
+/// Process-wide counter backing [`SaturationEpoch::fresh`].
+static NEXT_SATURATION_EPOCH: AtomicU32 = AtomicU32::new(1);
+
+/// Identifies a fixed set of transition events in a backend's saturation cache.
+///
+/// Calls to [`LddOps::saturate_predecessors`] with the same epoch may reuse cached sub-results, so an
+/// epoch must only be reused when the events (their relations, metas, and `top` positions) are unchanged.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub struct SaturationEpoch(u32);
+
+impl SaturationEpoch {
+    /// Returns a fresh epoch distinct from all previously allocated epochs.
+    pub fn fresh() -> Self {
+        Self(NEXT_SATURATION_EPOCH.fetch_add(1, Ordering::Relaxed))
+    }
+
+    pub(crate) fn as_u32(self) -> u32 {
+        self.0
+    }
+}
 
 /// The OxiDD backend is its manager handle, so existing code that passes a `&LDDManagerRef` is a backend user.
 pub type OxiddBackend = oxidd::ldd::LDDManagerRef;
@@ -60,6 +83,14 @@ impl<L> SaturationEvent<L> {
     pub fn new(meta: L, top: Level) -> Self {
         Self { meta, top }
     }
+}
+
+/// A transition relation for [`LddOps::saturate_predecessors`], with the meta of
+/// [`LddOps::relation_meta`] from position 0 and `top` the first position it reads or writes.
+pub struct PredecessorEvent<L> {
+    pub relation: L,
+    pub meta: L,
+    pub top: Level,
 }
 
 /// The operations on LDDs that the symbolic algorithms use, see [`LddBackend`].
@@ -311,6 +342,25 @@ pub trait LddOps: Sync {
         _progress: Option<&ProgressCallback<'_, Self::Ldd>>,
     ) -> Result<Self::Ldd, MercError> {
         Err("this LDD backend does not implement saturation".into())
+    }
+
+    /// Constrained predecessor saturation (Zhao and Ciardo, *Symbolic CTL model checking of asynchronous
+    /// systems using constrained saturation*, ATVA 2009): returns `μX. set ∪ (constraint ∩ pre(X))`, the
+    /// vectors of `set` and those of `constraint` that reach `set` through vectors of `constraint` only,
+    /// where `pre` takes one step back along any event in `events`.
+    ///
+    /// Sub-results are memoized in the backend's operation cache under `epoch`, so passing the same
+    /// `epoch` across calls reuses cached entries and requires `events` to be unchanged.
+    ///
+    /// Not every backend has it, see [`LddOps::supports_saturation`]; the default returns an error.
+    fn saturate_predecessors(
+        &self,
+        _set: &Self::Ldd,
+        _constraint: &Self::Ldd,
+        _events: &[PredecessorEvent<Self::Ldd>],
+        _epoch: SaturationEpoch,
+    ) -> Result<Self::Ldd, MercError> {
+        Err("this LDD backend does not implement constrained predecessor saturation".into())
     }
 }
 

@@ -108,8 +108,10 @@ pub use ldd::LddOf;
 pub use ldd::LddOps;
 pub use ldd::Level;
 pub use ldd::OxiddBackend;
+pub use ldd::PredecessorEvent;
 pub use ldd::ReachabilityOptions;
 pub use ldd::ReachabilityResult;
+pub use ldd::SaturationEpoch;
 pub use ldd::SaturationEvent;
 #[cfg(feature = "sylvan")]
 pub use ldd::SylvanBackend;

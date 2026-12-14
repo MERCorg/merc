@@ -23,6 +23,18 @@ pub struct SaturationEvent<'a> {
     pub top: usize,
 }
 
+/// A predecessor saturation event with a fixed transition relation, see [`Ldd::saturate_predecessors`].
+pub struct PredecessorEvent<'a> {
+    /// The relation meta of the group from position 0, see [`Sylvan::relation_meta`](crate::Sylvan::relation_meta).
+    pub meta: &'a Ldd,
+
+    /// The transition relation of the group.
+    pub relation: &'a Ldd,
+
+    /// The first position that the group reads or writes.
+    pub top: usize,
+}
+
 /// The state that the C callbacks of [`Ldd::saturate`] share.
 struct Context<'a, E, R: ?Sized, P: ?Sized> {
     relation: &'a R,
@@ -186,5 +198,71 @@ impl Ldd {
             Some(error) => Err(error),
             None => Ok(result),
         }
+    }
+
+    /// Constrained predecessor saturation (Zhao and Ciardo, *Symbolic CTL model checking of asynchronous
+    /// systems using constrained saturation*, ATVA 2009): returns `μX. self ∪ (constraint ∩ pre(X))`, the
+    /// vectors of `self` and those of `constraint` that reach `self` through vectors of `constraint` only,
+    /// where `pre` takes one step back along any event in `events`.
+    ///
+    /// Results are memoized in Sylvan's operation cache under `(node, constraint, depth, epoch)`. Calls
+    /// with the same `epoch` share cached entries, so callers must pass a distinct `epoch` whenever
+    /// `events` change.
+    ///
+    /// With `parallel`, independent branches of a node are saturated in parallel on the Lace workers.
+    pub fn saturate_predecessors(
+        &self,
+        constraint: &Ldd,
+        events: &[PredecessorEvent<'_>],
+        epoch: u64,
+        parallel: bool,
+    ) -> Ldd {
+        let mut order: Vec<usize> = (0..events.len()).collect();
+        order.sort_by_key(|&i| events[i].top);
+        let metas: Vec<Ldd> = order
+            .iter()
+            .map(|&i| {
+                let mut meta = events[i].meta.clone();
+                for _ in 0..events[i].top {
+                    let (_, down, _) = meta
+                        .node()
+                        .expect("a relation meta covers every position up to its last one");
+                    meta = down;
+                }
+                meta
+            })
+            .collect();
+        let ffi_events: Vec<ffi::sylvan_sys_predecessor_event> = order
+            .iter()
+            .zip(&metas)
+            .map(|(&index, meta)| ffi::sylvan_sys_predecessor_event {
+                top: events[index].top,
+                meta: meta.id,
+                relation: events[index].relation.id,
+            })
+            .collect();
+
+        let saturation = ffi::sylvan_sys_predecessor_saturation {
+            events: ffi_events.as_ptr(),
+            count: ffi_events.len(),
+            parallel: i32::from(parallel),
+            epoch,
+        };
+        // Raw pointers are not `Send`, their addresses are.
+        let pointer = &saturation as *const ffi::sylvan_sys_predecessor_saturation as usize;
+        let set = self.id;
+        let constraint_id = constraint.id;
+        // SAFETY: `saturation` and everything it points to (`ffi_events`, the descended `metas` kept alive
+        // by `metas`, and the event relations kept alive by `events`), as well as `self` and `constraint`,
+        // outlive the call. `run` executes on a Lace worker and protects the returned node.
+        let result = run(move || unsafe {
+            ffi::sylvan_sys_lddmc_saturate_predecessors(
+                pointer as *const ffi::sylvan_sys_predecessor_saturation,
+                set,
+                constraint_id,
+            )
+        });
+        drop(metas);
+        result
     }
 }

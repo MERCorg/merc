@@ -27,8 +27,10 @@ use super::BackendRelationMeta;
 use super::LddBackend;
 use super::LddOps;
 use super::Level;
+use super::PredecessorEvent;
 use super::ProgressCallback;
 use super::RelationCallback;
+use super::SaturationEpoch;
 use super::SaturationEvent;
 use super::Value;
 
@@ -239,6 +241,29 @@ impl LddOps for OxiddOps<'_, '_> {
                 .map(|report| (0, report as &(dyn Fn(LevelNo, &LDDFunction) + Sync))),
         )
     }
+
+    fn saturate_predecessors(
+        &self,
+        set: &LDDFunction,
+        constraint: &LDDFunction,
+        events: &[PredecessorEvent<LDDFunction>],
+        epoch: SaturationEpoch,
+    ) -> Result<LDDFunction, MercError> {
+        let oxidd_events: Vec<_> = events
+            .iter()
+            .map(|event| oxidd::ldd::SaturationEvent::new(&event.meta, event.top as LevelNo))
+            .collect();
+        LDDFunction::saturate_predecessors_edge(
+            self.manager,
+            0,
+            set,
+            constraint,
+            &oxidd_events,
+            epoch.as_u32(),
+            |_, event, _, _| Ok(events[event].relation.clone()),
+            None,
+        )
+    }
 }
 
 /// The backend itself: every operation acquires the manager, which is what code that does not apply many
@@ -364,6 +389,16 @@ impl LddOps for LDDManagerRef {
         progress: Option<&ProgressCallback<'_, LDDFunction>>,
     ) -> Result<LDDFunction, MercError> {
         self.with_ops(|ops| ops.saturate(set, events, relation, progress))
+    }
+
+    fn saturate_predecessors(
+        &self,
+        set: &LDDFunction,
+        constraint: &LDDFunction,
+        events: &[PredecessorEvent<LDDFunction>],
+        epoch: SaturationEpoch,
+    ) -> Result<LDDFunction, MercError> {
+        self.with_ops(|ops| ops.saturate_predecessors(set, constraint, events, epoch))
     }
 }
 
