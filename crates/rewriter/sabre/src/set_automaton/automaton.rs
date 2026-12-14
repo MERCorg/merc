@@ -739,7 +739,10 @@ impl State {
     ) -> MatchGoalClassification {
         // Completed match goals: one obligation, at the label, with head `symbol` and only
         // variables as arguments.
-        if mg.obligations.len() == 1 && Self::is_reduced(&mg.obligations[0], symbol, label) {
+        if mg.obligations.len() == 1
+            && mg.obligations[0].position == *label
+            && Self::has_head(&mg.obligations[0], symbol)
+        {
             let arguments = data_arguments_vec(&mg.obligations[0].pattern);
             let mut all_variables = true;
             let mut i = 0;
