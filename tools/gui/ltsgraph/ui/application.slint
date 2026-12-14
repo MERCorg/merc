@@ -19,6 +19,13 @@ export global Settings {
     in property <length> view_y: 0px;
 }
 
+/// A render backend as listed in the View menu.
+export struct BackendEntry {
+    name: string,
+    /// Whether this is the active render backend.
+    active: bool,
+}
+
 export component Application inherits Window {
     title: @tr("ltsgraph");
     icon: @image-url("../data/merc-blue.png");
@@ -54,11 +61,9 @@ export component Application inherits Window {
     /// Used to quit the application.
     pure callback quit();
 
-    /// The names of the render backends, in the order of their indices.
-    in property <[string]> backend_names;
-
-    /// The index of the active render backend, set by the Rust side once a switch has completed.
-    in property <int> active_backend: 0;
+    /// The render backends, in the order of their indices. The Rust side replaces this model once a
+    /// switch has completed, which also resets the checkmarks that activating an entry toggles.
+    in property <[BackendEntry]> backends;
 
     /// Requests the render backend with the given index.
     callback select_backend(index: int);
@@ -84,9 +89,10 @@ export component Application inherits Window {
             Menu {
                 title: @tr("Renderer");
 
-                for name[index] in backend_names: MenuItem {
-                    title: name;
-                    checked: index == active_backend;
+                for backend[index] in backends: MenuItem {
+                    title: backend.name;
+                    checkable: true;
+                    checked: backend.active;
                     activated => { select_backend(index); }
                 }
             }
