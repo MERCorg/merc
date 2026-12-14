@@ -130,17 +130,31 @@ impl GuiSettings {
     /// rendering the graph.
     pub fn to_render_settings(&self) -> RenderSettings {
         RenderSettings {
-            camera: Camera {
-                translation: Vec2::new(self.view_x, self.view_y),
-                zoom: self.zoom_level,
-                width: self.width,
-                height: self.height,
-            },
+            camera: Camera::new(
+                Vec2::new(self.view_x, self.view_y),
+                self.zoom_level,
+                self.width,
+                self.height,
+            ),
             state_radius: self.state_radius,
             label_text_size: self.label_text_size,
             draw_action_labels: self.draw_action_labels,
         }
     }
+}
+
+/// Returns the entries of the renderer menu, a new model is needed to reset the checkmarks that
+/// activating a checkable menu item toggles.
+fn backend_entries(active: BackendKind) -> ModelRc<BackendEntry> {
+    ModelRc::new(VecModel::from(
+        BackendKind::ALL
+            .iter()
+            .map(|kind| BackendEntry {
+                name: SharedString::from(kind.to_string()),
+                active: *kind == active,
+            })
+            .collect::<Vec<_>>(),
+    ))
 }
 
 fn main() -> ExitCode {
@@ -226,14 +240,11 @@ fn run() -> Result<(), MercError> {
                     }
 
                     // Always report the active backend, so the menu reflects a failed switch.
-                    let active = BackendKind::ALL
-                        .iter()
-                        .position(|kind| *kind == renderer.kind())
-                        .expect("Every backend is listed") as i32;
+                    let active = renderer.kind();
                     let app_weak = app_weak.clone();
                     let _ = invoke_from_event_loop(move || {
                         if let Some(app) = app_weak.upgrade() {
-                            app.set_active_backend(active);
+                            app.set_backends(backend_entries(active));
                         }
                     });
                 }
@@ -531,12 +542,8 @@ fn run() -> Result<(), MercError> {
 
     // Switch the render backend from the View menu.
     {
-        app.set_backend_names(ModelRc::new(VecModel::from(
-            BackendKind::ALL
-                .iter()
-                .map(|kind| SharedString::from(kind.to_string()))
-                .collect::<Vec<_>>(),
-        )));
+        // The render thread reports the backend that is actually active once it has switched.
+        app.set_backends(backend_entries(BackendKind::TinySkia));
 
         let state = state.clone();
         let render_handle = render_handle.clone();

@@ -21,17 +21,23 @@ pub struct Camera {
 }
 
 impl Default for Camera {
+    /// Shows the graph origin unscaled on a screen of a single pixel.
     fn default() -> Self {
-        Camera {
-            translation: Vec2::ZERO,
-            zoom: 1.0,
-            width: 1,
-            height: 1,
-        }
+        Camera::new(Vec2::ZERO, 1.0, 1, 1)
     }
 }
 
 impl Camera {
+    /// Creates a camera with the given translation and zoom, for a screen of `width` by `height` pixels.
+    pub fn new(translation: Vec2, zoom: f32, width: u32, height: u32) -> Camera {
+        Camera {
+            translation,
+            zoom,
+            width,
+            height,
+        }
+    }
+
     /// Returns the transformation from graph coordinates to screen coordinates.
     pub fn world_to_screen(&self) -> Affine {
         Affine::translate((self.width as f64 / 2.0, self.height as f64 / 2.0))
@@ -55,12 +61,7 @@ mod tests {
 
     #[test]
     fn test_screen_to_world_inverts_world_to_screen() {
-        let camera = Camera {
-            translation: Vec2::new(12.0, -7.5),
-            zoom: 3.25,
-            width: 801,
-            height: 599,
-        };
+        let camera = Camera::new(Vec2::new(12.0, -7.5), 3.25, 801, 599);
 
         for point in [Vec2::ZERO, Vec2::new(-100.0, 42.0), Vec2::new(3.5, 1000.0)] {
             let screen = camera.world_to_screen() * Point::new(point.x as f64, point.y as f64);
@@ -72,12 +73,7 @@ mod tests {
     #[test]
     fn test_negated_translation_shows_point_at_screen_center() {
         let point = Vec2::new(30.0, -20.0);
-        let camera = Camera {
-            translation: -point,
-            zoom: 2.0,
-            width: 200,
-            height: 100,
-        };
+        let camera = Camera::new(-point, 2.0, 200, 100);
 
         let screen = camera.world_to_screen() * Point::new(point.x as f64, point.y as f64);
         assert!((screen.x - 100.0).abs() < 1e-3 && (screen.y - 50.0).abs() < 1e-3);
