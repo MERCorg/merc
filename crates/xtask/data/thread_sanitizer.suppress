@@ -15,3 +15,9 @@ race:crossbeam_utils::atomic::atomic_cell::atomic_compare_exchange_weak
 
 # If a data race happens the value as next() is forgotten.
 race:merc_unsafety::freelist::*::get_next
+# Lace and Sylvan synchronise with `atomic_thread_fence`, which TSAN does not model, and
+# access some scheduler flags without atomics. This matches every race that has a Lace or
+# Sylvan frame in either stack, including our own code when it runs on a Lace worker. The
+# patterns are source paths, since `race:sylvan` would also match the merc_sylvan binary.
+race:3rd-party/lace/src/
+race:3rd-party/sylvan/src/
