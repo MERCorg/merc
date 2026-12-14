@@ -2,8 +2,6 @@ use std::cmp::min;
 use std::fmt;
 
 use crate::utilities::DataPosition;
-use ahash::HashMap;
-use ahash::HashMapExt;
 use log::trace;
 
 use super::MatchAnnouncement;
@@ -101,10 +99,8 @@ impl MatchGoal {
         partitions
     }
 
-    // Assumes two slices are of the same length and computes to what length they are equal
+    /// Computes the length of the longest common prefix of two slices.
     fn common_prefix_length(pos1: &[usize], pos2: &[usize]) -> usize {
-        debug_assert_eq!(pos1.len(), pos2.len(), "Given arrays should be of the same length.");
-
         pos1.iter().zip(pos2).take_while(|(a, b)| a == b).count()
     }
 
@@ -128,43 +124,27 @@ impl MatchGoal {
 /// Partitions goals that all have a non-root announcement position: goals whose
 /// positions are comparable (see [`MatchGoal::pos_comparable`]) are grouped.
 fn partition_by_position(goals: &[MatchGoal]) -> Vec<Vec<MatchGoal>> {
-    // Create a mapping from positions to goals, goals are represented with an index
-    // on function parameter goals
-    let mut position_to_goals: HashMap<&DataPosition, Vec<usize>> = HashMap::new();
-    for (i, g) in goals.iter().enumerate() {
-        position_to_goals.entry(&g.announcement.position).or_default().push(i);
+    let mut keyed: Vec<(DataPosition, usize)> = Vec::new();
+    let mut i = 0;
+    while i < goals.len() {
+        keyed.push((goals[i].announcement.position.clone(), i));
+        i += 1;
     }
+    // Sort the positions (breaking ties by original goal index). They are now in depth-first order.
+    keyed.sort_unstable();
 
-    // Sort the positions. They are now in depth first order.
-    let mut all_positions: Vec<(&DataPosition, Vec<usize>)> = position_to_goals.into_iter().collect();
-    all_positions.sort_unstable();
-
-    // Compute the partitions, finished when all positions are processed
-    let mut partitions = vec![];
-    let mut p_index = 0; // position index
-    while p_index < all_positions.len() {
-        // Start the partition with a position
-        let (p, indices) = &all_positions[p_index];
-        let mut goals_in_partition = vec![];
-
-        // put the goals with position p in the partition
-        for i in indices {
-            goals_in_partition.push(goals[*i].clone());
+    // Compute the partitions, finished when all positions are processed.
+    // Every partition starts at its least position p; because `keyed` is sorted, once we find a
+    // position that is not comparable to p, all subsequent positions are also not comparable.
+    let mut partitions = Vec::new();
+    let mut k = 0;
+    while k < keyed.len() {
+        let first = k;
+        let mut goals_in_partition = Vec::new();
+        while k < keyed.len() && MatchGoal::pos_comparable(&keyed[first].0, &keyed[k].0) {
+            goals_in_partition.push(goals[keyed[k].1].clone());
+            k += 1;
         }
-
-        // Go over the positions until we find a position that is not comparable to p
-        // Because all_positions is sorted we know that once we find a position that is not comparable
-        // all subsequent positions will also not be comparable.
-        // Moreover, all positions in the partition are related to p. p is the highest in the partition.
-        p_index += 1;
-        while p_index < all_positions.len() && MatchGoal::pos_comparable(p, all_positions[p_index].0) {
-            // Put the goals with position all_positions[p_index] in the partition
-            for i in &all_positions[p_index].1 {
-                goals_in_partition.push(goals[*i].clone());
-            }
-            p_index += 1;
-        }
-
         partitions.push(goals_in_partition);
     }
 
