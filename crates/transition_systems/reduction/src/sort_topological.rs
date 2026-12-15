@@ -155,52 +155,72 @@ where
 
 #[cfg(test)]
 mod tests {
-
-    use merc_io::DumpFiles;
+    use merc_lts::LTS;
+    use merc_lts::LabelIndex;
     use merc_lts::LabelledTransitionSystem;
+    use merc_lts::StateIndex;
+    use merc_lts::TransitionLabel;
     use merc_lts::random_lts;
-    use merc_lts::write_aut;
+    use merc_lts::reachability;
     use merc_utilities::random_test;
-    use rand::seq::SliceRandom;
     use test_log::test;
 
-    use super::LTS;
-    use super::StateIndex;
     use super::is_topologically_sorted;
     use super::sort_topological;
 
+    /// The transitions with a given label have a topological order iff they contain no cycle, besides self-loops.
     #[test]
     #[cfg_attr(miri, ignore)] // Test is too slow under miri
-    fn test_random_sort_topological_with_cycles() {
+    fn test_random_sort_topological() {
+        let mut num_of_cyclic = 0;
         random_test(100, |rng| {
-            let lts = random_lts::<String, _>(rng, 1000, 3);
-            if let Ok(order) = sort_topological(&lts, |_, _| true, false) {
-                assert!(is_topologically_sorted(&lts, |_, _| true, |i| order[i], false))
+            let lts = random_lts::<String, _>(rng, 20, 3);
+
+            for label in (0..lts.num_of_labels()).map(LabelIndex::new) {
+                let filter = |l: LabelIndex, _| l == label;
+                let cyclic = lts.iter_states().any(|s| {
+                    lts.outgoing_transitions(s).any(|t| {
+                        let mut reaches_source = false;
+                        if t.label == label && t.to != s {
+                            reachability(&lts, t.to, |l| l == label, |u| reaches_source |= u == s);
+                        }
+                        reaches_source
+                    })
+                });
+                num_of_cyclic += usize::from(cyclic);
+
+                for reverse in [false, true] {
+                    match sort_topological(&lts, filter, reverse) {
+                        Ok(order) => {
+                            assert!(!cyclic, "a cycle of {label} transitions has no order");
+                            assert!(is_topologically_sorted(&lts, filter, |i| order[i], reverse));
+                        }
+                        Err(_) => assert!(cyclic, "the {label} transitions are acyclic"),
+                    }
+                }
             }
         });
+        assert!((1..300).contains(&num_of_cyclic), "cycles must occur, but not always");
     }
 
     #[test]
-    #[cfg_attr(miri, ignore)] // Test is too slow under miri
-    fn test_random_reorder_states() {
-        random_test(100, |rng| {
-            let files = DumpFiles::new("test_random_reorder_states");
+    fn test_sort_topological_cycle() {
+        let transitions = [(0, 2), (2, 1), (1, 1), (1, 0)]
+            .map(|(from, to)| (StateIndex::new(from), LabelIndex::new(0), StateIndex::new(to)));
+        let lts = |transitions: &[(StateIndex, LabelIndex, StateIndex)]| {
+            LabelledTransitionSystem::new(
+                StateIndex::new(0),
+                Some(3),
+                || transitions.iter().copied(),
+                vec![String::tau_label()],
+            )
+        };
 
-            let lts = random_lts::<String, _>(rng, 1000, 3);
-            files.dump("input.aut", |f| write_aut(f, &lts)).unwrap();
+        assert!(sort_topological(&lts(&transitions), |_, _| true, false).is_err());
 
-            // Generate a random permutation.
-            let mut rng = rand::rng();
-            let order: Vec<StateIndex> = {
-                let mut order: Vec<StateIndex> = (0..lts.num_of_states()).map(StateIndex::new).collect();
-                order.shuffle(&mut rng);
-                order
-            };
-
-            let new_lts = LabelledTransitionSystem::new_from_permutation(lts.clone(), |i| order[i]);
-            files.dump("reordered.aut", |f| write_aut(f, &new_lts)).unwrap();
-
-            assert_eq!(new_lts.num_of_labels(), lts.num_of_labels());
-        });
+        // Without the last transition only the self-loop remains, which is ignored.
+        let order = |reverse| sort_topological(&lts(&transitions[..3]), |_, _| true, reverse).unwrap();
+        assert_eq!(order(false), [0, 2, 1].map(StateIndex::new));
+        assert_eq!(order(true), [2, 0, 1].map(StateIndex::new));
     }
 }

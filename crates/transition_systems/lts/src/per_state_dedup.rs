@@ -177,13 +177,13 @@ impl<L: TransitionLabel> ExactSizeIterator for DedupTransitions<'_, L> {}
 
 #[cfg(test)]
 mod tests {
-    use itertools::Itertools;
+    use std::collections::BTreeSet;
+
     use rand::RngExt;
 
     use merc_utilities::random_test;
 
     use crate::LTS;
-    use crate::LabelIndex;
     use crate::LabelledTransitionSystem;
     use crate::LtsBuilder;
     use crate::LtsBuilderMem;
@@ -192,16 +192,16 @@ mod tests {
     use crate::TransitionLabel;
 
     /// Collects `(from, label, to)` for every transition in `lts`, in no particular order.
-    fn all_transitions<L: TransitionLabel>(
-        lts: &LabelledTransitionSystem<L>,
-    ) -> Vec<(StateIndex, LabelIndex, StateIndex)> {
+    fn all_transitions<L: TransitionLabel>(lts: &LabelledTransitionSystem<L>) -> Vec<(StateIndex, &L, StateIndex)> {
         lts.iter_states()
-            .flat_map(|state| lts.outgoing_transitions(state).map(move |t| (state, t.label, t.to)))
+            .flat_map(|state| {
+                lts.outgoing_transitions(state)
+                    .map(move |t| (state, &lts.labels()[t.label], t.to))
+            })
             .collect()
     }
 
     #[test]
-    #[cfg_attr(miri, ignore)] // Test is too slow under miri
     fn test_per_state_dedup_removes_within_state_duplicates() {
         let labels = vec!["a".to_string(), "b".to_string()];
         let mut inner = LtsBuilderMem::new(labels.clone(), Vec::new());
@@ -236,9 +236,16 @@ mod tests {
 
         let result = inner.finish(StateIndex::new(0), false);
 
+        let b = &labels[1];
+        let mut transitions = all_transitions(&result);
+        transitions.sort();
         assert_eq!(
-            all_transitions(&result).len(),
-            3,
+            transitions,
+            [
+                (StateIndex::new(0), b, StateIndex::new(1)),
+                (StateIndex::new(0), b, StateIndex::new(2)),
+                (StateIndex::new(1), b, StateIndex::new(1)),
+            ],
             "the repeated (0, b, 1) transition must be removed, but not the unrelated (1, b, 1)"
         );
     }
@@ -250,18 +257,20 @@ mod tests {
             let labels = vec!["a".to_string(), "b".to_string(), "c".to_string()];
             let mut inner = LtsBuilderMem::new(labels.clone(), Vec::new());
             let mut dedup = PerStateDedup::new();
+            let mut expected = BTreeSet::new();
 
             // Add every state's transitions consecutively, as `PerStateDedup` requires, with
             // deliberate repeats within each state to exercise the deduplication itself.
             for from in 0..10 {
                 for _ in 0..rng.random_range(0..8) {
-                    let label = LabelIndex::new(rng.random_range(0..2));
+                    let label = &labels[rng.random_range(0..labels.len())];
                     let to = StateIndex::new(rng.random_range(0..10));
                     dedup
-                        .add(StateIndex::new(from), &labels[label], to, |from, label, to| {
+                        .add(StateIndex::new(from), label, to, |from, label, to| {
                             inner.add_transition(from, label, to)
                         })
                         .unwrap();
+                    expected.insert((StateIndex::new(from), label, to));
                 }
             }
             dedup
@@ -270,10 +279,9 @@ mod tests {
 
             let result = inner.finish(StateIndex::new(0), false);
 
-            assert!(
-                all_transitions(&result).iter().all_unique(),
-                "Transitions should be unique after going through PerStateDedup"
-            );
+            let transitions = all_transitions(&result);
+            assert_eq!(transitions.len(), expected.len(), "no transition may remain duplicated");
+            assert_eq!(BTreeSet::from_iter(transitions), expected);
         });
     }
 }

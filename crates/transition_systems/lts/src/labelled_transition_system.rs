@@ -721,6 +721,7 @@ pub(crate) fn check_equivalent<L: LTS, R: LTS<Label = L::Label>>(lts: &L, lts_re
         println!("Label {} mapped to {:?}", i, m);
     }
 
+    assert_eq!(lts.initial_state_index(), lts_read.initial_state_index());
     assert_eq!(lts.num_of_transitions(), lts_read.num_of_transitions());
 
     // Check that all the outgoing transitions are the same.
@@ -747,14 +748,19 @@ pub(crate) fn check_equivalent<L: LTS, R: LTS<Label = L::Label>>(lts: &L, lts_re
 
 #[cfg(test)]
 mod tests {
+    use std::collections::BTreeSet;
+
     use rand::RngExt;
+    use rand::seq::SliceRandom;
 
     use merc_io::DumpFiles;
     use merc_utilities::random_test;
 
     use crate::LTS;
+    use crate::LabelledTransitionSystem;
     use crate::LtsBuilder;
     use crate::LtsBuilderMem;
+    use crate::StateIndex;
     use crate::TransitionLabel;
     use crate::labelled_transition_system::check_equivalent;
     use crate::num_reachable_states;
@@ -830,5 +836,69 @@ mod tests {
             check_equivalent(&expected, &result);
             assert!(result.labels()[1..].iter().all(|label| !hidden.contains(label)));
         });
+    }
+
+    /// The merged LTS consists of the left LTS, followed by the right LTS with its states shifted.
+    #[test]
+    #[cfg_attr(miri, ignore)] // Miri is too slow
+    fn test_random_merge_disjoint() {
+        random_test(100, |rng| {
+            // The right LTS has labels that the left one does not have.
+            let left = random_lts::<String, _>(rng, 100, 5);
+            let right = random_lts::<String, _>(rng, 100, 8);
+            let shift = |state: StateIndex| StateIndex::new(left.num_of_states() + state.value());
+
+            let (merged, right_initial) = left.clone().merge_disjoint(&right);
+
+            merged.assert_valid();
+            assert_eq!(merged.num_of_states(), left.num_of_states() + right.num_of_states());
+            assert_eq!(
+                merged.num_of_transitions(),
+                left.num_of_transitions() + right.num_of_transitions()
+            );
+            assert_eq!(merged.initial_state_index(), left.initial_state_index());
+            assert_eq!(right_initial, shift(right.initial_state_index()));
+            for state in left.iter_states() {
+                assert_eq!(outgoing(&merged, state, |s| s), outgoing(&left, state, |s| s));
+            }
+            for state in right.iter_states() {
+                assert_eq!(outgoing(&merged, shift(state), |s| s), outgoing(&right, state, shift));
+            }
+        });
+    }
+
+    /// Permuting the states moves the initial state and the transitions along.
+    #[test]
+    #[cfg_attr(miri, ignore)] // Miri is too slow
+    fn test_random_new_from_permutation() {
+        random_test(100, |rng| {
+            let lts = random_lts::<String, _>(rng, 100, 3);
+            let mut permutation: Vec<StateIndex> = lts.iter_states().collect();
+            permutation.shuffle(rng);
+
+            let permuted = LabelledTransitionSystem::new_from_permutation(lts.clone(), |s| permutation[s]);
+
+            permuted.assert_valid();
+            assert_eq!(permuted.num_of_states(), lts.num_of_states());
+            assert_eq!(permuted.num_of_transitions(), lts.num_of_transitions());
+            assert_eq!(permuted.initial_state_index(), permutation[lts.initial_state_index()]);
+            for state in lts.iter_states() {
+                assert_eq!(
+                    outgoing(&permuted, permutation[state], |s| s),
+                    outgoing(&lts, state, |s| permutation[s])
+                );
+            }
+        });
+    }
+
+    /// Returns the labels and targets of the outgoing transitions of `state`, with `map` applied to the targets.
+    fn outgoing<L: LTS, F: Fn(StateIndex) -> StateIndex>(
+        lts: &L,
+        state: StateIndex,
+        map: F,
+    ) -> BTreeSet<(L::Label, StateIndex)> {
+        lts.outgoing_transitions(state)
+            .map(|t| (lts.labels()[t.label].clone(), map(t.to)))
+            .collect()
     }
 }

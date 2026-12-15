@@ -67,18 +67,6 @@ impl MarkedBlockPartition {
     pub(crate) fn iter_block(&self, block_index: BlockIndex) -> BlockIter<'_> {
         self.partition.iter_block(block_index)
     }
-
-    /// Returns an iterator over all blocks in the partition.
-    #[allow(dead_code)]
-    pub(crate) fn iter(&self) -> impl Iterator<Item = &Block<bool>> {
-        self.partition.iter()
-    }
-
-    /// Returns an iterator over all blocks in the partition.
-    #[allow(dead_code)]
-    pub(crate) fn iter_mut(&mut self) -> impl Iterator<Item = &mut Block<bool>> {
-        self.partition.iter_mut()
-    }
 }
 
 impl fmt::Display for MarkedBlockPartition {

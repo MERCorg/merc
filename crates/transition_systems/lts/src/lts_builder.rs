@@ -554,13 +554,13 @@ impl<Label: TransitionLabel> fmt::Debug for LtsBuilderMem<Label> {
 
 #[cfg(test)]
 mod tests {
-    use itertools::Itertools;
+    use std::collections::BTreeSet;
+
     use rand::RngExt;
 
     use merc_utilities::random_test;
 
     use crate::LTS;
-    use crate::LabelIndex;
     use crate::LtsAction;
     use crate::LtsBuilder;
     use crate::LtsBuilderMem;
@@ -663,21 +663,29 @@ mod tests {
         random_test(100, |rng| {
             let labels = vec!["a".to_string(), "b".to_string(), "c".to_string()];
             let mut builder = LtsBuilderMem::new(labels.clone(), Vec::new());
+            let mut expected = BTreeSet::new();
 
-            for _ in 0..rng.random_range(0..10) {
-                let from = StateIndex::new(rng.random_range(0..10));
-                let label = LabelIndex::new(rng.random_range(0..2));
-                let to = StateIndex::new(rng.random_range(0..10));
-                builder.add_transition(from, &labels[label], to).unwrap();
+            for _ in 0..rng.random_range(0..30) {
+                let from = StateIndex::new(rng.random_range(0..5));
+                let label = &labels[rng.random_range(0..labels.len())];
+                let to = StateIndex::new(rng.random_range(0..5));
+                builder.add_transition(from, label, to).unwrap();
+                expected.insert((from, label, to));
             }
 
-            builder.remove_duplicates();
+            builder.require_num_of_states(5);
 
-            let transitions = builder.iter().collect::<Vec<_>>();
-            debug_assert!(
-                transitions.iter().all_unique(),
-                "Transitions should be unique after removing duplicates"
-            );
+            let lts = &builder.finish(StateIndex::new(0), true);
+            let transitions: Vec<_> = lts
+                .iter_states()
+                .flat_map(|state| {
+                    lts.outgoing_transitions(state)
+                        .map(move |t| (state, &lts.labels()[t.label], t.to))
+                })
+                .collect();
+            assert_eq!(lts.num_of_states(), 5);
+            assert_eq!(transitions.len(), expected.len(), "no transition may remain duplicated");
+            assert_eq!(BTreeSet::from_iter(transitions), expected);
         });
     }
 }

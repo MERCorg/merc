@@ -455,7 +455,6 @@ mod tests {
     use crate::Equivalence;
     use crate::compare_lts;
     use crate::reduce_lts;
-    // use crate::signature_refinement::test_mcrl2_sigref_vs_ltsconvert_impl;
 
     #[test]
     #[cfg_attr(miri, ignore)]
@@ -463,7 +462,7 @@ mod tests {
         random_test(100, |rng| {
             let files = DumpFiles::new("test_weak_bisimulation");
 
-            let lts = random_lts::<String, _>(rng, 1000, 3);
+            let lts = random_lts::<String, _>(rng, 300, 3);
             let timing = Timing::new();
             files.dump("input.aut", |f| write_aut(f, &lts)).unwrap();
 

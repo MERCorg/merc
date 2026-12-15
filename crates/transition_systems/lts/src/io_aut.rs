@@ -231,6 +231,8 @@ impl TransitionLabel for String {
 
 #[cfg(test)]
 mod tests {
+    use std::collections::BTreeSet;
+
     use merc_utilities::random_test;
     use test_log::test;
 
@@ -246,6 +248,7 @@ mod tests {
         let lts = read_aut(file.as_bytes()).unwrap();
 
         assert_eq!(lts.initial_state_index().value(), 0);
+        assert_eq!(lts.num_of_states(), 74);
         assert_eq!(lts.num_of_transitions(), 92);
     }
 
@@ -270,20 +273,20 @@ mod tests {
     #[test]
     fn test_lts_failure() {
         let wrong_header = "
-        des (0,2,                                     
+        des (0,2,
             (0,\"r1(d1)\",1)
             (0,\"r1(d2)\",2)
         ";
 
-        debug_assert!(read_aut(wrong_header.as_bytes()).is_err());
+        assert!(read_aut(wrong_header.as_bytes()).is_err());
 
         let wrong_transition = "
-        des (0,2,3)                           
+        des (0,2,3)
             (0,\"r1(d1),1)
             (0,\"r1(d2)\",2)
         ";
 
-        debug_assert!(read_aut(wrong_transition.as_bytes()).is_err());
+        assert!(read_aut(wrong_transition.as_bytes()).is_err());
     }
 
     #[test]
@@ -307,9 +310,9 @@ mod tests {
 
         let lts = read_aut(&buffer[0..]).unwrap();
 
-        assert!(lts.num_of_states() == lts_original.num_of_states());
-        assert!(lts.num_of_labels() == lts_original.num_of_labels());
-        assert!(lts.num_of_transitions() == lts_original.num_of_transitions());
+        assert_eq!(lts.num_of_states(), lts_original.num_of_states());
+        assert_eq!(lts.num_of_labels(), lts_original.num_of_labels());
+        crate::check_equivalent(&lts_original, &lts);
     }
 
     #[test]
@@ -325,5 +328,23 @@ mod tests {
 
             crate::check_equivalent(&lts, &result_lts);
         })
+    }
+
+    #[test]
+    fn test_reading_aut_small() {
+        let file = "des (1, 3, 3)\n(0,\"a\",1)\n(1,\"tau\",2)\n(1,\"b\",0)\n";
+
+        let lts = &read_aut(file.as_bytes()).unwrap();
+
+        assert_eq!(lts.initial_state_index().value(), 1);
+        assert_eq!(lts.num_of_states(), 3);
+        let transitions: BTreeSet<_> = lts
+            .iter_states()
+            .flat_map(|state| {
+                lts.outgoing_transitions(state)
+                    .map(move |t| (state.value(), lts.labels()[t.label].as_str(), t.to.value()))
+            })
+            .collect();
+        assert_eq!(transitions, BTreeSet::from([(0, "a", 1), (1, "tau", 2), (1, "b", 0)]));
     }
 }

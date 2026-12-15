@@ -80,30 +80,6 @@ impl<K: Eq + Hash, V: Clone + Ord> Default for Antichain<K, V> {
     }
 }
 
-impl<K, V: fmt::Debug + Ord> Antichain<K, V> {
-    /// Checks the internal consistency of the antichain invariant.
-    #[cfg(test)]
-    fn check_consistency(&self) {
-        for values in self.storage.values() {
-            for i in values.iter() {
-                for j in values.iter() {
-                    if i == j {
-                        // Ignore identical entries
-                        continue;
-                    }
-
-                    assert!(
-                        !i.is_subset(j) && !j.is_subset(i),
-                        "Antichain invariant violated: {:?} and {:?} are comparable.",
-                        i,
-                        j
-                    );
-                }
-            }
-        }
-    }
-}
-
 /// Represents the antichain data structure used in the refinement checks.
 pub trait AC<K: Eq + Hash, V: Clone + Ord> {
     /// Inserts `(key, value)` into the antichain.
@@ -174,6 +150,7 @@ impl<T: fmt::Debug, U: fmt::Debug> fmt::Debug for Antichain<T, U> {
 
 #[cfg(test)]
 mod tests {
+    use merc_collections::VecSet;
     use merc_collections::vecset;
     use merc_utilities::random_test;
     use rand::RngExt;
@@ -185,53 +162,51 @@ mod tests {
     fn test_antichain() {
         let mut antichain: Antichain<u32, u32> = Antichain::new();
 
-        let inserted = antichain.insert(1, vecset![2, 3]);
-        assert!(inserted);
+        assert!(antichain.insert(1, vecset![2, 3]));
+        assert!(!antichain.insert(1, vecset![2, 3, 6]), "a superset is not inserted");
+        assert!(antichain.insert(1, vecset![2]), "a subset replaces its supersets");
+        assert!(antichain.insert(1, vecset![5, 6]), "an incomparable set is added");
+        assert!(antichain.insert(2, vecset![2, 3]), "keys are independent");
 
-        println!("{:?}", antichain);
-
-        let inserted = antichain.insert(1, vecset![2, 3, 6]);
-        assert!(
-            !inserted,
-            "The pair (1, {{2,3,6}}) should not be inserted in {:?}.",
-            antichain
+        assert_eq!(
+            contents(&antichain),
+            [(1, vecset![2]), (1, vecset![5, 6]), (2, vecset![2, 3])]
         );
-
-        let inserted = antichain.insert(1, vecset![2]);
-        assert!(
-            inserted,
-            "The pair (1, {{2}}) should overwrite (1, {{2, 3}}) in {:?}.",
-            antichain
-        );
-
-        let inserted = antichain.insert(1, vecset![5, 6]);
-        assert!(
-            inserted,
-            "The pair (1, {{5, 6}}) should be inserted since it is incomparable to existing pairs in {:?}.",
-            antichain
-        );
+        assert!(antichain.contains_subset(&1, &vecset![2, 7]));
+        assert!(!antichain.contains_subset(&1, &vecset![5, 7]));
+        assert!(antichain.contains_superset(&1, &vecset![5]));
+        assert!(!antichain.contains_superset(&2, &vecset![4]));
     }
 
+    /// The antichain holds exactly the minimal inserted sets per key, and `insert` returns true iff no subset of the
+    /// value was inserted before.
     #[test]
     #[cfg_attr(miri, ignore)] // Test is too slow under miri
     fn test_random_antichain() {
         random_test(100, |rng| {
             let mut antichain: Antichain<u32, u32> = Antichain::new();
+            let mut inserted: Vec<(u32, VecSet<u32>)> = Vec::new();
 
-            // Insert random pairs into the antichain.
             for _ in 0..50 {
-                let key = rng.random_range(0..10);
-                let set_size = rng.random_range(1..5);
+                let key = rng.random_range(0..5);
                 let mut value = vecset![];
-
-                for _ in 0..set_size {
-                    value.insert(rng.random_range(0..20));
+                for _ in 0..rng.random_range(0..5) {
+                    value.insert(rng.random_range(0..8));
                 }
 
-                antichain.insert(key, value);
-            }
+                let dominated = inserted.iter().any(|(k, v)| *k == key && v.is_subset(&value));
+                assert_eq!(antichain.insert(key, value.clone()), !dominated);
+                inserted.push((key, value));
 
-            antichain.check_consistency();
+                let mut minimal: Vec<(u32, VecSet<u32>)> = inserted
+                    .iter()
+                    .filter(|(k, v)| !inserted.iter().any(|(l, w)| k == l && w != v && w.is_subset(v)))
+                    .cloned()
+                    .collect();
+                minimal.sort();
+                minimal.dedup();
+                assert_eq!(contents(&antichain), minimal);
+            }
         })
     }
 
@@ -257,5 +232,12 @@ mod tests {
         );
         // Verify that iter yields exactly as many items as len() reports.
         assert_eq!(antichain.iter().count(), antichain.len());
+    }
+
+    /// Returns the sorted pairs of the antichain.
+    fn contents(antichain: &Antichain<u32, u32>) -> Vec<(u32, VecSet<u32>)> {
+        let mut result: Vec<_> = antichain.iter().map(|(key, value)| (*key, value.clone())).collect();
+        result.sort();
+        result
     }
 }

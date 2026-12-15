@@ -641,9 +641,11 @@ mod tests {
 
     #[test]
     fn round_trips_an_untimed_multi_action() {
-        let multi_action = LtsMultiAction::new(VecBag::singleton(LtsAction::new("a".to_string(), vec![], vec![])));
-        let term = multi_action.to_mcrl2_aterm().unwrap();
-        let back = LtsMultiAction::from_mcrl2_aterm(term).unwrap();
-        assert_eq!(back, multi_action);
+        let a = LtsMultiAction::new(VecBag::singleton(LtsAction::new("a".to_string(), vec![], vec![])));
+        for multi_action in [a, LtsMultiAction::tau_label()] {
+            let term = multi_action.to_mcrl2_aterm().unwrap();
+            let back = LtsMultiAction::from_mcrl2_aterm(term).unwrap();
+            assert_eq!(back, multi_action);
+        }
     }
 }

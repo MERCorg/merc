@@ -95,3 +95,86 @@ where
 
     builder.finish(StateIndex::new(0), false)
 }
+
+#[cfg(test)]
+mod tests {
+    use std::collections::BTreeSet;
+
+    use merc_utilities::random_test;
+
+    use crate::LTS;
+    use crate::LabelIndex;
+    use crate::StateIndex;
+    use crate::random_lts;
+    use crate::reachability;
+    use crate::reachable_lts;
+
+    /// `reachability` visits exactly the states that are reachable by accepted transitions, each of them once.
+    #[test]
+    #[cfg_attr(miri, ignore)] // Test is too slow under miri
+    fn test_random_reachability() {
+        random_test(100, |rng| {
+            let lts = random_lts::<String, _>(rng, 50, 3);
+            let filter = |label: LabelIndex| lts.labels()[label] != "a";
+
+            for state in lts.iter_states() {
+                let mut visited = Vec::new();
+                reachability(&lts, state, filter, |s| visited.push(s));
+
+                let expected = naive_reachable(&lts, state, filter);
+                assert_eq!(visited.len(), expected.len(), "every state is visited once");
+                assert_eq!(BTreeSet::from_iter(visited), expected);
+            }
+        });
+    }
+
+    /// `reachable_lts` is the part of the LTS that the initial state reaches, with its states numbered in the order
+    /// in which `reachability` visits them.
+    #[test]
+    #[cfg_attr(miri, ignore)] // Test is too slow under miri
+    fn test_random_reachable_lts() {
+        random_test(100, |rng| {
+            let lts = random_lts::<String, _>(rng, 50, 3);
+            let mut order = Vec::new();
+            reachability(&lts, lts.initial_state_index(), |_| true, |s| order.push(s));
+
+            let result = reachable_lts(&lts);
+
+            assert_eq!(result.initial_state_index(), StateIndex::new(0));
+            assert_eq!(result.num_of_states(), order.len());
+            for state in result.iter_states() {
+                let actual: BTreeSet<_> = result
+                    .outgoing_transitions(state)
+                    .map(|t| (&result.labels()[t.label], order[t.to]))
+                    .collect();
+                let expected: BTreeSet<_> = lts
+                    .outgoing_transitions(order[state])
+                    .map(|t| (&lts.labels()[t.label], t.to))
+                    .collect();
+                assert_eq!(actual, expected);
+            }
+        });
+    }
+
+    /// Returns the states that `state` reaches by transitions that `filter` accepts, as the least fixpoint.
+    fn naive_reachable<L: LTS, F: Fn(LabelIndex) -> bool>(
+        lts: &L,
+        state: StateIndex,
+        filter: F,
+    ) -> BTreeSet<StateIndex> {
+        let mut reachable = BTreeSet::from([state]);
+        loop {
+            let successors: Vec<_> = reachable
+                .iter()
+                .flat_map(|s| lts.outgoing_transitions(*s))
+                .filter(|t| filter(t.label))
+                .map(|t| t.to)
+                .collect();
+            let size = reachable.len();
+            reachable.extend(successors);
+            if reachable.len() == size {
+                return reachable;
+            }
+        }
+    }
+}

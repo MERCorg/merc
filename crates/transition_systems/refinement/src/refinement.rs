@@ -310,7 +310,7 @@ mod tests {
         );
     }
 
-    /// Compares our approach to the one implemented in mCRL2's ltscompare
+    /// Compares our approach to the one implemented in mCRL2's `ltscompare`
     fn test_mcrl2_ltscompare_refinement(name: &str, refinement: RefinementType, argument: &str) {
         let Ok(mcrl2_path) = std::env::var("MCRL2_PATH") else {
             println!("Skipping test: MCRL2_PATH not set");
@@ -340,7 +340,6 @@ mod tests {
                 .dump("spec.aut", |writer| write_mcrl2_aut(writer, &spec_lts))
                 .unwrap();
 
-            // Reduce the LTS using ltsconvert with branching bisimulation.
             let process = Command::new(&ltscompare)
                 .arg(format!("-p{}", argument))
                 .arg(&impl_path)
@@ -369,7 +368,7 @@ mod tests {
             // Check that the result is the same.
             assert_eq!(
                 expected_result, result,
-                "Mismatch between ltsconvert and our implementation"
+                "Mismatch between ltscompare and our implementation"
             );
         });
     }
