@@ -95,31 +95,21 @@ impl PrintExpr for RegFrmKind {
 /// write only the parentheses that the grouping requires, and
 /// otherwise puts parentheses around every operator.
 fn write_reg_frm(f: &mut fmt::Formatter, expr: &RegFrm, precedence: bool) -> fmt::Result {
-    let postfix = |f: &mut fmt::Formatter, body: &RegFrm, op: &str| {
-        let show = Show { expr: body, precedence };
-        if !precedence {
-            return write!(f, "({show}){op}");
-        }
-        // The grammar allows one postfix operator per operand.
-        if matches!(body.node, RegFrmKind::Iteration(_) | RegFrmKind::Plus(_)) {
-            write!(f, "({show})")?;
-        } else {
-            write_operand(f, body, expr.fixity().level(), true, true, precedence)?;
-        }
-        write!(f, "{op}")
-    };
-
+    let level = expr.fixity().level();
     match &expr.node {
-        RegFrmKind::Action(action) => write!(
-            f,
-            "{}",
-            Show {
-                expr: action,
-                precedence
+        RegFrmKind::Action(action) => write!(f, "{}", Show::new(action, precedence)),
+        RegFrmKind::Iteration(body) | RegFrmKind::Plus(body) => {
+            // The grammar allows one postfix operator per operand.
+            if !precedence || matches!(body.node, RegFrmKind::Iteration(_) | RegFrmKind::Plus(_)) {
+                write!(f, "({})", Show::new(body, precedence))?;
+            } else {
+                write_operand(f, body, level, true, true, precedence)?;
             }
-        ),
-        RegFrmKind::Iteration(body) => postfix(f, body, "*"),
-        RegFrmKind::Plus(body) => postfix(f, body, "+"),
+            match &expr.node {
+                RegFrmKind::Plus(_) => write!(f, "+"),
+                _ => write!(f, "*"),
+            }
+        }
         RegFrmKind::Choice { lhs, rhs } => write_infix(f, expr, lhs, "+", rhs, precedence),
         RegFrmKind::Sequence { lhs, rhs } => write_infix(f, expr, lhs, ".", rhs, precedence),
     }

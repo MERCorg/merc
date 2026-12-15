@@ -124,14 +124,7 @@ fn write_pbes(f: &mut fmt::Formatter, expr: &PbesExpr, precedence: bool) -> fmt:
             write!(f, "!")?;
             write_operand(f, operand, level, true, false, precedence)
         }
-        PbesExprKind::Negation(operand) => write!(
-            f,
-            "(! {})",
-            Show {
-                expr: operand,
-                precedence
-            }
-        ),
+        PbesExprKind::Negation(operand) => write!(f, "(! {})", Show::new(operand, precedence)),
         PbesExprKind::Binary { op, lhs, rhs } => write_infix(f, expr, lhs, op, rhs, precedence),
         PbesExprKind::Quantifier {
             quantifier,
@@ -150,18 +143,10 @@ fn write_pbes(f: &mut fmt::Formatter, expr: &PbesExpr, precedence: bool) -> fmt:
             "({} {} . {})",
             quantifier,
             variables.iter().format(", "),
-            Show { expr: body, precedence }
+            Show::new(body, precedence)
         ),
         PbesExprKind::DataValExpr(data_expr) => {
-            write!(
-                f,
-                "{}({})",
-                Keyword::Val,
-                Show {
-                    expr: data_expr,
-                    precedence
-                }
-            )
+            write!(f, "{}({})", Keyword::Val, Show::new(data_expr, precedence))
         }
     }
 }

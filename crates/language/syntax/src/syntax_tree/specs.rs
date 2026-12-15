@@ -548,7 +548,7 @@ pub(crate) fn write_prop_var_inst(f: &mut fmt::Formatter, instance: &PropVarInst
             instance
                 .arguments
                 .iter()
-                .map(|expr| Show { expr, precedence })
+                .map(|expr| Show::new(expr, precedence))
                 .format(", ")
         )
     }
@@ -686,7 +686,7 @@ pub(crate) fn write_multi_action(f: &mut fmt::Formatter, multi_action: &MultiAct
                 f(&format_args!(
                     "{}({})",
                     action.id,
-                    action.args.iter().map(|expr| Show { expr, precedence }).format(", ")
+                    action.args.iter().map(|expr| Show::new(expr, precedence)).format(", ")
                 ))
             }
         })

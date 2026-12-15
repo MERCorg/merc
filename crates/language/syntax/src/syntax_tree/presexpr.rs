@@ -159,19 +159,17 @@ impl PrintExpr for PresExprKind {
 /// write only the parentheses that the grouping requires, and
 /// otherwise puts parentheses around every operator.
 fn write_pres(f: &mut fmt::Formatter, expr: &PresExpr, precedence: bool) -> fmt::Result {
-    let data = |expr| Show { expr, precedence };
-    let pres = |expr| Show { expr, precedence };
     let level = expr.fixity().level();
     match &expr.node {
         PresExprKind::True => write!(f, "{}", Keyword::True),
         PresExprKind::False => write!(f, "{}", Keyword::False),
         PresExprKind::PropVarInst(instance) => write_prop_var_inst(f, instance, precedence),
-        PresExprKind::DataValExpr(data_expr) => write!(f, "{}({})", Keyword::Val, data(data_expr)),
+        PresExprKind::DataValExpr(data_expr) => write!(f, "{}({})", Keyword::Val, Show::new(data_expr, precedence)),
         PresExprKind::Negation(operand) if precedence => {
             write!(f, "-")?;
             write_operand(f, operand, level, true, false, precedence)
         }
-        PresExprKind::Negation(operand) => write!(f, "(- {})", pres(operand)),
+        PresExprKind::Negation(operand) => write!(f, "(- {})", Show::new(operand, precedence)),
         PresExprKind::Binary { op, lhs, rhs } => write_infix(f, expr, lhs, op, rhs, precedence),
         PresExprKind::Bound {
             op,
@@ -186,27 +184,45 @@ fn write_pres(f: &mut fmt::Formatter, expr: &PresExpr, precedence: bool) -> fmt:
             variables,
             expr: body,
         } => {
-            write!(f, "({} {} . {})", op, variables.iter().format(", "), pres(body))
+            write!(
+                f,
+                "({} {} . {})",
+                op,
+                variables.iter().format(", "),
+                Show::new(body, precedence)
+            )
         }
-        PresExprKind::Equal { eq, body } => write!(f, "{eq}({})", pres(body)),
+        PresExprKind::Equal { eq, body } => write!(f, "{eq}({})", Show::new(body, precedence)),
         PresExprKind::Condition {
             condition,
             lhs,
             then,
             else_,
-        } => write!(f, "{condition}({}, {}, {})", pres(lhs), pres(then), pres(else_)),
+        } => write!(
+            f,
+            "{condition}({}, {}, {})",
+            Show::new(lhs, precedence),
+            Show::new(then, precedence),
+            Show::new(else_, precedence)
+        ),
         PresExprKind::LeftConstantMultiply {
             constant,
             expr: operand,
         } if precedence => {
-            write!(f, "{}({}) * ", Keyword::Val, data(constant))?;
+            write!(f, "{}({}) * ", Keyword::Val, Show::new(constant, precedence))?;
             write_operand(f, operand, level, true, false, precedence)
         }
         PresExprKind::LeftConstantMultiply {
             constant,
             expr: operand,
         } => {
-            write!(f, "({}({}) * {})", Keyword::Val, data(constant), pres(operand))
+            write!(
+                f,
+                "({}({}) * {})",
+                Keyword::Val,
+                Show::new(constant, precedence),
+                Show::new(operand, precedence)
+            )
         }
         PresExprKind::RightConstantMultiply {
             expr: operand,
@@ -218,11 +234,11 @@ fn write_pres(f: &mut fmt::Formatter, expr: &PresExpr, precedence: bool) -> fmt:
             // An operand that starts with `val(..)` would be read as the constant of a
             // multiplication on the left.
             if starts_with_value(operand, precedence) {
-                write!(f, "({})", pres(operand))?;
+                write!(f, "({})", Show::new(operand, precedence))?;
             } else {
                 write_operand(f, operand, level, true, true, precedence)?;
             }
-            write!(f, " * {}({})", Keyword::Val, data(constant))?;
+            write!(f, " * {}({})", Keyword::Val, Show::new(constant, precedence))?;
             if !precedence {
                 write!(f, ")")?;
             }

@@ -353,10 +353,7 @@ pub(crate) fn write_operand<K: PrintExpr>(
     followed: bool,
     precedence: bool,
 ) -> fmt::Result {
-    let show = Show {
-        expr: operand,
-        precedence,
-    };
+    let show = Show::new(operand, precedence);
     if precedence && needs_parentheses(operand, level, tie, followed) {
         write!(f, "({show})")
     } else {
@@ -377,8 +374,8 @@ pub(crate) fn write_infix<K: PrintExpr>(
         return write!(
             f,
             "({} {op} {})",
-            Show { expr: lhs, precedence },
-            Show { expr: rhs, precedence }
+            Show::new(lhs, precedence),
+            Show::new(rhs, precedence)
         );
     }
 
@@ -408,23 +405,13 @@ struct RuleFixity {
 /// `map_primary` alone and never belongs in this table, or a level with both a prefix and an infix
 /// operator.
 fn build_pratt_parser(table: &[RuleFixity]) -> PrattParser<Rule> {
-    let max_level = table
-        .iter()
-        .map(|entry| match entry.fixity {
-            Fixity::Prefix(level) | Fixity::Postfix(level) | Fixity::Infix(level, _) => level,
-            Fixity::Primary => unreachable!("a primary rule never belongs in a *_OPERATORS table"),
-        })
-        .max()
-        .unwrap_or(0);
+    let max_level = table.iter().map(|entry| entry.fixity.level()).max().unwrap_or(0);
 
     let mut parser = PrattParser::new();
     for level in 0..=max_level {
         let level_ops = table
             .iter()
-            .filter(|entry| match entry.fixity {
-                Fixity::Prefix(l) | Fixity::Postfix(l) | Fixity::Infix(l, _) => l == level,
-                Fixity::Primary => false,
-            })
+            .filter(|entry| entry.fixity.level() == level)
             .map(|entry| match entry.fixity {
                 Fixity::Prefix(_) => Op::prefix(entry.rule),
                 Fixity::Postfix(_) => Op::postfix(entry.rule),

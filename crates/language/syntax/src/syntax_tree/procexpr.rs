@@ -176,8 +176,6 @@ impl PrintExpr for ProcessExprKind {
 /// write only the parentheses that the grouping requires, and
 /// otherwise puts parentheses around every operator.
 fn write_process(f: &mut fmt::Formatter, expr: &ProcessExpr, precedence: bool) -> fmt::Result {
-    let data = |expr| Show { expr, precedence };
-    let process = |expr| Show { expr, precedence };
     let level = expr.fixity().level();
 
     match &expr.node {
@@ -189,14 +187,19 @@ fn write_process(f: &mut fmt::Formatter, expr: &ProcessExpr, precedence: bool) -
             assignments.iter().format_with(", ", |assignment, f| f(&format_args!(
                 "{} = {}",
                 assignment.identifier,
-                data(&assignment.expr)
+                Show::new(&assignment.expr, precedence)
             )))
         ),
         ProcessExprKind::Action(identifier, data_exprs) => {
             if data_exprs.is_empty() {
                 write!(f, "{identifier}")
             } else {
-                write!(f, "{}({})", identifier, data_exprs.iter().map(data).format(", "))
+                write!(
+                    f,
+                    "{}({})",
+                    identifier,
+                    data_exprs.iter().map(|expr| Show::new(expr, precedence)).format(", ")
+                )
             }
         }
         ProcessExprKind::Delta => write!(f, "{}", Keyword::Delta),
@@ -211,7 +214,7 @@ fn write_process(f: &mut fmt::Formatter, expr: &ProcessExpr, precedence: bool) -
                 "({} {} . {})",
                 Bound::Sum,
                 variables.iter().format(", "),
-                process(operand)
+                Show::new(operand, precedence)
             )
         }
         ProcessExprKind::Dist {
@@ -224,7 +227,7 @@ fn write_process(f: &mut fmt::Formatter, expr: &ProcessExpr, precedence: bool) -
                 "{} {} [{}]. ",
                 Keyword::Dist,
                 variables.iter().format(", "),
-                data(distribution)
+                Show::new(distribution, precedence)
             )?;
             write_operand(f, operand, level, true, false, precedence)
         }
@@ -237,50 +240,54 @@ fn write_process(f: &mut fmt::Formatter, expr: &ProcessExpr, precedence: bool) -
             "({} {} [{}] . {})",
             Keyword::Dist,
             variables.iter().format(", "),
-            data(distribution),
-            process(operand)
+            Show::new(distribution, precedence),
+            Show::new(operand, precedence)
         ),
         ProcessExprKind::Binary { op, lhs, rhs } => write_infix(f, expr, lhs, op, rhs, precedence),
         // The grammar has no `hide` with an empty set; hiding no actions does not change the
         // operand.
-        ProcessExprKind::Hide { actions, operand } if actions.is_empty() => write!(f, "({})", process(operand)),
+        ProcessExprKind::Hide { actions, operand } if actions.is_empty() => {
+            write!(f, "({})", Show::new(operand, precedence))
+        }
         ProcessExprKind::Hide { actions, operand } => write!(
             f,
             "{}({{{}}}, {})",
             Keyword::Hide,
             actions.iter().format(", "),
-            process(operand)
+            Show::new(operand, precedence)
         ),
         ProcessExprKind::Rename { renames, operand } => write!(
             f,
             "{}({{{}}}, {})",
             Keyword::Rename,
             renames.iter().format(", "),
-            process(operand)
+            Show::new(operand, precedence)
         ),
         ProcessExprKind::Allow { actions, operand } => write!(
             f,
             "{}({{{}}}, {})",
             Keyword::Allow,
             actions.iter().format(", "),
-            process(operand)
+            Show::new(operand, precedence)
         ),
         // The grammar has no `block` with an empty set; blocking no actions does not change the
         // operand.
-        ProcessExprKind::Block { actions, operand } if actions.is_empty() => write!(f, "({})", process(operand)),
+        ProcessExprKind::Block { actions, operand } if actions.is_empty() => {
+            write!(f, "({})", Show::new(operand, precedence))
+        }
         ProcessExprKind::Block { actions, operand } => write!(
             f,
             "{}({{{}}}, {})",
             Keyword::Block,
             actions.iter().format(", "),
-            process(operand)
+            Show::new(operand, precedence)
         ),
         ProcessExprKind::Comm { comm, operand } => write!(
             f,
             "{}({{{}}}, {})",
             Keyword::Comm,
             comm.iter().format(", "),
-            process(operand)
+            Show::new(operand, precedence)
         ),
         ProcessExprKind::Condition { condition, then, else_ } if precedence => {
             // The condition is a `DataExprUnit`, and the then branch ends at the `<>` of the else
@@ -302,25 +309,35 @@ fn write_process(f: &mut fmt::Formatter, expr: &ProcessExpr, precedence: bool) -
                 write!(
                     f,
                     "({} -> ({}) <> ({}))",
-                    data(condition),
-                    process(then),
-                    process(else_)
+                    Show::new(condition, precedence),
+                    Show::new(then, precedence),
+                    Show::new(else_, precedence)
                 )
             } else {
-                write!(f, "({} -> ({}))", data(condition), process(then))
+                write!(
+                    f,
+                    "({} -> ({}))",
+                    Show::new(condition, precedence),
+                    Show::new(then, precedence)
+                )
             }
         }
         ProcessExprKind::At { expr: timed, operand } if precedence => {
             // The grammar allows one time stamp per operand, and the time stamp is a `DataExprUnit`.
             if matches!(timed.node, ProcessExprKind::At { .. }) {
-                write!(f, "({})", process(timed))?;
+                write!(f, "({})", Show::new(timed, precedence))?;
             } else {
                 write_operand(f, timed, level, true, true, precedence)?;
             }
             write!(f, "@")?;
             write_data_unit(f, operand, precedence)
         }
-        ProcessExprKind::At { expr: timed, operand } => write!(f, "(({})@({}))", process(timed), data(operand)),
+        ProcessExprKind::At { expr: timed, operand } => write!(
+            f,
+            "(({})@({}))",
+            Show::new(timed, precedence),
+            Show::new(operand, precedence)
+        ),
     }
 }
 

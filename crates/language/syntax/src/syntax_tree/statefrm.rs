@@ -240,34 +240,34 @@ fn starts_with_value(expr: &StateFrm, precedence: bool) -> bool {
 /// write only the parentheses that the grouping requires, and
 /// otherwise puts parentheses around every operator.
 fn write_state_frm(f: &mut fmt::Formatter, expr: &StateFrm, precedence: bool) -> fmt::Result {
-    let data = |expr| Show { expr, precedence };
-    let formula = |expr| Show { expr, precedence };
     let level = expr.fixity().level();
     match &expr.node {
         StateFrmKind::True => write!(f, "{}", Keyword::True),
         StateFrmKind::False => write!(f, "{}", Keyword::False),
-        StateFrmKind::DataValExpr(data_expr) => write!(f, "{}({})", Keyword::Val, data(data_expr)),
+        StateFrmKind::DataValExpr(data_expr) => write!(f, "{}({})", Keyword::Val, Show::new(data_expr, precedence)),
         StateFrmKind::Id(identifier, args) | StateFrmKind::Resolved(identifier, args, _) => {
             if args.is_empty() {
                 write!(f, "{}", identifier.node)
             } else {
-                write!(f, "{}({})", identifier.node, args.iter().map(data).format(", "))
+                write!(
+                    f,
+                    "{}({})",
+                    identifier.node,
+                    args.iter().map(|expr| Show::new(expr, precedence)).format(", ")
+                )
             }
         }
         StateFrmKind::Unary { op, expr: operand } if precedence => {
             write!(f, "{op}")?;
             write_operand(f, operand, level, true, false, precedence)
         }
-        StateFrmKind::Unary { op, expr: operand } => write!(f, "({op} {})", formula(operand)),
+        StateFrmKind::Unary { op, expr: operand } => write!(f, "({op} {})", Show::new(operand, precedence)),
         StateFrmKind::Modality {
             operator,
             formula: regular,
             expr: operand,
         } => {
-            let regular = Show {
-                expr: regular,
-                precedence,
-            };
+            let regular = Show::new(regular, precedence);
             match operator {
                 ModalityOperator::Box => write!(f, "[{regular}]")?,
                 ModalityOperator::Diamond => write!(f, "<{regular}>")?,
@@ -291,14 +291,20 @@ fn write_state_frm(f: &mut fmt::Formatter, expr: &StateFrm, precedence: bool) ->
             "({} {} . {})",
             quantifier,
             variables.iter().format(", "),
-            formula(body)
+            Show::new(body, precedence)
         ),
         StateFrmKind::Bound { bound, variables, body } if precedence => {
             write!(f, "{} {}. ", bound, variables.iter().format(", "))?;
             write_operand(f, body, level, true, false, precedence)
         }
         StateFrmKind::Bound { bound, variables, body } => {
-            write!(f, "({} {} . {})", bound, variables.iter().format(", "), formula(body))
+            write!(
+                f,
+                "({} {} . {})",
+                bound,
+                variables.iter().format(", "),
+                Show::new(body, precedence)
+            )
         }
         StateFrmKind::Binary { op, lhs, rhs } => write_infix(f, expr, lhs, op, rhs, precedence),
         StateFrmKind::FixedPoint {
@@ -315,19 +321,25 @@ fn write_state_frm(f: &mut fmt::Formatter, expr: &StateFrm, precedence: bool) ->
             operator,
             variable,
             body,
-        } => write!(f, "({operator} {variable} . {})", formula(body)),
+        } => write!(f, "({operator} {variable} . {})", Show::new(body, precedence)),
         // The grammar reads a full data expression after `@`, which would take in an operator
         // that follows, such as the `* val(..)` of a multiplication, so the whole is a unit.
-        StateFrmKind::Delay(Some(time)) => write!(f, "({}@({}))", Keyword::Delay, data(time)),
+        StateFrmKind::Delay(Some(time)) => write!(f, "({}@({}))", Keyword::Delay, Show::new(time, precedence)),
         StateFrmKind::Delay(None) => write!(f, "{}", Keyword::Delay),
-        StateFrmKind::Yaled(Some(time)) => write!(f, "({}@({}))", Keyword::Yaled, data(time)),
+        StateFrmKind::Yaled(Some(time)) => write!(f, "({}@({}))", Keyword::Yaled, Show::new(time, precedence)),
         StateFrmKind::Yaled(None) => write!(f, "{}", Keyword::Yaled),
         StateFrmKind::DataValExprLeftMult(value, operand) if precedence => {
-            write!(f, "{}({}) * ", Keyword::Val, data(value))?;
+            write!(f, "{}({}) * ", Keyword::Val, Show::new(value, precedence))?;
             write_operand(f, operand, level, true, false, precedence)
         }
         StateFrmKind::DataValExprLeftMult(value, operand) => {
-            write!(f, "({}({}) * {})", Keyword::Val, data(value), formula(operand))
+            write!(
+                f,
+                "({}({}) * {})",
+                Keyword::Val,
+                Show::new(value, precedence),
+                Show::new(operand, precedence)
+            )
         }
         StateFrmKind::DataValExprRightMult(operand, value) => {
             if !precedence {
@@ -336,11 +348,11 @@ fn write_state_frm(f: &mut fmt::Formatter, expr: &StateFrm, precedence: bool) ->
             // An operand that starts with `val(..)` would be read as the constant of a
             // multiplication on the left.
             if starts_with_value(operand, precedence) {
-                write!(f, "({})", formula(operand))?;
+                write!(f, "({})", Show::new(operand, precedence))?;
             } else {
                 write_operand(f, operand, level, true, true, precedence)?;
             }
-            write!(f, " * {}({})", Keyword::Val, data(value))?;
+            write!(f, " * {}({})", Keyword::Val, Show::new(value, precedence))?;
             if !precedence {
                 write!(f, ")")?;
             }
@@ -369,10 +381,7 @@ fn write_state_var_decl(f: &mut fmt::Formatter, decl: &StateVarDecl, precedence:
                 "{} : {} = {}",
                 argument.decl.identifier.node,
                 argument.decl.sort,
-                Show {
-                    expr: &argument.expr,
-                    precedence
-                }
+                Show::new(&argument.expr, precedence)
             )))
         )
     }

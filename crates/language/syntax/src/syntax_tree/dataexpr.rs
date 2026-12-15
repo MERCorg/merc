@@ -260,7 +260,7 @@ impl PrintExpr for DataExprKind {
 /// parentheses unless its printed text is such a unit; without, every operator carries its own
 /// parentheses already.
 pub(crate) fn write_data_unit(f: &mut fmt::Formatter, expr: &DataExpr, precedence: bool) -> fmt::Result {
-    let show = Show { expr, precedence };
+    let show = Show::new(expr, precedence);
     if precedence && !is_data_unit(expr) {
         write!(f, "({show})")
     } else {
@@ -292,10 +292,7 @@ fn is_data_unit(expr: &DataExpr) -> bool {
 /// write only the parentheses that the grouping requires, and
 /// otherwise puts parentheses around every operator.
 fn write_expression(f: &mut fmt::Formatter, expr: &DataExpr, precedence: bool) -> fmt::Result {
-    let operand = |f: &mut fmt::Formatter, operand, tie, followed| {
-        write_operand(f, operand, expr.fixity().level(), tie, followed, precedence)
-    };
-
+    let level = expr.fixity().level();
     match &expr.node {
         DataExprKind::EmptyList => write!(f, "[]"),
         DataExprKind::EmptyBag => write!(f, "{{:}}"),
@@ -303,39 +300,33 @@ fn write_expression(f: &mut fmt::Formatter, expr: &DataExpr, precedence: bool) -
         DataExprKind::List(expressions) => write!(
             f,
             "[{}]",
-            expressions.iter().map(|expr| Show { expr, precedence }).format(", ")
+            expressions.iter().map(|expr| Show::new(expr, precedence)).format(", ")
         ),
         DataExprKind::Bag(expressions) => write!(
             f,
             "{{ {} }}",
             expressions.iter().format_with(", ", |e, f| f(&format_args!(
                 "{}: {}",
-                Show {
-                    expr: &e.expr,
-                    precedence
-                },
-                Show {
-                    expr: &e.multiplicity,
-                    precedence
-                }
+                Show::new(&e.expr, precedence),
+                Show::new(&e.multiplicity, precedence)
             )))
         ),
         DataExprKind::Set(expressions) => write!(
             f,
             "{{ {} }}",
-            expressions.iter().map(|expr| Show { expr, precedence }).format(", ")
+            expressions.iter().map(|expr| Show::new(expr, precedence)).format(", ")
         ),
         DataExprKind::Id(identifier) | DataExprKind::Resolved(identifier, _) => write!(f, "{identifier}"),
         DataExprKind::Binary { op, lhs, rhs } => write_infix(f, expr, lhs, op, rhs, precedence),
         DataExprKind::Unary { op, expr } if precedence => {
             write!(f, "{op}")?;
-            operand(f, expr, true, false)
+            write_operand(f, expr, level, true, false, precedence)
         }
-        DataExprKind::Unary { op, expr } => write!(f, "({op} {})", Show { expr, precedence }),
+        DataExprKind::Unary { op, expr } => write!(f, "({op} {})", Show::new(expr, precedence)),
         DataExprKind::Bool(value) => write!(f, "{value}"),
         DataExprKind::Quantifier { op, variables, body } if precedence => {
             write!(f, "{} {}. ", op, variables.iter().format(", "))?;
-            operand(f, body, true, false)
+            write_operand(f, body, level, true, false, precedence)
         }
         DataExprKind::Quantifier { op, variables, body } => {
             write!(
@@ -343,60 +334,49 @@ fn write_expression(f: &mut fmt::Formatter, expr: &DataExpr, precedence: bool) -
                 "({} {} . {})",
                 op,
                 variables.iter().format(", "),
-                Show { expr: body, precedence }
+                Show::new(body, precedence)
             )
         }
         DataExprKind::Lambda { variables, body } if precedence => {
             write!(f, "{} {}. ", Keyword::Lambda, variables.iter().format(", "))?;
-            operand(f, body, true, false)
+            write_operand(f, body, level, true, false, precedence)
         }
         DataExprKind::Lambda { variables, body } => write!(
             f,
             "({} {} . {})",
             Keyword::Lambda,
             variables.iter().format(", "),
-            Show { expr: body, precedence }
+            Show::new(body, precedence)
         ),
         DataExprKind::Application { function, arguments } => {
-            operand(f, function, true, true)?;
+            write_operand(f, function, level, true, true, precedence)?;
             if !arguments.is_empty() {
                 write!(
                     f,
                     "({})",
-                    arguments.iter().map(|expr| Show { expr, precedence }).format(", ")
+                    arguments.iter().map(|expr| Show::new(expr, precedence)).format(", ")
                 )?;
             }
             Ok(())
         }
         DataExprKind::Number(value) => write!(f, "{value}"),
         DataExprKind::FunctionUpdate { expr, update } => {
-            operand(f, expr, true, true)?;
+            write_operand(f, expr, level, true, true, precedence)?;
             write!(
                 f,
                 "[{} -> {}]",
-                Show {
-                    expr: &update.expr,
-                    precedence
-                },
-                Show {
-                    expr: &update.update,
-                    precedence
-                }
+                Show::new(&update.expr, precedence),
+                Show::new(&update.update, precedence)
             )
         }
-        DataExprKind::SetBagComp { variable, predicate } => write!(
-            f,
-            "{{ {variable} | {} }}",
-            Show {
-                expr: predicate,
-                precedence
-            }
-        ),
+        DataExprKind::SetBagComp { variable, predicate } => {
+            write!(f, "{{ {variable} | {} }}", Show::new(predicate, precedence))
+        }
         DataExprKind::Whr { expr, assignments } => {
             if !precedence {
                 write!(f, "(")?;
             }
-            operand(f, expr, true, true)?;
+            write_operand(f, expr, level, true, true, precedence)?;
             write!(
                 f,
                 " {} {} {}",
@@ -404,10 +384,7 @@ fn write_expression(f: &mut fmt::Formatter, expr: &DataExpr, precedence: bool) -
                 assignments.iter().format_with(", ", |assignment, f| f(&format_args!(
                     "{} = {}",
                     assignment.identifier,
-                    Show {
-                        expr: &assignment.expr,
-                        precedence
-                    }
+                    Show::new(&assignment.expr, precedence)
                 ))),
                 Keyword::End
             )?;

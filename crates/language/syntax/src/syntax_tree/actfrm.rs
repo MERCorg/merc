@@ -127,12 +127,7 @@ fn write_act_frm(f: &mut fmt::Formatter, expr: &ActFrm, precedence: bool) -> fmt
         ActFrmKind::True => write!(f, "{}", Keyword::True),
         ActFrmKind::MultAct(action) => write_multi_action(f, action, precedence),
         ActFrmKind::Binary { op, lhs, rhs } => write_infix(f, expr, lhs, op, rhs, precedence),
-        ActFrmKind::DataExprVal(data_expr) => write!(
-            f,
-            "{}({})",
-            Keyword::Val,
-            Show::new(data_expr, precedence)
-        ),
+        ActFrmKind::DataExprVal(data_expr) => write!(f, "{}({})", Keyword::Val, Show::new(data_expr, precedence)),
         ActFrmKind::Quantifier {
             quantifier,
             variables,
