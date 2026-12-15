@@ -92,8 +92,7 @@ const ROOT_EMPTY: u64 = (1u64 << (64 - MAX_HEIGHT_BITS)) - 1;
 
 /// A handle to a single tree stored in a [`SequenceForest`].
 ///
-/// Handles are only meaningful for the forest that produced them and are
-/// invalidated by [`SequenceForest::clear`].
+/// Handles are only meaningful for the forest that produced them.
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
 pub(crate) struct Tree {
     /// Bits \[63:6\] hold the root node index; bits \[5:0\] hold the height.
@@ -156,7 +155,7 @@ impl Default for Tree {
 /// `[5, 7]` interpreted as child references.
 ///
 /// Nodes are never freed individually; the forest is append-only and reclaimed
-/// all at once with [`SequenceForest::clear`].
+/// all at once when it is dropped.
 pub(crate) struct SequenceForest<V, const N: usize = DEFAULT_BRANCHING, S = FxBuildHasher>
 where
     V: Copy,
@@ -266,14 +265,6 @@ where
     V: Slot,
     S: BuildHasher,
 {
-    /// Interns the sequence `values` and returns a handle to its tree, using a
-    /// throwaway [`SequenceForestContext`]. Prefer [`SequenceForest::insert_with`] on
-    /// hot paths to reuse the scratch buffers and the intern cache.
-    #[allow(dead_code)]
-    pub(crate) fn insert(&self, values: &[V]) -> Tree {
-        self.insert_with(values, &mut SequenceForestContext::new())
-    }
-
     /// Interns the sequence `values` and returns a handle to its tree, reusing
     /// any already-interned nodes. Equal sequences always yield the same
     /// handle.
@@ -298,7 +289,7 @@ where
             intern_cache,
         } = context;
 
-        // A cache filled for another forest, or for this one before it was cleared, is useless.
+        // A cache filled for another forest is useless.
         if *cache_owner != self.id {
             *intern_cache = DirectMappedCache::new(INTERN_CACHE_BITS);
             *cache_owner = self.id;
@@ -443,31 +434,6 @@ where
     }
 }
 
-impl<V, const N: usize, S> SequenceForest<V, N, S>
-where
-    V: Slot,
-{
-    /// Returns the number of distinct nodes currently held by the forest. This
-    /// is the deduplicated node count, not the total number of entries across
-    /// all trees.
-    #[allow(dead_code)]
-    pub(crate) fn node_count(&self) -> usize {
-        self.nodes.len()
-    }
-
-    /// Removes every tree from the forest, invalidating all outstanding
-    /// [`Tree`] handles.
-    #[allow(dead_code)]
-    pub(crate) fn clear(&mut self) {
-        self.nodes.clear();
-        for table in &self.tables {
-            table.clear();
-        }
-        // The contexts may cache indices of the cleared nodes.
-        self.id = NEXT_FOREST_ID.fetch_add(1, Ordering::Relaxed);
-    }
-}
-
 impl<V, const N: usize, S> Default for SequenceForest<V, N, S>
 where
     V: Slot,
@@ -564,7 +530,13 @@ mod tests {
                 let seq: Vec<usize> = (0..len).map(|_| rng.random_range(0..10)).collect();
 
                 let tree = forest.insert_with(&seq, &mut context);
-                assert_eq!(forest.insert(&seq), tree, "context path matches the allocating path");
+                let num_of_nodes = forest.nodes.len();
+                assert_eq!(
+                    forest.insert_with(&seq, &mut SequenceForestContext::new()),
+                    tree,
+                    "a fresh context yields the same handle"
+                );
+                assert_eq!(forest.nodes.len(), num_of_nodes, "re-interning must not allocate nodes");
 
                 let got: Vec<usize> = forest.iter(tree).collect();
                 assert_eq!(got, seq);
@@ -575,11 +547,7 @@ mod tests {
                 );
 
                 match seen.get(&seq) {
-                    Some(&prev) => {
-                        let before = forest.node_count();
-                        assert_eq!(forest.insert(&seq), prev, "equal sequences share a handle");
-                        assert_eq!(forest.node_count(), before, "re-interning must not allocate nodes");
-                    }
+                    Some(&prev) => assert_eq!(tree, prev, "equal sequences share a handle"),
                     None => {
                         seen.insert(seq, tree);
                     }
@@ -603,7 +571,7 @@ mod tests {
                 let len = rng.random_range(0..20);
                 let seq: Vec<usize> = (0..len).map(|_| rng.random_range(0..30)).collect();
 
-                let tree = forest.insert(&seq);
+                let tree = forest.insert_with(&seq, &mut SequenceForestContext::new());
                 let got: Vec<usize> = forest.iter(tree).collect();
                 assert_eq!(got, seq);
 
@@ -616,5 +584,27 @@ mod tests {
                 }
             },
         );
+    }
+
+    /// Every prefix of a sequence that is longer than the branching factor is returned as it was inserted, and has its
+    /// own tree. Small enough for miri.
+    #[test]
+    fn insert_iter_prefixes() {
+        let forest: SequenceForest<usize, 2> = SequenceForest::new();
+        let mut context = SequenceForestContext::new();
+        let values: Vec<usize> = (0..9).map(|i| i % 3).collect();
+
+        let trees: Vec<Tree> = (0..=values.len())
+            .map(|len| forest.insert_with(&values[..len], &mut context))
+            .collect();
+        for (len, &tree) in trees.iter().enumerate() {
+            assert_eq!(forest.iter(tree).collect::<Vec<_>>(), values[..len]);
+            assert_eq!(forest.insert_with(&values[..len], &mut context), tree);
+        }
+        for (i, a) in trees.iter().enumerate() {
+            for b in &trees[i + 1..] {
+                assert_ne!(a, b, "different sequences have different trees");
+            }
+        }
     }
 }

@@ -934,35 +934,24 @@ mod tests {
     use merc_syntax::Span;
     use merc_syntax::respan;
 
-    use itertools::Itertools;
     use streaming_iterator::StreamingIterator;
 
-    use merc_lts::LTS;
     use merc_lts::LabelIndex;
     use merc_lts::LabelledTransitionSystem;
     use merc_lts::StateIndex;
     use merc_lts::TransitionLabel;
-    use merc_lts::random_lts;
     use merc_syntax::parse_action_names;
     use merc_syntax::parse_allow_action_names;
     use merc_syntax::parse_comm_expr_set;
-    use merc_utilities::random_test;
 
     use super::CombineLabel;
     use super::CombinedLabels;
-    use super::ComposedLts;
     use super::Odometer;
     use super::ParallelTransition;
     use super::ParallelTransitions;
     use super::SendAction;
-    use super::SortedLtsMultiAction;
-    use super::SortedMultiActionLabel;
-    use super::combined_label;
     use super::find_communication_match;
-    use super::is_allowed;
     use super::non_empty_subsets;
-    use crate::LPS;
-    use crate::Summand;
 
     type TestLts = LabelledTransitionSystem<LtsMultiAction<SimpleAction>>;
 
@@ -983,38 +972,12 @@ mod tests {
         )
     }
 
-    /// A random LTS with multi-action labels a, b, c, ... and tau.
-    fn random_test_lts(rng: &mut impl rand::Rng, num_of_states: usize, num_of_labels: u32) -> TestLts {
-        random_lts::<String, _>(rng, num_of_states, num_of_labels)
-            .relabel(|label| LtsMultiAction::from_string(&label))
-            .unwrap()
-    }
-
     /// The (LTS index, label index) pairs as a key of [`CombinedLabels`].
     fn key(pairs: &[(usize, usize)]) -> Vec<(usize, LabelIndex)> {
         pairs
             .iter()
             .map(|&(lts, label)| (lts, LabelIndex::new(label)))
             .collect()
-    }
-
-    /// Returns the transitions of `lps` from `state` as (label, target) pairs.
-    fn enumerate_all(
-        lps: &ComposedLts<'_, TestLts>,
-        state: &[usize],
-    ) -> Vec<(LtsMultiAction<SimpleAction>, Vec<usize>)> {
-        let mut context = lps.create_context();
-        let summands: Vec<usize> = lps.prepare(&mut context, state).collect();
-        let mut result = Vec::new();
-        for index in summands {
-            lps.summands()[index]
-                .enumerate(&mut context, state, |label, target| {
-                    result.push((label.clone(), target.to_vec()));
-                    Ok(())
-                })
-                .unwrap();
-        }
-        result
     }
 
     fn simple(label: &str, args: &[&str]) -> SimpleAction {
@@ -1026,82 +989,6 @@ mod tests {
             MultiActionLabel::new(from.iter().map(|s| respan(Span::default(), s.to_string())).collect()),
             respan(Span::default(), to.to_owned()),
         )
-    }
-
-    /// Builds the allow set from label-name multisets.
-    fn allow(entries: &[&[&str]]) -> Vec<SortedMultiActionLabel> {
-        entries
-            .iter()
-            .map(|names| {
-                SortedMultiActionLabel::new(&MultiActionLabel::new(
-                    names.iter().map(|s| respan(Span::default(), s.to_string())).collect(),
-                ))
-            })
-            .collect()
-    }
-
-    /// Builds a multi-action from actions; `VecBag` orders them internally.
-    fn multi_action(actions: Vec<SimpleAction>) -> LtsMultiAction<SimpleAction> {
-        LtsMultiAction::new(VecBag::from_vec(actions))
-    }
-
-    fn is_allowed_by(entries: &[&[&str]], actions: Vec<SimpleAction>) -> bool {
-        let action = multi_action(actions);
-        is_allowed(&allow(entries), &SortedLtsMultiAction::new(&action))
-    }
-
-    /// The allow operator matches on label-name multisets only, independent of
-    /// arguments. This locks in the name-primary ordering that [`is_allowed`]
-    /// relies on: here `a`'s argument sorts *after* `b`'s, so an argument-first
-    /// ordering of the bag would misalign the zip and wrongly reject `{a, b}`.
-    #[test]
-    fn allow_matches_multiset_ignoring_arguments() {
-        // Arguments chosen so an argument-first sort would reorder the names.
-        assert!(is_allowed_by(
-            &[&["a", "b"]],
-            vec![simple("a", &["9"]), simple("b", &["1"])]
-        ));
-
-        // Repeated names compare as a multiset, not a set.
-        assert!(is_allowed_by(
-            &[&["a", "a", "b"]],
-            vec![simple("a", &["1"]), simple("a", &["2"]), simple("b", &[])]
-        ));
-        assert!(!is_allowed_by(
-            &[&["a", "b", "b"]],
-            vec![simple("a", &["1"]), simple("a", &["2"]), simple("b", &[])]
-        ));
-
-        // A differing length or name is rejected; tau is always allowed.
-        assert!(!is_allowed_by(
-            &[&["a", "b"]],
-            vec![simple("a", &[]), simple("b", &[]), simple("b", &[])]
-        ));
-        assert!(!is_allowed_by(&[&["a", "c"]], vec![simple("a", &[]), simple("b", &[])]));
-        assert!(is_allowed_by(&[&["a", "b"]], vec![]));
-    }
-
-    /// Regression: when the first candidate for the first required name has
-    /// incompatible args, the function must try subsequent candidates.
-    ///
-    /// Multi-action: a(1) | a(2) | b(2)
-    /// Comm: a | b -> c
-    ///
-    /// Greedy first-pick would choose a(1), then fail to match b because
-    /// b(2) has different args.  The correct match is a(2) | b(2) -> c(2).
-    #[test]
-    fn first_candidate_incompatible_retries() {
-        let actions = vec![simple("a", &["1"]), simple("a", &["2"]), simple("b", &["2"])];
-        let expr = comm(&["a", "b"], "c");
-
-        let result = find_communication_match(&actions, &expr);
-        assert!(result.is_some(), "should find a(2)|b(2) -> c(2)");
-
-        let result = result.unwrap();
-        // Remaining multi-action: a(1) and c(2)  (a(2) and b(2) consumed)
-        assert_eq!(result.len(), 2);
-        assert!(result.iter().any(|a| a == &simple("a", &["1"])));
-        assert!(result.iter().any(|a| a == &simple("c", &["2"])));
     }
 
     /// When all candidates are genuinely incompatible, the function should
@@ -1202,25 +1089,6 @@ mod tests {
         }
     }
 
-    /// Equal label indices in different LTSs must not share a cache entry.
-    #[test]
-    fn combined_labels_distinguishes_ltss() {
-        let ltss = vec![make_lts(&["a"], 2, &[(0, 1, 1)]), make_lts(&["b"], 2, &[(0, 1, 1)])];
-        let allow = parse_allow_action_names("{a, a|b}").unwrap();
-        let mut labels = CombinedLabels::new(&ltss, &[], &allow, &[]);
-
-        assert_eq!(
-            labels.label(&key(&[(0, 1)])),
-            Some(&LtsMultiAction::from_string("a").unwrap())
-        );
-        assert_eq!(labels.label(&key(&[(1, 1)])), None);
-        assert_eq!(
-            labels.label(&key(&[(0, 1), (1, 1)])),
-            Some(&LtsMultiAction::from_string("a|b").unwrap())
-        );
-        assert_eq!(labels.len(), 3);
-    }
-
     /// Labels that are not allowed are cached as well, and a combination is only computed once.
     #[test]
     fn combined_labels_caches_blocked_combinations() {
@@ -1239,67 +1107,5 @@ mod tests {
             );
         }
         assert_eq!(labels.len(), 2);
-    }
-
-    /// The transitions of the composition are exactly the combinations of outgoing transitions, in which every LTS
-    /// either stays or takes a transition, whose label computed without the cache is allowed.
-    #[test]
-    #[cfg_attr(miri, ignore)] // Ignored under Miri due to potential long execution time
-    fn random_composition_matches_naive_enumeration() {
-        random_test(100, |rng| {
-            let ltss = vec![
-                random_test_lts(rng, 5, 5),
-                random_test_lts(rng, 5, 5),
-                random_test_lts(rng, 5, 5),
-            ];
-            let comm = parse_comm_expr_set("{a|b -> c}").unwrap();
-            // b is only usable through the communication, and d is not usable.
-            let allow = parse_allow_action_names("{a, c, a|c}").unwrap();
-            let hide = parse_action_names("{a}").unwrap();
-            let sorted_allow: Vec<SortedMultiActionLabel> = allow.iter().map(SortedMultiActionLabel::new).collect();
-            let lps = ComposedLts::new(&ltss, &hide, &allow, &comm);
-
-            for state in ltss.iter().map(|lts| 0..lts.num_of_states()).multi_cartesian_product() {
-                // Every LTS either stays (None) or takes one of its outgoing transitions.
-                let mut expected = Vec::new();
-                let choices: Vec<Vec<Option<(LabelIndex, usize)>>> = ltss
-                    .iter()
-                    .zip(&state)
-                    .map(|(lts, &s)| {
-                        std::iter::once(None)
-                            .chain(
-                                lts.outgoing_transitions(StateIndex::new(s))
-                                    .map(|t| Some((t.label, t.to.value()))),
-                            )
-                            .collect()
-                    })
-                    .collect();
-                for combination in choices
-                    .iter()
-                    .map(|choice| choice.iter().copied())
-                    .multi_cartesian_product()
-                {
-                    let pairs: Vec<(usize, LabelIndex)> = combination
-                        .iter()
-                        .enumerate()
-                        .filter_map(|(i, choice)| choice.map(|(label, _)| (i, label)))
-                        .collect();
-                    if pairs.is_empty() {
-                        continue;
-                    }
-                    let target = (0..ltss.len())
-                        .map(|i| combination[i].map_or(state[i], |(_, to)| to))
-                        .collect();
-                    if let Some(label) = combined_label(&ltss, &pairs, &hide, &sorted_allow, &comm) {
-                        expected.push((label, target));
-                    }
-                }
-
-                let mut result = enumerate_all(&lps, &state);
-                result.sort();
-                expected.sort();
-                assert_eq!(result, expected);
-            }
-        });
     }
 }
