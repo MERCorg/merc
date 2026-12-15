@@ -109,7 +109,7 @@ dependencies = [
 [[package]]
 name = "arcslab"
 version = "0.2.0"
-source = "git+https://github.com/mlaveaux/oxidd?rev=766f525bb6a254fa79d6284e066cd4b7c36ab8c6#766f525bb6a254fa79d6284e066cd4b7c36ab8c6"
+source = "git+https://github.com/mlaveaux/oxidd?rev=205474951aa19ccf5a9ef506dd1afcdd419f7b82#205474951aa19ccf5a9ef506dd1afcdd419f7b82"
 dependencies = [
  "crossbeam-utils",
  "derive-where",
@@ -597,9 +597,9 @@ dependencies = [
 
 [[package]]
 name = "generator"
-version = "0.8.14"
+version = "0.8.15"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "3f4c75492d92a9ef4d26223a3d35070a9a652e5ad0c8bec7af0fdea63797c344"
+checksum = "aa83ebf2cebe8c974e052e120d354ccfd167556e0530602579f1ade5c2fae4b9"
 dependencies = [
  "libc",
  "log",
@@ -655,7 +655,7 @@ checksum = "2304e00983f87ffb38b55b444b5e3b60a884b5d30c0fca7d82fe33449bbe55ea"
 [[package]]
 name = "hugealloc"
 version = "0.1.1"
-source = "git+https://github.com/mlaveaux/oxidd?rev=766f525bb6a254fa79d6284e066cd4b7c36ab8c6#766f525bb6a254fa79d6284e066cd4b7c36ab8c6"
+source = "git+https://github.com/mlaveaux/oxidd?rev=205474951aa19ccf5a9ef506dd1afcdd419f7b82#205474951aa19ccf5a9ef506dd1afcdd419f7b82"
 dependencies = [
  "allocator-api2 0.2.22",
  "libc",
@@ -785,7 +785,7 @@ dependencies = [
 [[package]]
 name = "linear-hashtbl"
 version = "0.1.4"
-source = "git+https://github.com/mlaveaux/oxidd?rev=766f525bb6a254fa79d6284e066cd4b7c36ab8c6#766f525bb6a254fa79d6284e066cd4b7c36ab8c6"
+source = "git+https://github.com/mlaveaux/oxidd?rev=205474951aa19ccf5a9ef506dd1afcdd419f7b82#205474951aa19ccf5a9ef506dd1afcdd419f7b82"
 dependencies = [
  "allocator-api2 0.2.22",
 ]
@@ -1473,7 +1473,7 @@ dependencies = [
 [[package]]
 name = "oxidd"
 version = "0.13.0"
-source = "git+https://github.com/mlaveaux/oxidd?rev=766f525bb6a254fa79d6284e066cd4b7c36ab8c6#766f525bb6a254fa79d6284e066cd4b7c36ab8c6"
+source = "git+https://github.com/mlaveaux/oxidd?rev=205474951aa19ccf5a9ef506dd1afcdd419f7b82#205474951aa19ccf5a9ef506dd1afcdd419f7b82"
 dependencies = [
  "cfg-if",
  "derive-where",
@@ -1495,7 +1495,7 @@ dependencies = [
 [[package]]
 name = "oxidd-cache"
 version = "0.13.0"
-source = "git+https://github.com/mlaveaux/oxidd?rev=766f525bb6a254fa79d6284e066cd4b7c36ab8c6#766f525bb6a254fa79d6284e066cd4b7c36ab8c6"
+source = "git+https://github.com/mlaveaux/oxidd?rev=205474951aa19ccf5a9ef506dd1afcdd419f7b82#205474951aa19ccf5a9ef506dd1afcdd419f7b82"
 dependencies = [
  "allocator-api2 0.2.22",
  "document-features",
@@ -1507,7 +1507,7 @@ dependencies = [
 [[package]]
 name = "oxidd-core"
 version = "0.13.0"
-source = "git+https://github.com/mlaveaux/oxidd?rev=766f525bb6a254fa79d6284e066cd4b7c36ab8c6#766f525bb6a254fa79d6284e066cd4b7c36ab8c6"
+source = "git+https://github.com/mlaveaux/oxidd?rev=205474951aa19ccf5a9ef506dd1afcdd419f7b82#205474951aa19ccf5a9ef506dd1afcdd419f7b82"
 dependencies = [
  "dashu-int",
  "derive-where",
@@ -1519,7 +1519,7 @@ dependencies = [
 [[package]]
 name = "oxidd-derive"
 version = "0.13.0"
-source = "git+https://github.com/mlaveaux/oxidd?rev=766f525bb6a254fa79d6284e066cd4b7c36ab8c6#766f525bb6a254fa79d6284e066cd4b7c36ab8c6"
+source = "git+https://github.com/mlaveaux/oxidd?rev=205474951aa19ccf5a9ef506dd1afcdd419f7b82#205474951aa19ccf5a9ef506dd1afcdd419f7b82"
 dependencies = [
  "proc-macro-error",
  "proc-macro2",
@@ -1530,7 +1530,7 @@ dependencies = [
 [[package]]
 name = "oxidd-dump"
 version = "0.8.0"
-source = "git+https://github.com/mlaveaux/oxidd?rev=766f525bb6a254fa79d6284e066cd4b7c36ab8c6#766f525bb6a254fa79d6284e066cd4b7c36ab8c6"
+source = "git+https://github.com/mlaveaux/oxidd?rev=205474951aa19ccf5a9ef506dd1afcdd419f7b82#205474951aa19ccf5a9ef506dd1afcdd419f7b82"
 dependencies = [
  "document-features",
  "fixedbitset",
@@ -1543,7 +1543,7 @@ dependencies = [
 [[package]]
 name = "oxidd-manager-index"
 version = "0.13.1"
-source = "git+https://github.com/mlaveaux/oxidd?rev=766f525bb6a254fa79d6284e066cd4b7c36ab8c6#766f525bb6a254fa79d6284e066cd4b7c36ab8c6"
+source = "git+https://github.com/mlaveaux/oxidd?rev=205474951aa19ccf5a9ef506dd1afcdd419f7b82#205474951aa19ccf5a9ef506dd1afcdd419f7b82"
 dependencies = [
  "allocator-api2 0.2.22",
  "crossbeam-utils",
@@ -1560,7 +1560,7 @@ dependencies = [
 [[package]]
 name = "oxidd-manager-pointer"
 version = "0.8.0"
-source = "git+https://github.com/mlaveaux/oxidd?rev=766f525bb6a254fa79d6284e066cd4b7c36ab8c6#766f525bb6a254fa79d6284e066cd4b7c36ab8c6"
+source = "git+https://github.com/mlaveaux/oxidd?rev=205474951aa19ccf5a9ef506dd1afcdd419f7b82#205474951aa19ccf5a9ef506dd1afcdd419f7b82"
 dependencies = [
  "allocator-api2 0.2.22",
  "arcslab",
@@ -1578,7 +1578,7 @@ dependencies = [
 [[package]]
 name = "oxidd-reorder"
 version = "0.8.0"
-source = "git+https://github.com/mlaveaux/oxidd?rev=766f525bb6a254fa79d6284e066cd4b7c36ab8c6#766f525bb6a254fa79d6284e066cd4b7c36ab8c6"
+source = "git+https://github.com/mlaveaux/oxidd?rev=205474951aa19ccf5a9ef506dd1afcdd419f7b82#205474951aa19ccf5a9ef506dd1afcdd419f7b82"
 dependencies = [
  "fixedbitset",
  "oxidd-core",
@@ -1589,7 +1589,7 @@ dependencies = [
 [[package]]
 name = "oxidd-rules-bdd"
 version = "0.13.0"
-source = "git+https://github.com/mlaveaux/oxidd?rev=766f525bb6a254fa79d6284e066cd4b7c36ab8c6#766f525bb6a254fa79d6284e066cd4b7c36ab8c6"
+source = "git+https://github.com/mlaveaux/oxidd?rev=205474951aa19ccf5a9ef506dd1afcdd419f7b82#205474951aa19ccf5a9ef506dd1afcdd419f7b82"
 dependencies = [
  "document-features",
  "fixedbitset",
@@ -1601,7 +1601,7 @@ dependencies = [
 [[package]]
 name = "oxidd-rules-ldd"
 version = "0.8.0"
-source = "git+https://github.com/mlaveaux/oxidd?rev=766f525bb6a254fa79d6284e066cd4b7c36ab8c6#766f525bb6a254fa79d6284e066cd4b7c36ab8c6"
+source = "git+https://github.com/mlaveaux/oxidd?rev=205474951aa19ccf5a9ef506dd1afcdd419f7b82#205474951aa19ccf5a9ef506dd1afcdd419f7b82"
 dependencies = [
  "oxidd-core",
  "oxidd-derive",
@@ -1610,7 +1610,7 @@ dependencies = [
 [[package]]
 name = "oxidd-rules-mtbdd"
 version = "0.8.0"
-source = "git+https://github.com/mlaveaux/oxidd?rev=766f525bb6a254fa79d6284e066cd4b7c36ab8c6#766f525bb6a254fa79d6284e066cd4b7c36ab8c6"
+source = "git+https://github.com/mlaveaux/oxidd?rev=205474951aa19ccf5a9ef506dd1afcdd419f7b82#205474951aa19ccf5a9ef506dd1afcdd419f7b82"
 dependencies = [
  "document-features",
  "fixedbitset",
@@ -1622,7 +1622,7 @@ dependencies = [
 [[package]]
 name = "oxidd-rules-tdd"
 version = "0.8.0"
-source = "git+https://github.com/mlaveaux/oxidd?rev=766f525bb6a254fa79d6284e066cd4b7c36ab8c6#766f525bb6a254fa79d6284e066cd4b7c36ab8c6"
+source = "git+https://github.com/mlaveaux/oxidd?rev=205474951aa19ccf5a9ef506dd1afcdd419f7b82#205474951aa19ccf5a9ef506dd1afcdd419f7b82"
 dependencies = [
  "document-features",
  "oxidd-core",
@@ -1633,7 +1633,7 @@ dependencies = [
 [[package]]
 name = "oxidd-rules-zbdd"
 version = "0.13.0"
-source = "git+https://github.com/mlaveaux/oxidd?rev=766f525bb6a254fa79d6284e066cd4b7c36ab8c6#766f525bb6a254fa79d6284e066cd4b7c36ab8c6"
+source = "git+https://github.com/mlaveaux/oxidd?rev=205474951aa19ccf5a9ef506dd1afcdd419f7b82#205474951aa19ccf5a9ef506dd1afcdd419f7b82"
 dependencies = [
  "document-features",
  "fixedbitset",
@@ -2161,7 +2161,7 @@ checksum = "7da8b5736845d9f2fcb837ea5d9e2628564b3b043a70948a3f0b778838c5fb4f"
 [[package]]
 name = "sylvan-sys"
 version = "2.0.0"
-source = "git+https://github.com/MERCorg/sylvan-sys?rev=4e6311005a4d690cf0df56b8a7394c1a017bc3ac#4e6311005a4d690cf0df56b8a7394c1a017bc3ac"
+source = "git+https://github.com/MERCorg/sylvan-sys?rev=50e30c733977c038237f65bbecca72c0aca275fc#50e30c733977c038237f65bbecca72c0aca275fc"
 dependencies = [
  "bindgen",
  "cargo-emit",
@@ -2282,9 +2282,9 @@ dependencies = [
 
 [[package]]
 name = "tracing"
-version = "0.1.44"
+version = "0.1.45"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "63e71662fa4b2a2c3a26f570f037eb95bb1f85397f3cd8076caed2f026a6d100"
+checksum = "9261c4c33832b1ab2d4467efefbcb48b616461db0bc85dbbb398ef8058d71e77"
 dependencies = [
  "pin-project-lite",
  "tracing-core",
@@ -2312,9 +2312,9 @@ dependencies = [
 
 [[package]]
 name = "tracing-subscriber"
-version = "0.3.23"
+version = "0.3.24"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "cb7f578e5945fb242538965c2d0b04418d38ec25c79d160cd279bf0731c8d319"
+checksum = "9e98ad6ef3fc67ef03a0d0907ced80cb96de58862a9bcca4cb7b97405178c213"
 dependencies = [
  "matchers",
  "nu-ansi-term",
