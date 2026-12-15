@@ -12,6 +12,27 @@ license.workspace = true
 repository.workspace = true
 rust-version.workspace = true
 
+# Trial settings for translating the explicit Zielonka solver to Lean with Aeneas.
+[package.metadata.charon]
+start_from = ["crate::zielonka", "crate::reachability", "crate::parity_games::parity_game"]
+include = ["log::Level", "log::LevelFilter", "log::__private_api::GlobalLogger"]
+opaque = [
+    "bitvec",
+    "itertools",
+    "log",
+    "oxidd",
+    "oxidd_core",
+    "merc_symbolic",
+    "merc_io",
+    "merc_syntax",
+    "merc_formula",
+    "merc_lts",
+    "merc_utilities",
+    "std::time",
+    "{impl core::fmt::Debug for _}",
+    "{impl core::fmt::Display for _}",
+]
+
 [lints]
 workspace = true
 
