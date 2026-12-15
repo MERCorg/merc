@@ -1,10 +1,9 @@
 use merc_data::DataExpression;
 use merc_data::DataVariable;
-use merc_equations::Arguments;
 use merc_equations::EquationIndex;
+use merc_equations::ParameterIndex;
 use merc_equations::ParameterisedSystem;
 use merc_equations::Visitor;
-use merc_equations::retained;
 
 use crate::LinearProcessSpecification;
 use crate::transformations::map_summand::map_action_summand;
@@ -31,8 +30,8 @@ impl ParameterisedSystem for LinearProcessSpecification {
         &self.global_variables
     }
 
-    fn retain_global_variables(&mut self, keep: &[bool]) {
-        self.global_variables = retained(std::mem::take(&mut self.global_variables), keep);
+    fn retain_global_variables<F: FnMut(&DataVariable) -> bool>(&mut self, keep: F) {
+        self.global_variables.retain(keep);
     }
 
     fn map_initial<F: FnMut(&DataExpression) -> DataExpression>(&mut self, f: &mut F) {
@@ -54,7 +53,7 @@ impl ParameterisedSystem for LinearProcessSpecification {
                 std::slice::from_ref(&summand.condition),
                 &summand.summation_variables,
                 equation,
-                Arguments::Partial(&summand.next_state),
+                &summand.next_state,
             );
         }
         for summand in &self.deadlock_summands {
@@ -78,14 +77,26 @@ impl ParameterisedSystem for LinearProcessSpecification {
         }
     }
 
-    fn retain_parameters(&mut self, keep: &[Vec<bool>]) {
-        let [keep] = keep else {
-            panic!("an LPS has one equation, but {} are given", keep.len());
-        };
+    fn retain_parameters<F: FnMut(ParameterIndex, &DataVariable) -> bool>(&mut self, mut keep: F) {
+        let equation = EquationIndex::new(0);
+        let kept: Vec<bool> = self
+            .process_parameters
+            .iter()
+            .enumerate()
+            .map(|(position, variable)| keep(ParameterIndex { equation, position }, variable))
+            .collect();
+
         for summand in &mut self.action_summands {
-            summand.next_state = retained(std::mem::take(&mut summand.next_state), keep);
+            retain_positions(&mut summand.next_state, &kept);
         }
-        self.process_parameters = retained(std::mem::take(&mut self.process_parameters), keep);
-        self.initial_state = retained(std::mem::take(&mut self.initial_state), keep);
+        retain_positions(&mut self.process_parameters, &kept);
+        retain_positions(&mut self.initial_state, &kept);
     }
+}
+
+/// Removes the elements of `values` whose position is not set in `kept`.
+fn retain_positions<T>(values: &mut Vec<T>, kept: &[bool]) {
+    debug_assert_eq!(values.len(), kept.len(), "one value per parameter");
+    let mut kept = kept.iter();
+    values.retain(|_| *kept.next().expect("one value per parameter"));
 }

@@ -6,11 +6,10 @@ use std::rc::Rc;
 
 use merc_data::DataExpression;
 use merc_data::DataVariable;
-use merc_equations::Arguments;
 use merc_equations::EquationIndex;
+use merc_equations::ParameterIndex;
 use merc_equations::ParameterisedSystem;
 use merc_equations::Visitor;
-use merc_equations::retained;
 use merc_utilities::MercError;
 use merc_utilities::Step;
 use merc_utilities::TermTraverse;
@@ -193,12 +192,12 @@ impl<V: Visitor> Walk<'_, V> {
             bound.extend(variables.iter().cloned());
             frame = *parent;
         }
-        let arguments: Vec<DataExpression> = instantiation.arguments().iter().collect();
+        let arguments: Vec<Option<DataExpression>> = instantiation.arguments().iter().map(Some).collect();
         self.visitor.instantiation(
             &guards,
             &bound,
             self.system.equation(instantiation.name().value()),
-            Arguments::Full(&arguments),
+            &arguments,
         );
     }
 
@@ -223,18 +222,21 @@ impl<V: Visitor> Walk<'_, V> {
                 ControlFlow::Continue(Step::Into(context))
             }
             PbesKind::And(lhs, rhs) => {
-                let guard = as_data(lhs).or_else(|| as_data(rhs));
+                let guard = lhs.as_data().or_else(|| rhs.as_data());
                 self.into(context, guard, Vec::new())
             }
             PbesKind::Or(lhs, rhs) => {
-                let guard = as_data(lhs)
-                    .or_else(|| as_data(rhs))
+                let guard = lhs
+                    .as_data()
+                    .or_else(|| rhs.as_data())
                     .map(|data| DataExpression::negation(&data));
                 self.into(context, guard, Vec::new())
             }
             PbesKind::Imp(lhs, rhs) => {
                 // `lhs => rhs` is `!lhs || rhs`.
-                let guard = as_data(lhs).or_else(|| as_data(rhs).map(|data| DataExpression::negation(&data)));
+                let guard = lhs
+                    .as_data()
+                    .or_else(|| rhs.as_data().map(|data| DataExpression::negation(&data)));
                 self.into(context, guard, Vec::new())
             }
             PbesKind::Forall(variables, _) | PbesKind::Exists(variables, _) => {
@@ -262,8 +264,8 @@ impl ParameterisedSystem for IndexedPbes {
         &self.pbes.global_variables
     }
 
-    fn retain_global_variables(&mut self, keep: &[bool]) {
-        self.pbes.global_variables = retained(std::mem::take(&mut self.pbes.global_variables), keep);
+    fn retain_global_variables<F: FnMut(&DataVariable) -> bool>(&mut self, keep: F) {
+        self.pbes.global_variables.retain(keep);
     }
 
     fn map_initial<F: FnMut(&DataExpression) -> DataExpression>(&mut self, f: &mut F) {
@@ -298,29 +300,51 @@ impl ParameterisedSystem for IndexedPbes {
         *formula = rebuild(formula, f, &self.index, None);
     }
 
-    fn retain_parameters(&mut self, keep: &[Vec<bool>]) {
-        debug_assert_eq!(keep.len(), self.parameters.len(), "one entry per equation");
+    fn retain_parameters<F: FnMut(ParameterIndex, &DataVariable) -> bool>(&mut self, mut keep: F) {
+        let kept: Vec<Vec<bool>> = self
+            .parameters
+            .iter()
+            .enumerate()
+            .map(|(equation, parameters)| {
+                let equation = EquationIndex::new(equation);
+                parameters
+                    .iter()
+                    .enumerate()
+                    .map(|(position, variable)| keep(ParameterIndex { equation, position }, variable))
+                    .collect()
+            })
+            .collect();
+        if kept.iter().flatten().all(|keep| *keep) {
+            // Avoids rebuilding every formula.
+            return;
+        }
+
         for equation in &mut self.pbes.equations {
             equation.formula = rebuild(
                 &equation.formula,
                 &mut |_, expression: &DataExpression| expression.clone(),
                 &self.index,
-                Some(keep),
+                Some(&kept),
             );
         }
 
-        for (position, keep) in keep.iter().enumerate() {
-            let equation = &mut self.pbes.equations[position];
+        for ((equation, parameters), kept) in self.pbes.equations.iter_mut().zip(&mut self.parameters).zip(&kept) {
+            retain_positions(parameters, kept);
             let name = equation.variable.name().value().to_string();
-            self.parameters[position] = retained(std::mem::take(&mut self.parameters[position]), keep);
-            equation.variable = PropositionalVariable::new(&name, &self.parameters[position]);
+            equation.variable = PropositionalVariable::new(&name, parameters);
         }
 
         let name = self.pbes.initial_state.name().value().to_string();
-        let keep = &keep[self.index[&name]];
-        self.initial = retained(std::mem::take(&mut self.initial), keep);
+        retain_positions(&mut self.initial, &kept[self.index[&name]]);
         self.pbes.initial_state = PropositionalVariableInstantiation::new(&name, &self.initial);
     }
+}
+
+/// Removes the elements of `values` whose position is not set in `kept`.
+fn retain_positions<T>(values: &mut Vec<T>, kept: &[bool]) {
+    debug_assert_eq!(values.len(), kept.len(), "one value per parameter");
+    let mut kept = kept.iter();
+    values.retain(|_| *kept.next().expect("one value per parameter"));
 }
 
 /// `formula` with every data expression `e`, also every argument of an instantiation, replaced by
@@ -364,7 +388,7 @@ where
                     let equation = index
                         .get(&name)
                         .expect("IndexedPbes::new checks that every instantiated variable has an equation");
-                    arguments = retained(arguments, &keep[*equation]);
+                    retain_positions(&mut arguments, &keep[*equation]);
                 }
                 PropositionalVariableInstantiation::new(&name, &arguments).into()
             }
