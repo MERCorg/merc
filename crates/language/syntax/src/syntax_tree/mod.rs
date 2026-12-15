@@ -283,6 +283,113 @@ pub trait Operator: Sized + TakeRecursiveChildren {
     fn operand(&self) -> Option<&Spanned<Self>>;
 }
 
+/// Writes the expressions of an [Operator] kind, either with only the parentheses that their
+/// grouping requires (with `precedence`) or with parentheses around every operator.
+pub(crate) trait PrintExpr: Operator {
+    /// Writes `expr`, using precedence to leave out parentheses when `precedence` holds.
+    fn write(expr: &Spanned<Self>, f: &mut fmt::Formatter, precedence: bool) -> fmt::Result;
+
+    /// Returns the right operand of an infix operator, or `None` for any other node.
+    fn right_operand(&self) -> Option<&Spanned<Self>>;
+}
+
+/// An expression that is written with or without `precedence`, see [PrintExpr].
+pub(crate) struct Show<'a, K: TakeRecursiveChildren> {
+    pub expr: &'a Spanned<K>,
+    pub precedence: bool,
+}
+
+impl<'a, K: TakeRecursiveChildren> Show<'a, K> {
+    pub fn new(expr: &'a Spanned<K>, precedence: bool) -> Self {
+        Self { expr, precedence }
+    }
+}
+
+impl<K: PrintExpr> fmt::Display for Show<'_, K> {
+    fn fmt(&self, f: &mut fmt::Formatter) -> fmt::Result {
+        K::write(self.expr, f, self.precedence)
+    }
+}
+
+/// Returns whether `operand` of an operator at `level` must be written between parentheses for
+/// parsing to group it the same way:
+///  - when it binds weaker than the operator, except for a prefix operator that nothing follows,
+///    since the grammar allows a prefix operator in any operand position;
+///  - when it is an infix operator of the same level and `tie` holds, which is the case for the
+///    operand of a prefix or postfix operator and for the side that the associativity of an infix
+///    operator does not group;
+///  - when the operator continues after it (`followed`) and a prefix operator on its right spine
+///    does not bind tighter than the operator, since that prefix operator would then extend over
+///    the continuation, as `forall` does in `(a && forall x: Nat. b) || c`.
+pub(crate) fn needs_parentheses<K: PrintExpr>(operand: &Spanned<K>, level: u8, tie: bool, followed: bool) -> bool {
+    let fixity = operand.fixity();
+    let weaker = match fixity {
+        Fixity::Prefix(_) => false,
+        Fixity::Infix(infix, _) if infix == level => tie,
+        _ => fixity.level() < level,
+    };
+    if weaker || !followed {
+        return weaker;
+    }
+
+    let mut current = operand;
+    loop {
+        current = match current.fixity() {
+            Fixity::Prefix(prefix) if prefix <= level => return true,
+            Fixity::Prefix(_) => current.operand().expect("a prefix operator has an operand"),
+            Fixity::Infix(_, _) => current.right_operand().expect("an infix operator has a right operand"),
+            Fixity::Postfix(_) | Fixity::Primary => return false,
+        };
+    }
+}
+
+/// Writes `operand` of an operator at `level`, see [needs_parentheses]. Without `precedence` it is
+/// written as is, since every operator then carries its own parentheses.
+pub(crate) fn write_operand<K: PrintExpr>(
+    f: &mut fmt::Formatter,
+    operand: &Spanned<K>,
+    level: u8,
+    tie: bool,
+    followed: bool,
+    precedence: bool,
+) -> fmt::Result {
+    let show = Show {
+        expr: operand,
+        precedence,
+    };
+    if precedence && needs_parentheses(operand, level, tie, followed) {
+        write!(f, "({show})")
+    } else {
+        write!(f, "{show}")
+    }
+}
+
+/// Writes an infix operator with the operands that its associativity requires.
+pub(crate) fn write_infix<K: PrintExpr>(
+    f: &mut fmt::Formatter,
+    expr: &Spanned<K>,
+    lhs: &Spanned<K>,
+    op: impl fmt::Display,
+    rhs: &Spanned<K>,
+    precedence: bool,
+) -> fmt::Result {
+    if !precedence {
+        return write!(
+            f,
+            "({} {op} {})",
+            Show { expr: lhs, precedence },
+            Show { expr: rhs, precedence }
+        );
+    }
+
+    let Fixity::Infix(level, assoc) = expr.fixity() else {
+        unreachable!("a binary operator is infix")
+    };
+    write_operand(f, lhs, level, assoc == Assoc::Right, true, precedence)?;
+    write!(f, " {op} ")?;
+    write_operand(f, rhs, level, assoc == Assoc::Left, false, precedence)
+}
+
 /// One entry in a `*_OPERATORS` table: which grammar rule an operator parses from, alongside its
 /// [Fixity].
 #[derive(Clone, Copy)]

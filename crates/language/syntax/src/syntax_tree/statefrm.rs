@@ -23,10 +23,14 @@ use super::Assoc;
 use super::Fixity;
 use super::Operator;
 use super::ParseNode;
+use super::PrintExpr;
 use super::RuleFixity;
+use super::Show;
 use super::StateVarId;
 use super::StateVarName;
 use super::build_pratt_parser;
+use super::write_infix;
+use super::write_operand;
 
 #[derive(Debug, Clone, Copy, Eq, PartialEq, Hash)]
 pub enum StateFrmUnaryOp {
@@ -172,69 +176,205 @@ impl fmt::Display for FixedPointOperator {
     }
 }
 
+impl StateFrm {
+    /// Displays this formula, leaving out the parentheses that the precedence and associativity of
+    /// its operators make unnecessary, whereas [Display](fmt::Display) parenthesises every
+    /// operator. Parsing the result gives back this formula. The result is not minimal: some
+    /// positions keep parentheses that the grammar needs beyond precedence. The
+    /// regular formulas and data expressions in it are written with [RegFrm::pretty] and
+    /// [DataExpr::pretty].
+    pub fn pretty(&self) -> PrettyStateFrm<'_> {
+        PrettyStateFrm(self)
+    }
+}
+
+/// See [StateFrm::pretty].
+pub struct PrettyStateFrm<'a>(&'a StateFrm);
+
+impl fmt::Display for PrettyStateFrm<'_> {
+    fn fmt(&self, f: &mut fmt::Formatter) -> fmt::Result {
+        write_state_frm(f, self.0, true)
+    }
+}
+
 impl fmt::Display for StateFrm {
     fn fmt(&self, f: &mut fmt::Formatter) -> fmt::Result {
-        match &self.node {
-            StateFrmKind::True => write!(f, "{}", Keyword::True),
-            StateFrmKind::False => write!(f, "{}", Keyword::False),
-            StateFrmKind::DataValExpr(expr) => write!(f, "{}({expr})", Keyword::Val),
-            StateFrmKind::Id(identifier, args) | StateFrmKind::Resolved(identifier, args, _) => {
-                if args.is_empty() {
-                    write!(f, "{}", identifier.node)
-                } else {
-                    write!(f, "{}({})", identifier.node, args.iter().format(", "))
-                }
+        write_state_frm(f, self, false)
+    }
+}
+
+impl PrintExpr for StateFrmKind {
+    fn write(expr: &StateFrm, f: &mut fmt::Formatter, precedence: bool) -> fmt::Result {
+        write_state_frm(f, expr, precedence)
+    }
+
+    fn right_operand(&self) -> Option<&StateFrm> {
+        match self {
+            StateFrmKind::Binary { rhs, .. } => Some(rhs),
+            _ => None,
+        }
+    }
+}
+
+/// Returns whether a `val(..)` that is not between parentheses starts the text of `expr`, possibly
+/// after prefix operators, where the grammar can read it as the constant of a multiplication on the
+/// left. Without `precedence` every operator carries its own parentheses, except a modality.
+fn starts_with_value(expr: &StateFrm, precedence: bool) -> bool {
+    let mut current = expr;
+    loop {
+        current = match &current.node {
+            StateFrmKind::DataValExpr(_) => return true,
+            StateFrmKind::DataValExprLeftMult(_, _) => return precedence,
+            StateFrmKind::Modality { expr: operand, .. } => operand,
+            StateFrmKind::DataValExprRightMult(operand, _) | StateFrmKind::Unary { expr: operand, .. }
+                if precedence =>
+            {
+                operand
             }
-            StateFrmKind::Unary { op, expr } => write!(f, "({op} {expr})"),
-            StateFrmKind::Modality {
-                operator,
-                formula,
-                expr,
-            } => match operator {
-                ModalityOperator::Box => write!(f, "[{formula}]{expr}"),
-                ModalityOperator::Diamond => write!(f, "<{formula}>{expr}"),
-            },
-            StateFrmKind::Quantifier {
-                quantifier,
-                variables,
-                body,
-            } => {
-                write!(f, "({} {} . {})", quantifier, variables.iter().format(", "), body)
+            _ => return false,
+        };
+    }
+}
+
+/// Writes `expr`. With `precedence` it uses the precedence and associativity of the operators to
+/// write only the parentheses that the grouping requires, and
+/// otherwise puts parentheses around every operator.
+fn write_state_frm(f: &mut fmt::Formatter, expr: &StateFrm, precedence: bool) -> fmt::Result {
+    let data = |expr| Show { expr, precedence };
+    let formula = |expr| Show { expr, precedence };
+    let level = expr.fixity().level();
+    match &expr.node {
+        StateFrmKind::True => write!(f, "{}", Keyword::True),
+        StateFrmKind::False => write!(f, "{}", Keyword::False),
+        StateFrmKind::DataValExpr(data_expr) => write!(f, "{}({})", Keyword::Val, data(data_expr)),
+        StateFrmKind::Id(identifier, args) | StateFrmKind::Resolved(identifier, args, _) => {
+            if args.is_empty() {
+                write!(f, "{}", identifier.node)
+            } else {
+                write!(f, "{}({})", identifier.node, args.iter().map(data).format(", "))
             }
-            StateFrmKind::Bound {
-                bound: quantifier,
-                variables,
-                body,
-            } => {
-                write!(f, "({} {} . {})", quantifier, variables.iter().format(", "), body)
+        }
+        StateFrmKind::Unary { op, expr: operand } if precedence => {
+            write!(f, "{op}")?;
+            write_operand(f, operand, level, true, false, precedence)
+        }
+        StateFrmKind::Unary { op, expr: operand } => write!(f, "({op} {})", formula(operand)),
+        StateFrmKind::Modality {
+            operator,
+            formula: regular,
+            expr: operand,
+        } => {
+            let regular = Show {
+                expr: regular,
+                precedence,
+            };
+            match operator {
+                ModalityOperator::Box => write!(f, "[{regular}]")?,
+                ModalityOperator::Diamond => write!(f, "<{regular}>")?,
             }
-            StateFrmKind::Binary { op, lhs, rhs } => {
-                write!(f, "({lhs} {op} {rhs})")
+            write_operand(f, operand, level, true, false, precedence)
+        }
+        StateFrmKind::Quantifier {
+            quantifier,
+            variables,
+            body,
+        } if precedence => {
+            write!(f, "{} {}. ", quantifier, variables.iter().format(", "))?;
+            write_operand(f, body, level, true, false, precedence)
+        }
+        StateFrmKind::Quantifier {
+            quantifier,
+            variables,
+            body,
+        } => write!(
+            f,
+            "({} {} . {})",
+            quantifier,
+            variables.iter().format(", "),
+            formula(body)
+        ),
+        StateFrmKind::Bound { bound, variables, body } if precedence => {
+            write!(f, "{} {}. ", bound, variables.iter().format(", "))?;
+            write_operand(f, body, level, true, false, precedence)
+        }
+        StateFrmKind::Bound { bound, variables, body } => {
+            write!(f, "({} {} . {})", bound, variables.iter().format(", "), formula(body))
+        }
+        StateFrmKind::Binary { op, lhs, rhs } => write_infix(f, expr, lhs, op, rhs, precedence),
+        StateFrmKind::FixedPoint {
+            operator,
+            variable,
+            body,
+        } if precedence => {
+            write!(f, "{operator} ")?;
+            write_state_var_decl(f, variable, precedence)?;
+            write!(f, ". ")?;
+            write_operand(f, body, level, true, false, precedence)
+        }
+        StateFrmKind::FixedPoint {
+            operator,
+            variable,
+            body,
+        } => write!(f, "({operator} {variable} . {})", formula(body)),
+        // The grammar reads a full data expression after `@`, which would take in an operator
+        // that follows, such as the `* val(..)` of a multiplication, so the whole is a unit.
+        StateFrmKind::Delay(Some(time)) => write!(f, "({}@({}))", Keyword::Delay, data(time)),
+        StateFrmKind::Delay(None) => write!(f, "{}", Keyword::Delay),
+        StateFrmKind::Yaled(Some(time)) => write!(f, "({}@({}))", Keyword::Yaled, data(time)),
+        StateFrmKind::Yaled(None) => write!(f, "{}", Keyword::Yaled),
+        StateFrmKind::DataValExprLeftMult(value, operand) if precedence => {
+            write!(f, "{}({}) * ", Keyword::Val, data(value))?;
+            write_operand(f, operand, level, true, false, precedence)
+        }
+        StateFrmKind::DataValExprLeftMult(value, operand) => {
+            write!(f, "({}({}) * {})", Keyword::Val, data(value), formula(operand))
+        }
+        StateFrmKind::DataValExprRightMult(operand, value) => {
+            if !precedence {
+                write!(f, "(")?;
             }
-            StateFrmKind::FixedPoint {
-                operator,
-                variable,
-                body,
-            } => {
-                write!(f, "({operator} {variable} . {body})")
+            // An operand that starts with `val(..)` would be read as the constant of a
+            // multiplication on the left.
+            if starts_with_value(operand, precedence) {
+                write!(f, "({})", formula(operand))?;
+            } else {
+                write_operand(f, operand, level, true, true, precedence)?;
             }
-            StateFrmKind::Delay(Some(expr)) => write!(f, "{}@({expr})", Keyword::Delay),
-            StateFrmKind::Delay(None) => write!(f, "{}", Keyword::Delay),
-            StateFrmKind::Yaled(Some(expr)) => write!(f, "{}@({expr})", Keyword::Yaled),
-            StateFrmKind::Yaled(None) => write!(f, "{}", Keyword::Yaled),
-            StateFrmKind::DataValExprLeftMult(value, expr) => write!(f, "({}({value}) * {expr})", Keyword::Val),
-            StateFrmKind::DataValExprRightMult(expr, value) => write!(f, "({expr} * {}({value}))", Keyword::Val),
+            write!(f, " * {}({})", Keyword::Val, data(value))?;
+            if !precedence {
+                write!(f, ")")?;
+            }
+            Ok(())
         }
     }
 }
 
 impl fmt::Display for StateVarDecl {
     fn fmt(&self, f: &mut fmt::Formatter) -> fmt::Result {
-        if self.arguments.is_empty() {
-            write!(f, "{}", self.identifier.node)
-        } else {
-            write!(f, "{}({})", self.identifier.node, self.arguments.iter().format(","))
-        }
+        write_state_var_decl(f, self, false)
+    }
+}
+
+/// Writes `decl`, with the initial values of its parameters written with [DataExpr::pretty] when
+/// `precedence` holds.
+fn write_state_var_decl(f: &mut fmt::Formatter, decl: &StateVarDecl, precedence: bool) -> fmt::Result {
+    if decl.arguments.is_empty() {
+        write!(f, "{}", decl.identifier.node)
+    } else {
+        write!(
+            f,
+            "{}({})",
+            decl.identifier.node,
+            decl.arguments.iter().format_with(",", |argument, f| f(&format_args!(
+                "{} : {} = {}",
+                argument.decl.identifier.node,
+                argument.decl.sort,
+                Show {
+                    expr: &argument.expr,
+                    precedence
+                }
+            )))
+        )
     }
 }
 

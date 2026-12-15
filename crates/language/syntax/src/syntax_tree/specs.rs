@@ -27,6 +27,7 @@ use super::PbesExpr;
 use super::PresExpr;
 use super::ProcessName;
 use super::PropVarName;
+use super::Show;
 use super::SortExpression;
 use super::SortId;
 use super::TypeVarId;
@@ -531,11 +532,25 @@ impl fmt::Display for UntypedPbes {
 
 impl fmt::Display for PropVarInst {
     fn fmt(&self, f: &mut fmt::Formatter) -> fmt::Result {
-        if self.arguments.is_empty() {
-            write!(f, "{}", self.identifier)
-        } else {
-            write!(f, "{}({})", self.identifier, self.arguments.iter().format(", "))
-        }
+        write_prop_var_inst(f, self, false)
+    }
+}
+
+/// Writes `instance`, with its arguments written with [DataExpr::pretty] when `precedence` holds.
+pub(crate) fn write_prop_var_inst(f: &mut fmt::Formatter, instance: &PropVarInst, precedence: bool) -> fmt::Result {
+    if instance.arguments.is_empty() {
+        write!(f, "{}", instance.identifier)
+    } else {
+        write!(
+            f,
+            "{}({})",
+            instance.identifier,
+            instance
+                .arguments
+                .iter()
+                .map(|expr| Show { expr, precedence })
+                .format(", ")
+        )
     }
 }
 
@@ -650,12 +665,32 @@ impl fmt::Display for UntypedStateFrmSpec {
 
 impl fmt::Display for MultiAction {
     fn fmt(&self, f: &mut fmt::Formatter) -> fmt::Result {
-        if self.actions.is_empty() {
-            write!(f, "{}", Keyword::Tau)
-        } else {
-            write!(f, "{}", self.actions.iter().format("|"))
-        }
+        write_multi_action(f, self, false)
     }
+}
+
+/// Writes `multi_action`, with the arguments of its actions written with [DataExpr::pretty] when
+/// `precedence` holds.
+pub(crate) fn write_multi_action(f: &mut fmt::Formatter, multi_action: &MultiAction, precedence: bool) -> fmt::Result {
+    if multi_action.actions.is_empty() {
+        return write!(f, "{}", Keyword::Tau);
+    }
+
+    write!(
+        f,
+        "{}",
+        multi_action.actions.iter().format_with("|", |action, f| {
+            if action.args.is_empty() {
+                f(&action.id)
+            } else {
+                f(&format_args!(
+                    "{}({})",
+                    action.id,
+                    action.args.iter().map(|expr| Show { expr, precedence }).format(", ")
+                ))
+            }
+        })
+    )
 }
 
 impl fmt::Display for Action {

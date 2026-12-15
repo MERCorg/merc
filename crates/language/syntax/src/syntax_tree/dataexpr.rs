@@ -20,9 +20,14 @@ use super::Assoc;
 use super::Fixity;
 use super::Operator;
 use super::ParseNode;
+use super::PrintExpr;
 use super::RuleFixity;
+use super::Show;
 use super::VarId;
 use super::build_pratt_parser;
+use super::needs_parentheses;
+use super::write_infix;
+use super::write_operand;
 
 #[derive(Clone, Debug, Eq, Ord, PartialEq, PartialOrd, Hash)]
 pub enum DataExprUnaryOp {
@@ -213,8 +218,10 @@ impl fmt::Display for DataExprUnaryOp {
 }
 
 impl DataExpr {
-    /// Displays this expression with only the parentheses that the precedence and associativity
-    /// of its operators require, whereas [Display](fmt::Display) parenthesises every operator.
+    /// Displays this expression, leaving out the parentheses that the precedence and associativity of
+    /// its operators make unnecessary, whereas [Display](fmt::Display) parenthesises every
+    /// operator. Parsing the result gives back this expression. The result is not minimal: some
+    /// positions keep parentheses that the grammar needs beyond precedence.
     pub fn pretty(&self) -> PrettyDataExpr<'_> {
         PrettyDataExpr(self)
     }
@@ -235,23 +242,58 @@ impl fmt::Display for DataExpr {
     }
 }
 
-/// An expression that is written with the parentheses of `minimal`, see [write_expression].
-struct Show<'a> {
-    expr: &'a DataExpr,
-    minimal: bool,
-}
+impl PrintExpr for DataExprKind {
+    fn write(expr: &DataExpr, f: &mut fmt::Formatter, precedence: bool) -> fmt::Result {
+        write_expression(f, expr, precedence)
+    }
 
-impl fmt::Display for Show<'_> {
-    fn fmt(&self, f: &mut fmt::Formatter) -> fmt::Result {
-        write_expression(f, self.expr, self.minimal)
+    fn right_operand(&self) -> Option<&DataExpr> {
+        match self {
+            DataExprKind::Binary { rhs, .. } => Some(rhs),
+            _ => None,
+        }
     }
 }
 
-/// Writes `expr`, with only the parentheses that precedence requires when `minimal` holds, and
-/// otherwise with parentheses around every operator.
-fn write_expression(f: &mut fmt::Formatter, expr: &DataExpr, minimal: bool) -> fmt::Result {
+/// Writes `expr` where the grammar requires a `DataExprUnit`: a primary expression with prefix and
+/// postfix operators, such as a condition or a time stamp. With `precedence` it is put between
+/// parentheses unless its printed text is such a unit; without, every operator carries its own
+/// parentheses already.
+pub(crate) fn write_data_unit(f: &mut fmt::Formatter, expr: &DataExpr, precedence: bool) -> fmt::Result {
+    let show = Show { expr, precedence };
+    if precedence && !is_data_unit(expr) {
+        write!(f, "({show})")
+    } else {
+        write!(f, "{show}")
+    }
+}
+
+/// Returns whether the text that `precedence` gives for `expr` is a `DataExprUnit`: its chain of prefix (negation,
+/// minus, size) and postfix (application, update, where clause) operators ends in a primary
+/// expression or in an operand that is written between parentheses.
+fn is_data_unit(expr: &DataExpr) -> bool {
+    let mut current = expr;
+    loop {
+        let (level, followed) = match (current.fixity(), &current.node) {
+            (Fixity::Primary, _) => return true,
+            (Fixity::Prefix(level), DataExprKind::Unary { .. }) => (level, false),
+            (Fixity::Postfix(level), _) => (level, true),
+            _ => return false,
+        };
+        let operand = current.operand().expect("a prefix or postfix operator has an operand");
+        if needs_parentheses(operand, level, true, followed) {
+            return true;
+        }
+        current = operand;
+    }
+}
+
+/// Writes `expr`. With `precedence` it uses the precedence and associativity of the operators to
+/// write only the parentheses that the grouping requires, and
+/// otherwise puts parentheses around every operator.
+fn write_expression(f: &mut fmt::Formatter, expr: &DataExpr, precedence: bool) -> fmt::Result {
     let operand = |f: &mut fmt::Formatter, operand, tie, followed| {
-        write_operand(f, operand, expr.fixity().level(), tie, followed, minimal)
+        write_operand(f, operand, expr.fixity().level(), tie, followed, precedence)
     };
 
     match &expr.node {
@@ -261,47 +303,37 @@ fn write_expression(f: &mut fmt::Formatter, expr: &DataExpr, minimal: bool) -> f
         DataExprKind::List(expressions) => write!(
             f,
             "[{}]",
-            expressions.iter().map(|expr| Show { expr, minimal }).format(", ")
+            expressions.iter().map(|expr| Show { expr, precedence }).format(", ")
         ),
         DataExprKind::Bag(expressions) => write!(
             f,
             "{{ {} }}",
             expressions.iter().format_with(", ", |e, f| f(&format_args!(
                 "{}: {}",
-                Show { expr: &e.expr, minimal },
+                Show {
+                    expr: &e.expr,
+                    precedence
+                },
                 Show {
                     expr: &e.multiplicity,
-                    minimal
+                    precedence
                 }
             )))
         ),
         DataExprKind::Set(expressions) => write!(
             f,
             "{{ {} }}",
-            expressions.iter().map(|expr| Show { expr, minimal }).format(", ")
+            expressions.iter().map(|expr| Show { expr, precedence }).format(", ")
         ),
         DataExprKind::Id(identifier) | DataExprKind::Resolved(identifier, _) => write!(f, "{identifier}"),
-        DataExprKind::Binary { op, lhs, rhs } if minimal => {
-            let Fixity::Infix(level, assoc) = expr.fixity() else {
-                unreachable!("a binary operator is infix")
-            };
-            write_operand(f, lhs, level, assoc == Assoc::Right, true, minimal)?;
-            write!(f, " {op} ")?;
-            write_operand(f, rhs, level, assoc == Assoc::Left, false, minimal)
-        }
-        DataExprKind::Binary { op, lhs, rhs } => write!(
-            f,
-            "({} {op} {})",
-            Show { expr: lhs, minimal },
-            Show { expr: rhs, minimal }
-        ),
-        DataExprKind::Unary { op, expr } if minimal => {
+        DataExprKind::Binary { op, lhs, rhs } => write_infix(f, expr, lhs, op, rhs, precedence),
+        DataExprKind::Unary { op, expr } if precedence => {
             write!(f, "{op}")?;
             operand(f, expr, true, false)
         }
-        DataExprKind::Unary { op, expr } => write!(f, "({op} {})", Show { expr, minimal }),
+        DataExprKind::Unary { op, expr } => write!(f, "({op} {})", Show { expr, precedence }),
         DataExprKind::Bool(value) => write!(f, "{value}"),
-        DataExprKind::Quantifier { op, variables, body } if minimal => {
+        DataExprKind::Quantifier { op, variables, body } if precedence => {
             write!(f, "{} {}. ", op, variables.iter().format(", "))?;
             operand(f, body, true, false)
         }
@@ -311,10 +343,10 @@ fn write_expression(f: &mut fmt::Formatter, expr: &DataExpr, minimal: bool) -> f
                 "({} {} . {})",
                 op,
                 variables.iter().format(", "),
-                Show { expr: body, minimal }
+                Show { expr: body, precedence }
             )
         }
-        DataExprKind::Lambda { variables, body } if minimal => {
+        DataExprKind::Lambda { variables, body } if precedence => {
             write!(f, "{} {}. ", Keyword::Lambda, variables.iter().format(", "))?;
             operand(f, body, true, false)
         }
@@ -323,7 +355,7 @@ fn write_expression(f: &mut fmt::Formatter, expr: &DataExpr, minimal: bool) -> f
             "({} {} . {})",
             Keyword::Lambda,
             variables.iter().format(", "),
-            Show { expr: body, minimal }
+            Show { expr: body, precedence }
         ),
         DataExprKind::Application { function, arguments } => {
             operand(f, function, true, true)?;
@@ -331,7 +363,7 @@ fn write_expression(f: &mut fmt::Formatter, expr: &DataExpr, minimal: bool) -> f
                 write!(
                     f,
                     "({})",
-                    arguments.iter().map(|expr| Show { expr, minimal }).format(", ")
+                    arguments.iter().map(|expr| Show { expr, precedence }).format(", ")
                 )?;
             }
             Ok(())
@@ -344,11 +376,11 @@ fn write_expression(f: &mut fmt::Formatter, expr: &DataExpr, minimal: bool) -> f
                 "[{} -> {}]",
                 Show {
                     expr: &update.expr,
-                    minimal
+                    precedence
                 },
                 Show {
                     expr: &update.update,
-                    minimal
+                    precedence
                 }
             )
         }
@@ -357,11 +389,11 @@ fn write_expression(f: &mut fmt::Formatter, expr: &DataExpr, minimal: bool) -> f
             "{{ {variable} | {} }}",
             Show {
                 expr: predicate,
-                minimal
+                precedence
             }
         ),
         DataExprKind::Whr { expr, assignments } => {
-            if !minimal {
+            if !precedence {
                 write!(f, "(")?;
             }
             operand(f, expr, true, true)?;
@@ -374,69 +406,16 @@ fn write_expression(f: &mut fmt::Formatter, expr: &DataExpr, minimal: bool) -> f
                     assignment.identifier,
                     Show {
                         expr: &assignment.expr,
-                        minimal
+                        precedence
                     }
                 ))),
                 Keyword::End
             )?;
-            if !minimal {
+            if !precedence {
                 write!(f, ")")?;
             }
             Ok(())
         }
-    }
-}
-
-/// Writes `operand` of an operator at `level`. Without `minimal` it is written as is, since every
-/// operator then carries its own parentheses. Otherwise it is written between parentheses only
-/// when parsing the text back would otherwise group it differently:
-///  - when it binds weaker than the operator, except for a prefix operator that nothing follows,
-///    since the grammar allows a prefix operator in any operand position;
-///  - when it is an infix operator of the same level and `tie` holds, which is the case for the
-///    operand of a prefix or postfix operator and for the side that the associativity of an infix
-///    operator does not group;
-///  - when the operator continues after it (`followed`) and a prefix operator on its right spine
-///    does not bind tighter than the operator, since that prefix operator would then extend over
-///    the continuation, as `forall` does in `(a && forall x: Nat. b) || c`.
-fn write_operand(
-    f: &mut fmt::Formatter,
-    operand: &DataExpr,
-    level: u8,
-    tie: bool,
-    followed: bool,
-    minimal: bool,
-) -> fmt::Result {
-    let show = Show { expr: operand, minimal };
-    if !minimal {
-        return write!(f, "{show}");
-    }
-
-    let fixity = operand.fixity();
-    let mut parenthesised = match fixity {
-        Fixity::Prefix(_) => false,
-        Fixity::Infix(infix, _) if infix == level => tie,
-        _ => fixity.level() < level,
-    };
-
-    if followed && !parenthesised {
-        let mut current = operand;
-        loop {
-            current = match (current.fixity(), &current.node) {
-                (Fixity::Prefix(prefix), _) if prefix <= level => {
-                    parenthesised = true;
-                    break;
-                }
-                (Fixity::Prefix(_), _) => current.operand().expect("a prefix operator has an operand"),
-                (_, DataExprKind::Binary { rhs, .. }) => rhs,
-                _ => break,
-            };
-        }
-    }
-
-    if parenthesised {
-        write!(f, "({show})")
-    } else {
-        write!(f, "{show}")
     }
 }
 

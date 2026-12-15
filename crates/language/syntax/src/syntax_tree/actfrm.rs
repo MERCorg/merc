@@ -22,8 +22,14 @@ use super::Fixity;
 use super::MultiAction;
 use super::Operator;
 use super::ParseNode;
+use super::PrintExpr;
 use super::RuleFixity;
+use super::Show;
 use super::build_pratt_parser;
+use super::write_data_unit;
+use super::write_infix;
+use super::write_multi_action;
+use super::write_operand;
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Hash)]
 pub enum ActFrmBinaryOp {
@@ -72,25 +78,98 @@ impl ActFrmKind {
     }
 }
 
+impl ActFrm {
+    /// Displays this formula, leaving out the parentheses that the precedence and associativity of
+    /// its operators make unnecessary, whereas [Display](fmt::Display) parenthesises every
+    /// operator. Parsing the result gives back this formula. The result is not minimal: some
+    /// positions keep parentheses that the grammar needs beyond precedence. Data
+    /// expressions in it are written with [DataExpr::pretty].
+    pub fn pretty(&self) -> PrettyActFrm<'_> {
+        PrettyActFrm(self)
+    }
+}
+
+/// See [ActFrm::pretty].
+pub struct PrettyActFrm<'a>(&'a ActFrm);
+
+impl fmt::Display for PrettyActFrm<'_> {
+    fn fmt(&self, f: &mut fmt::Formatter) -> fmt::Result {
+        write_act_frm(f, self.0, true)
+    }
+}
+
 impl fmt::Display for ActFrm {
     fn fmt(&self, f: &mut fmt::Formatter) -> fmt::Result {
-        match &self.node {
-            ActFrmKind::False => write!(f, "{}", Keyword::False),
-            ActFrmKind::True => write!(f, "{}", Keyword::True),
-            ActFrmKind::MultAct(action) => write!(f, "{action}"),
-            ActFrmKind::Binary { op, lhs, rhs } => {
-                // Wrap the whole expression (not just the operands) so that a
-                // surrounding tighter operator such as `!` cannot re-associate.
-                write!(f, "({lhs} {op} {rhs})")
-            }
-            ActFrmKind::DataExprVal(expr) => write!(f, "{}({expr})", Keyword::Val),
-            ActFrmKind::Quantifier {
-                quantifier,
-                variables,
-                body,
-            } => write!(f, "({} {} . {})", quantifier, variables.iter().format(", "), body),
-            ActFrmKind::Negation(expr) => write!(f, "(!{expr})"),
-            ActFrmKind::At { expr, operand } => write!(f, "({expr})@({operand})"),
+        write_act_frm(f, self, false)
+    }
+}
+
+impl PrintExpr for ActFrmKind {
+    fn write(expr: &ActFrm, f: &mut fmt::Formatter, precedence: bool) -> fmt::Result {
+        write_act_frm(f, expr, precedence)
+    }
+
+    fn right_operand(&self) -> Option<&ActFrm> {
+        match self {
+            ActFrmKind::Binary { rhs, .. } => Some(rhs),
+            _ => None,
+        }
+    }
+}
+
+/// Writes `expr`. With `precedence` it uses the precedence and associativity of the operators to
+/// write only the parentheses that the grouping requires, and
+/// otherwise puts parentheses around every operator.
+fn write_act_frm(f: &mut fmt::Formatter, expr: &ActFrm, precedence: bool) -> fmt::Result {
+    let level = expr.fixity().level();
+    match &expr.node {
+        ActFrmKind::False => write!(f, "{}", Keyword::False),
+        ActFrmKind::True => write!(f, "{}", Keyword::True),
+        ActFrmKind::MultAct(action) => write_multi_action(f, action, precedence),
+        ActFrmKind::Binary { op, lhs, rhs } => write_infix(f, expr, lhs, op, rhs, precedence),
+        ActFrmKind::DataExprVal(data_expr) => write!(
+            f,
+            "{}({})",
+            Keyword::Val,
+            Show::new(data_expr, precedence)
+        ),
+        ActFrmKind::Quantifier {
+            quantifier,
+            variables,
+            body,
+        } if precedence => {
+            write!(f, "{} {}. ", quantifier, variables.iter().format(", "))?;
+            write_operand(f, body, level, true, false, precedence)
+        }
+        ActFrmKind::Quantifier {
+            quantifier,
+            variables,
+            body,
+        } => write!(
+            f,
+            "({} {} . {})",
+            quantifier,
+            variables.iter().format(", "),
+            Show::new(body, precedence)
+        ),
+        ActFrmKind::Negation(operand) if precedence => {
+            write!(f, "!")?;
+            write_operand(f, operand, level, true, false, precedence)
+        }
+        ActFrmKind::Negation(operand) => write!(f, "(!{})", Show::new(operand, precedence)),
+        ActFrmKind::At { expr: timed, operand } if precedence => {
+            // The time stamp is a `DataExprUnit`.
+            write_operand(f, timed, level, true, true, precedence)?;
+            write!(f, "@")?;
+            write_data_unit(f, operand, precedence)
+        }
+        ActFrmKind::At { expr: timed, operand } => {
+            write!(
+                f,
+                "(({})@({}))",
+                Show::new(timed, precedence),
+                Show::new(operand, precedence)
+            )
         }
     }
 }

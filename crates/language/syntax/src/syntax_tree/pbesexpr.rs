@@ -21,9 +21,14 @@ use super::DataExpr;
 use super::Fixity;
 use super::Operator;
 use super::ParseNode;
+use super::PrintExpr;
 use super::PropVarInst;
 use super::RuleFixity;
+use super::Show;
 use super::build_pratt_parser;
+use super::write_infix;
+use super::write_operand;
+use super::write_prop_var_inst;
 
 /// The kind of a [PbesExpr] node, without its source span. Every recursive
 /// child is a [PbesExpr] (a [Spanned] wrapper), so each node carries its own
@@ -67,20 +72,96 @@ pub enum PbesExprBinaryOp {
     Conjunction,
 }
 
+impl PbesExpr {
+    /// Displays this expression, leaving out the parentheses that the precedence and associativity of
+    /// its operators make unnecessary, whereas [Display](fmt::Display) parenthesises every
+    /// operator. Parsing the result gives back this expression. The result is not minimal: some
+    /// positions keep parentheses that the grammar needs beyond precedence.
+    /// Data expressions in it are written with [DataExpr::pretty].
+    pub fn pretty(&self) -> PrettyPbesExpr<'_> {
+        PrettyPbesExpr(self)
+    }
+}
+
+/// See [PbesExpr::pretty].
+pub struct PrettyPbesExpr<'a>(&'a PbesExpr);
+
+impl fmt::Display for PrettyPbesExpr<'_> {
+    fn fmt(&self, f: &mut fmt::Formatter) -> fmt::Result {
+        write_pbes(f, self.0, true)
+    }
+}
+
 impl fmt::Display for PbesExpr {
     fn fmt(&self, f: &mut fmt::Formatter) -> fmt::Result {
-        match &self.node {
-            PbesExprKind::True => write!(f, "{}", Keyword::True),
-            PbesExprKind::False => write!(f, "{}", Keyword::False),
-            PbesExprKind::PropVarInst(instance) => write!(f, "{instance}"),
-            PbesExprKind::Negation(expr) => write!(f, "(! {expr})"),
-            PbesExprKind::Binary { op, lhs, rhs } => write!(f, "({lhs} {op} {rhs})"),
-            PbesExprKind::Quantifier {
-                quantifier,
-                variables,
-                body,
-            } => write!(f, "({} {} . {})", quantifier, variables.iter().format(", "), body),
-            PbesExprKind::DataValExpr(data_expr) => write!(f, "{}({data_expr})", Keyword::Val),
+        write_pbes(f, self, false)
+    }
+}
+
+impl PrintExpr for PbesExprKind {
+    fn write(expr: &PbesExpr, f: &mut fmt::Formatter, precedence: bool) -> fmt::Result {
+        write_pbes(f, expr, precedence)
+    }
+
+    fn right_operand(&self) -> Option<&PbesExpr> {
+        match self {
+            PbesExprKind::Binary { rhs, .. } => Some(rhs),
+            _ => None,
+        }
+    }
+}
+
+/// Writes `expr`. With `precedence` it uses the precedence and associativity of the operators to
+/// write only the parentheses that the grouping requires, and
+/// otherwise puts parentheses around every operator.
+fn write_pbes(f: &mut fmt::Formatter, expr: &PbesExpr, precedence: bool) -> fmt::Result {
+    let level = expr.fixity().level();
+    match &expr.node {
+        PbesExprKind::True => write!(f, "{}", Keyword::True),
+        PbesExprKind::False => write!(f, "{}", Keyword::False),
+        PbesExprKind::PropVarInst(instance) => write_prop_var_inst(f, instance, precedence),
+        PbesExprKind::Negation(operand) if precedence => {
+            write!(f, "!")?;
+            write_operand(f, operand, level, true, false, precedence)
+        }
+        PbesExprKind::Negation(operand) => write!(
+            f,
+            "(! {})",
+            Show {
+                expr: operand,
+                precedence
+            }
+        ),
+        PbesExprKind::Binary { op, lhs, rhs } => write_infix(f, expr, lhs, op, rhs, precedence),
+        PbesExprKind::Quantifier {
+            quantifier,
+            variables,
+            body,
+        } if precedence => {
+            write!(f, "{} {}. ", quantifier, variables.iter().format(", "))?;
+            write_operand(f, body, level, true, false, precedence)
+        }
+        PbesExprKind::Quantifier {
+            quantifier,
+            variables,
+            body,
+        } => write!(
+            f,
+            "({} {} . {})",
+            quantifier,
+            variables.iter().format(", "),
+            Show { expr: body, precedence }
+        ),
+        PbesExprKind::DataValExpr(data_expr) => {
+            write!(
+                f,
+                "{}({})",
+                Keyword::Val,
+                Show {
+                    expr: data_expr,
+                    precedence
+                }
+            )
         }
     }
 }

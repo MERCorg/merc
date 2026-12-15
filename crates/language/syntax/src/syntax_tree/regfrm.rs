@@ -15,8 +15,12 @@ use super::Assoc;
 use super::Fixity;
 use super::Operator;
 use super::ParseNode;
+use super::PrintExpr;
 use super::RuleFixity;
+use super::Show;
 use super::build_pratt_parser;
+use super::write_infix;
+use super::write_operand;
 
 /// The kind of a [RegFrm] node, without its source span. Every recursive
 /// child is a [RegFrm] (a [Spanned] wrapper), so each node carries its own
@@ -48,15 +52,76 @@ impl RegFrmKind {
     }
 }
 
+impl RegFrm {
+    /// Displays this formula, leaving out the parentheses that the precedence and associativity of
+    /// its operators make unnecessary, whereas [Display](fmt::Display) parenthesises every
+    /// operator. Parsing the result gives back this formula. The result is not minimal: some
+    /// positions keep parentheses that the grammar needs beyond precedence. The
+    /// action formulas in it are written with [ActFrm::pretty].
+    pub fn pretty(&self) -> PrettyRegFrm<'_> {
+        PrettyRegFrm(self)
+    }
+}
+
+/// See [RegFrm::pretty].
+pub struct PrettyRegFrm<'a>(&'a RegFrm);
+
+impl fmt::Display for PrettyRegFrm<'_> {
+    fn fmt(&self, f: &mut fmt::Formatter) -> fmt::Result {
+        write_reg_frm(f, self.0, true)
+    }
+}
+
 impl fmt::Display for RegFrm {
     fn fmt(&self, f: &mut fmt::Formatter) -> fmt::Result {
-        match &self.node {
-            RegFrmKind::Action(action) => write!(f, "{action}"),
-            RegFrmKind::Iteration(body) => write!(f, "({body})*"),
-            RegFrmKind::Plus(body) => write!(f, "({body})+"),
-            RegFrmKind::Choice { lhs, rhs } => write!(f, "({lhs} + {rhs})"),
-            RegFrmKind::Sequence { lhs, rhs } => write!(f, "({lhs} . {rhs})"),
+        write_reg_frm(f, self, false)
+    }
+}
+
+impl PrintExpr for RegFrmKind {
+    fn write(expr: &RegFrm, f: &mut fmt::Formatter, precedence: bool) -> fmt::Result {
+        write_reg_frm(f, expr, precedence)
+    }
+
+    fn right_operand(&self) -> Option<&RegFrm> {
+        match self {
+            RegFrmKind::Choice { rhs, .. } | RegFrmKind::Sequence { rhs, .. } => Some(rhs),
+            _ => None,
         }
+    }
+}
+
+/// Writes `expr`. With `precedence` it uses the precedence and associativity of the operators to
+/// write only the parentheses that the grouping requires, and
+/// otherwise puts parentheses around every operator.
+fn write_reg_frm(f: &mut fmt::Formatter, expr: &RegFrm, precedence: bool) -> fmt::Result {
+    let postfix = |f: &mut fmt::Formatter, body: &RegFrm, op: &str| {
+        let show = Show { expr: body, precedence };
+        if !precedence {
+            return write!(f, "({show}){op}");
+        }
+        // The grammar allows one postfix operator per operand.
+        if matches!(body.node, RegFrmKind::Iteration(_) | RegFrmKind::Plus(_)) {
+            write!(f, "({show})")?;
+        } else {
+            write_operand(f, body, expr.fixity().level(), true, true, precedence)?;
+        }
+        write!(f, "{op}")
+    };
+
+    match &expr.node {
+        RegFrmKind::Action(action) => write!(
+            f,
+            "{}",
+            Show {
+                expr: action,
+                precedence
+            }
+        ),
+        RegFrmKind::Iteration(body) => postfix(f, body, "*"),
+        RegFrmKind::Plus(body) => postfix(f, body, "+"),
+        RegFrmKind::Choice { lhs, rhs } => write_infix(f, expr, lhs, "+", rhs, precedence),
+        RegFrmKind::Sequence { lhs, rhs } => write_infix(f, expr, lhs, ".", rhs, precedence),
     }
 }
 

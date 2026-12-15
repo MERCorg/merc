@@ -23,9 +23,14 @@ use super::Assoc;
 use super::Fixity;
 use super::Operator;
 use super::ParseNode;
+use super::PrintExpr;
 use super::PropVarInst;
 use super::RuleFixity;
+use super::Show;
 use super::build_pratt_parser;
+use super::write_infix;
+use super::write_operand;
+use super::write_prop_var_inst;
 
 /// The kind of a [PresExpr] node, without its source span. Every recursive
 /// child is a [PresExpr] (a [Spanned] wrapper), so each node carries its own
@@ -111,30 +116,138 @@ impl fmt::Display for PresExprBinaryOp {
     }
 }
 
+impl PresExpr {
+    /// Displays this expression, leaving out the parentheses that the precedence and associativity of
+    /// its operators make unnecessary, whereas [Display](fmt::Display) parenthesises every
+    /// operator. Parsing the result gives back this expression. The result is not minimal: some
+    /// positions keep parentheses that the grammar needs beyond precedence.
+    /// Data expressions in it are written with [DataExpr::pretty].
+    pub fn pretty(&self) -> PrettyPresExpr<'_> {
+        PrettyPresExpr(self)
+    }
+}
+
+/// See [PresExpr::pretty].
+pub struct PrettyPresExpr<'a>(&'a PresExpr);
+
+impl fmt::Display for PrettyPresExpr<'_> {
+    fn fmt(&self, f: &mut fmt::Formatter) -> fmt::Result {
+        write_pres(f, self.0, true)
+    }
+}
+
 impl fmt::Display for PresExpr {
     fn fmt(&self, f: &mut fmt::Formatter) -> fmt::Result {
-        match &self.node {
-            PresExprKind::True => write!(f, "{}", Keyword::True),
-            PresExprKind::False => write!(f, "{}", Keyword::False),
-            PresExprKind::PropVarInst(instance) => write!(f, "{instance}"),
-            PresExprKind::DataValExpr(data_expr) => write!(f, "{}({data_expr})", Keyword::Val),
-            PresExprKind::Negation(expr) => write!(f, "(- {expr})"),
-            PresExprKind::Binary { op, lhs, rhs } => write!(f, "({lhs} {op} {rhs})"),
-            PresExprKind::Bound { op, variables, expr } => {
-                write!(f, "({} {} . {})", op, variables.iter().format(", "), expr)
-            }
-            PresExprKind::Equal { eq, body } => write!(f, "{eq}({body})"),
-            PresExprKind::Condition {
-                condition,
-                lhs,
-                then,
-                else_,
-            } => {
-                write!(f, "{condition}({lhs}, {then}, {else_})")
-            }
-            PresExprKind::LeftConstantMultiply { constant, expr } => write!(f, "(val({constant}) * {expr})"),
-            PresExprKind::RightConstantMultiply { expr, constant } => write!(f, "({expr} * val({constant}))"),
+        write_pres(f, self, false)
+    }
+}
+
+impl PrintExpr for PresExprKind {
+    fn write(expr: &PresExpr, f: &mut fmt::Formatter, precedence: bool) -> fmt::Result {
+        write_pres(f, expr, precedence)
+    }
+
+    fn right_operand(&self) -> Option<&PresExpr> {
+        match self {
+            PresExprKind::Binary { rhs, .. } => Some(rhs),
+            _ => None,
         }
+    }
+}
+
+/// Writes `expr`. With `precedence` it uses the precedence and associativity of the operators to
+/// write only the parentheses that the grouping requires, and
+/// otherwise puts parentheses around every operator.
+fn write_pres(f: &mut fmt::Formatter, expr: &PresExpr, precedence: bool) -> fmt::Result {
+    let data = |expr| Show { expr, precedence };
+    let pres = |expr| Show { expr, precedence };
+    let level = expr.fixity().level();
+    match &expr.node {
+        PresExprKind::True => write!(f, "{}", Keyword::True),
+        PresExprKind::False => write!(f, "{}", Keyword::False),
+        PresExprKind::PropVarInst(instance) => write_prop_var_inst(f, instance, precedence),
+        PresExprKind::DataValExpr(data_expr) => write!(f, "{}({})", Keyword::Val, data(data_expr)),
+        PresExprKind::Negation(operand) if precedence => {
+            write!(f, "-")?;
+            write_operand(f, operand, level, true, false, precedence)
+        }
+        PresExprKind::Negation(operand) => write!(f, "(- {})", pres(operand)),
+        PresExprKind::Binary { op, lhs, rhs } => write_infix(f, expr, lhs, op, rhs, precedence),
+        PresExprKind::Bound {
+            op,
+            variables,
+            expr: body,
+        } if precedence => {
+            write!(f, "{} {}. ", op, variables.iter().format(", "))?;
+            write_operand(f, body, level, true, false, precedence)
+        }
+        PresExprKind::Bound {
+            op,
+            variables,
+            expr: body,
+        } => {
+            write!(f, "({} {} . {})", op, variables.iter().format(", "), pres(body))
+        }
+        PresExprKind::Equal { eq, body } => write!(f, "{eq}({})", pres(body)),
+        PresExprKind::Condition {
+            condition,
+            lhs,
+            then,
+            else_,
+        } => write!(f, "{condition}({}, {}, {})", pres(lhs), pres(then), pres(else_)),
+        PresExprKind::LeftConstantMultiply {
+            constant,
+            expr: operand,
+        } if precedence => {
+            write!(f, "{}({}) * ", Keyword::Val, data(constant))?;
+            write_operand(f, operand, level, true, false, precedence)
+        }
+        PresExprKind::LeftConstantMultiply {
+            constant,
+            expr: operand,
+        } => {
+            write!(f, "({}({}) * {})", Keyword::Val, data(constant), pres(operand))
+        }
+        PresExprKind::RightConstantMultiply {
+            expr: operand,
+            constant,
+        } => {
+            if !precedence {
+                write!(f, "(")?;
+            }
+            // An operand that starts with `val(..)` would be read as the constant of a
+            // multiplication on the left.
+            if starts_with_value(operand, precedence) {
+                write!(f, "({})", pres(operand))?;
+            } else {
+                write_operand(f, operand, level, true, true, precedence)?;
+            }
+            write!(f, " * {}({})", Keyword::Val, data(constant))?;
+            if !precedence {
+                write!(f, ")")?;
+            }
+            Ok(())
+        }
+    }
+}
+
+/// Returns whether a `val(..)` that is not between parentheses starts the text of `expr`, possibly
+/// after prefix operators, where the grammar can read it as the constant of a multiplication on the
+/// left. Without `precedence` only a bare value does, since every operator then carries its own
+/// parentheses.
+fn starts_with_value(expr: &PresExpr, precedence: bool) -> bool {
+    let mut current = expr;
+    loop {
+        current = match &current.node {
+            PresExprKind::DataValExpr(_) => return true,
+            PresExprKind::LeftConstantMultiply { .. } => return precedence,
+            PresExprKind::RightConstantMultiply { expr: operand, .. } | PresExprKind::Negation(operand)
+                if precedence =>
+            {
+                operand
+            }
+            _ => return false,
+        };
     }
 }
 

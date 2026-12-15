@@ -29,8 +29,13 @@ use super::Assoc;
 use super::Fixity;
 use super::Operator;
 use super::ParseNode;
+use super::PrintExpr;
 use super::RuleFixity;
+use super::Show;
 use super::build_pratt_parser;
+use super::write_data_unit;
+use super::write_infix;
+use super::write_operand;
 
 #[derive(Clone, Debug, Eq, PartialEq, Hash)]
 pub enum ProcExprBinaryOp {
@@ -126,106 +131,196 @@ impl fmt::Display for ProcExprBinaryOp {
     }
 }
 
+impl ProcessExpr {
+    /// Displays this expression, leaving out the parentheses that the precedence and associativity of
+    /// its operators make unnecessary, whereas [Display](fmt::Display) parenthesises every
+    /// operator. Parsing the result gives back this expression. The result is not minimal: some
+    /// positions keep parentheses that the grammar needs beyond precedence.
+    /// Data expressions in it are written with [DataExpr::pretty]. A `hide` or `block` with an
+    /// empty set has no syntax, so it is written as its bracketed operand, which parses to that
+    /// operand.
+    pub fn pretty(&self) -> PrettyProcessExpr<'_> {
+        PrettyProcessExpr(self)
+    }
+}
+
+/// See [ProcessExpr::pretty].
+pub struct PrettyProcessExpr<'a>(&'a ProcessExpr);
+
+impl fmt::Display for PrettyProcessExpr<'_> {
+    fn fmt(&self, f: &mut fmt::Formatter) -> fmt::Result {
+        write_process(f, self.0, true)
+    }
+}
+
 impl fmt::Display for ProcessExpr {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        match &self.node {
-            ProcessExprKind::Id(identifier, assignments) => {
-                if assignments.is_empty() {
-                    write!(f, "{identifier}")
-                } else {
-                    write!(f, "{}({})", identifier, assignments.iter().format(", "))
-                }
+        write_process(f, self, false)
+    }
+}
+
+impl PrintExpr for ProcessExprKind {
+    fn write(expr: &ProcessExpr, f: &mut fmt::Formatter, precedence: bool) -> fmt::Result {
+        write_process(f, expr, precedence)
+    }
+
+    fn right_operand(&self) -> Option<&ProcessExpr> {
+        match self {
+            ProcessExprKind::Binary { rhs, .. } => Some(rhs),
+            _ => None,
+        }
+    }
+}
+
+/// Writes `expr`. With `precedence` it uses the precedence and associativity of the operators to
+/// write only the parentheses that the grouping requires, and
+/// otherwise puts parentheses around every operator.
+fn write_process(f: &mut fmt::Formatter, expr: &ProcessExpr, precedence: bool) -> fmt::Result {
+    let data = |expr| Show { expr, precedence };
+    let process = |expr| Show { expr, precedence };
+    let level = expr.fixity().level();
+
+    match &expr.node {
+        // Without its brackets an instantiation without assignments is read as an action.
+        ProcessExprKind::Id(identifier, assignments) => write!(
+            f,
+            "{}({})",
+            identifier,
+            assignments.iter().format_with(", ", |assignment, f| f(&format_args!(
+                "{} = {}",
+                assignment.identifier,
+                data(&assignment.expr)
+            )))
+        ),
+        ProcessExprKind::Action(identifier, data_exprs) => {
+            if data_exprs.is_empty() {
+                write!(f, "{identifier}")
+            } else {
+                write!(f, "{}({})", identifier, data_exprs.iter().map(data).format(", "))
             }
-            ProcessExprKind::Action(identifier, data_exprs) => {
-                if data_exprs.is_empty() {
-                    write!(f, "{identifier}")
-                } else {
-                    write!(f, "{}({})", identifier, data_exprs.iter().format(", "))
-                }
-            }
-            ProcessExprKind::Delta => write!(f, "{}", Keyword::Delta),
-            ProcessExprKind::Tau => write!(f, "{}", Keyword::Tau),
-            ProcessExprKind::Sum { variables, operand } => {
-                write!(f, "({} {} . {})", Bound::Sum, variables.iter().format(", "), operand)
-            }
-            ProcessExprKind::Dist {
-                variables,
-                expr,
-                operand,
-            } => write!(
+        }
+        ProcessExprKind::Delta => write!(f, "{}", Keyword::Delta),
+        ProcessExprKind::Tau => write!(f, "{}", Keyword::Tau),
+        ProcessExprKind::Sum { variables, operand } if precedence => {
+            write!(f, "{} {}. ", Bound::Sum, variables.iter().format(", "))?;
+            write_operand(f, operand, level, true, false, precedence)
+        }
+        ProcessExprKind::Sum { variables, operand } => {
+            write!(
                 f,
-                "({} {} [{}] . {})",
+                "({} {} . {})",
+                Bound::Sum,
+                variables.iter().format(", "),
+                process(operand)
+            )
+        }
+        ProcessExprKind::Dist {
+            variables,
+            expr: distribution,
+            operand,
+        } if precedence => {
+            write!(
+                f,
+                "{} {} [{}]. ",
                 Keyword::Dist,
                 variables.iter().format(", "),
-                expr,
-                operand
-            ),
-            ProcessExprKind::Binary { op, lhs, rhs } => write!(f, "({lhs} {op} {rhs})"),
-            ProcessExprKind::Hide { actions, operand } => {
-                if !actions.is_empty() {
-                    write!(f, "{}({{{}}}, {})", Keyword::Hide, actions.iter().format(", "), operand)
-                } else {
-                    Ok(())
-                }
-            }
-            ProcessExprKind::Rename { renames, operand } => {
-                if !renames.is_empty() {
-                    write!(
-                        f,
-                        "{}({{{}}}, {})",
-                        Keyword::Rename,
-                        renames.iter().format(", "),
-                        operand
-                    )
-                } else {
-                    Ok(())
-                }
-            }
-            ProcessExprKind::Allow { actions, operand } => {
-                if !actions.is_empty() {
-                    write!(
-                        f,
-                        "{}({{{}}}, {})",
-                        Keyword::Allow,
-                        actions.iter().format(", "),
-                        operand
-                    )
-                } else {
-                    Ok(())
-                }
-            }
-            ProcessExprKind::Block { actions, operand } => {
-                if !actions.is_empty() {
-                    write!(
-                        f,
-                        "{}({{{}}}, {})",
-                        Keyword::Block,
-                        actions.iter().format(", "),
-                        operand
-                    )
-                } else {
-                    Ok(())
-                }
-            }
-            ProcessExprKind::Comm { comm, operand } => {
-                if !comm.is_empty() {
-                    write!(f, "{}({{{}}}, {})", Keyword::Comm, comm.iter().format(", "), operand)
-                } else {
-                    Ok(())
-                }
-            }
-            ProcessExprKind::Condition { condition, then, else_ } => {
-                // Wrap the whole conditional so it stays a single unit when it is
-                // an operand of a higher-precedence operator such as sequence. The condition
-                // must be a unit, which the display of a data expression always is.
-                if let Some(else_) = else_ {
-                    write!(f, "({condition} -> ({then}) <> ({else_}))")
-                } else {
-                    write!(f, "({condition} -> ({then}))")
-                }
-            }
-            ProcessExprKind::At { expr, operand } => write!(f, "({expr})@({operand})"),
+                data(distribution)
+            )?;
+            write_operand(f, operand, level, true, false, precedence)
         }
+        ProcessExprKind::Dist {
+            variables,
+            expr: distribution,
+            operand,
+        } => write!(
+            f,
+            "({} {} [{}] . {})",
+            Keyword::Dist,
+            variables.iter().format(", "),
+            data(distribution),
+            process(operand)
+        ),
+        ProcessExprKind::Binary { op, lhs, rhs } => write_infix(f, expr, lhs, op, rhs, precedence),
+        // The grammar has no `hide` with an empty set; hiding no actions does not change the
+        // operand.
+        ProcessExprKind::Hide { actions, operand } if actions.is_empty() => write!(f, "({})", process(operand)),
+        ProcessExprKind::Hide { actions, operand } => write!(
+            f,
+            "{}({{{}}}, {})",
+            Keyword::Hide,
+            actions.iter().format(", "),
+            process(operand)
+        ),
+        ProcessExprKind::Rename { renames, operand } => write!(
+            f,
+            "{}({{{}}}, {})",
+            Keyword::Rename,
+            renames.iter().format(", "),
+            process(operand)
+        ),
+        ProcessExprKind::Allow { actions, operand } => write!(
+            f,
+            "{}({{{}}}, {})",
+            Keyword::Allow,
+            actions.iter().format(", "),
+            process(operand)
+        ),
+        // The grammar has no `block` with an empty set; blocking no actions does not change the
+        // operand.
+        ProcessExprKind::Block { actions, operand } if actions.is_empty() => write!(f, "({})", process(operand)),
+        ProcessExprKind::Block { actions, operand } => write!(
+            f,
+            "{}({{{}}}, {})",
+            Keyword::Block,
+            actions.iter().format(", "),
+            process(operand)
+        ),
+        ProcessExprKind::Comm { comm, operand } => write!(
+            f,
+            "{}({{{}}}, {})",
+            Keyword::Comm,
+            comm.iter().format(", "),
+            process(operand)
+        ),
+        ProcessExprKind::Condition { condition, then, else_ } if precedence => {
+            // The condition is a `DataExprUnit`, and the then branch ends at the `<>` of the else
+            // branch, so it continues after the then branch like an infix operator.
+            write_data_unit(f, condition, precedence)?;
+            write!(f, " -> ")?;
+            write_operand(f, then, level, true, else_.is_some(), precedence)?;
+            if let Some(else_) = else_ {
+                write!(f, " <> ")?;
+                write_operand(f, else_, level, true, false, precedence)?;
+            }
+            Ok(())
+        }
+        ProcessExprKind::Condition { condition, then, else_ } => {
+            // Wrap the whole conditional so it stays a single unit when it is
+            // an operand of a higher-precedence operator such as sequence. The condition
+            // must be a unit, which the display of a data expression always is.
+            if let Some(else_) = else_ {
+                write!(
+                    f,
+                    "({} -> ({}) <> ({}))",
+                    data(condition),
+                    process(then),
+                    process(else_)
+                )
+            } else {
+                write!(f, "({} -> ({}))", data(condition), process(then))
+            }
+        }
+        ProcessExprKind::At { expr: timed, operand } if precedence => {
+            // The grammar allows one time stamp per operand, and the time stamp is a `DataExprUnit`.
+            if matches!(timed.node, ProcessExprKind::At { .. }) {
+                write!(f, "({})", process(timed))?;
+            } else {
+                write_operand(f, timed, level, true, true, precedence)?;
+            }
+            write!(f, "@")?;
+            write_data_unit(f, operand, precedence)
+        }
+        ProcessExprKind::At { expr: timed, operand } => write!(f, "(({})@({}))", process(timed), data(operand)),
     }
 }
 
@@ -657,6 +752,11 @@ impl Mcrl2Parser {
     }
 
     fn RenExprSet(renames: ParseNode) -> ParseResult<Vec<Rename>> {
+        // The list is optional in the grammar, so an empty set has no children.
+        if renames.children().count() == 0 {
+            return Ok(Vec::new());
+        }
+
         match_nodes!(renames.into_children();
             [RenExprList(renames)] => {
                 Ok(renames)
