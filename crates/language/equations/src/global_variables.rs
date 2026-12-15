@@ -10,14 +10,17 @@ use merc_sabre::utilities::VecSubstitution;
 use merc_sabre::utilities::apply_substitution;
 use merc_utilities::MercError;
 
-use crate::Arguments;
 use crate::EquationIndex;
 use crate::ParameterisedSystem;
 use crate::Visitor;
 
 /// Removes the global variables of `system` that do not occur free in any equation or in the
-/// initial instantiation, and returns them. A global variable only stands for an arbitrary value,
-/// so one that does not occur does not change the solution or the behaviour.
+/// initial instantiation, and returns them.
+///
+/// # Postconditions
+///
+/// The system has the same solution or behaviour as before, for every valuation of the global
+/// variables.
 pub fn remove_unused_global_variables<S: ParameterisedSystem>(system: &mut S) -> Vec<DataVariable> {
     let mut occurring = Occurring::default();
     for equation in 0..system.num_equations() {
@@ -27,29 +30,31 @@ pub fn remove_unused_global_variables<S: ParameterisedSystem>(system: &mut S) ->
         occurring.variables.extend(free_variables(argument));
     }
 
-    let keep: Vec<bool> = system
-        .global_variables()
-        .iter()
-        .map(|variable| occurring.variables.contains(variable))
-        .collect();
-    let removed: Vec<DataVariable> = system
-        .global_variables()
-        .iter()
-        .zip(&keep)
-        .filter(|(_, keep)| !**keep)
-        .map(|(variable, _)| variable.clone())
-        .collect();
-    if !removed.is_empty() {
-        system.retain_global_variables(&keep);
-    }
+    let mut removed = Vec::new();
+    system.retain_global_variables(|variable| {
+        let occurs = occurring.variables.contains(variable);
+        if !occurs {
+            removed.push(variable.clone());
+        }
+        occurs
+    });
     removed
 }
 
 /// Replaces every free occurrence of a global variable of `system` by the value that
 /// `representative` gives for its sort, and returns the chosen values. An occurrence in the scope
-/// of a parameter or bound variable with the same name is not free, and is kept. This removes the
-/// arbitrary values, so the result has fewer behaviours or solutions than the system read with
-/// every value of the global variables, but is one of its instances.
+/// of a parameter or bound variable with the same name is not free, and is kept.
+///
+/// # Preconditions
+///
+/// `system` is global variable insensitive, see [ParameterisedSystem]. This is not checked. The
+/// result is otherwise still the instance of `system` for the returned values, but says nothing
+/// about its other instances.
+///
+/// # Postconditions
+///
+/// The result has no global variables, and the same solution or behaviour as `system` for every
+/// valuation of its global variables.
 ///
 /// # Errors
 ///
@@ -90,7 +95,7 @@ where
         });
     }
     system.map_initial(&mut |expression| apply_substitution(expression, &sigma));
-    system.retain_global_variables(&vec![false; sigma.len()]);
+    system.retain_global_variables(|_| false);
 
     info!("Instantiated {} global variable(s)", sigma.len());
     Ok(sigma)
@@ -112,15 +117,13 @@ impl Visitor for Occurring {
         guards: &[DataExpression],
         _bound: &[DataVariable],
         _target: EquationIndex,
-        arguments: Arguments<'_>,
+        arguments: &[Option<DataExpression>],
     ) {
         for guard in guards {
             self.variables.extend(free_variables(guard));
         }
-        for position in 0..arguments.len() {
-            if let Some(argument) = arguments.get(position) {
-                self.variables.extend(free_variables(argument));
-            }
+        for argument in arguments.iter().flatten() {
+            self.variables.extend(free_variables(argument));
         }
     }
 }

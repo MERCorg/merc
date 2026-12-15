@@ -1,17 +1,14 @@
-use ahash::AHashSet;
 use log::info;
 use merc_data::DataExpression;
 use merc_data::DataVariable;
-use merc_data::free_variables;
 use merc_data::is_bool_literal;
 use merc_data::is_closed;
 use merc_sabre::RewriteEngine;
-use merc_sabre::is_first_order;
 use merc_sabre::utilities::Shadowed;
 use merc_sabre::utilities::VecSubstitution;
 
-use crate::Arguments;
 use crate::EquationIndex;
+use crate::ParameterIndex;
 use crate::ParameterisedSystem;
 use crate::Visitor;
 
@@ -58,57 +55,43 @@ impl Value {
 /// of all binders on the path to its instantiation, so a guard outside a binder that shadows a
 /// parameter keeps that parameter, which can only keep the instantiation enabled.
 ///
-/// The expressions that the rewriters do not support (see [is_first_order]) cannot be rewritten
-/// after the substitution, so a parameter that occurs in one is kept, and such a guard counts as
-/// true.
-///
 /// # Preconditions
 ///
-/// `rewriter` is built from a data specification that contains the sorts and functions of
-/// `system`.
+/// - `rewriter` is built from a data specification that contains the sorts and functions of
+///   `system`.
+/// - `rewriter` supports every data expression of `system`.
+///
+/// # Postconditions
+///
+/// The system has the same solution or behaviour as before, for every valuation of the global
+/// variables.
 pub fn eliminate_constant_parameters<S: ParameterisedSystem, R: RewriteEngine>(
     system: &mut S,
     rewriter: &mut R,
 ) -> Vec<VecSubstitution> {
-    let equations = system.num_equations();
-    let mut values: Vec<Vec<Value>> = (0..equations)
-        .map(|equation| {
-            let index = EquationIndex::new(equation);
-            let mut unsupported = Unsupported::default();
-            system.visit(index, &mut unsupported);
-            system
-                .parameters(index)
-                .iter()
-                .map(|parameter| {
-                    if unsupported.variables.contains(parameter) {
-                        Value::Varying
-                    } else {
-                        Value::Unreached
-                    }
-                })
-                .collect()
-        })
+    // Initially no equation is reached.
+    let equations = || (0..system.num_equations()).map(EquationIndex::new);
+    let mut values: Vec<Vec<Value>> = equations()
+        .map(|equation| vec![Value::Unreached; system.parameters(equation).len()])
         .collect();
+    let mut reached = vec![false; system.num_equations()];
+    let mut queued = vec![false; system.num_equations()];
 
-    // An equation is visited when it is first reached and whenever the value of one of its
-    // parameters changes; an equation without parameters, or whose parameters all vary, is
-    // otherwise never visited.
+    // The initial instantiation reaches its equation, with the values of its arguments.
     let (initial, arguments) = system.initial();
-    let mut reached = vec![false; equations];
-    let mut queued = vec![false; equations];
-    let mut pending = Vec::new();
-    for (position, argument) in arguments.iter().enumerate() {
-        let value = (is_closed(argument) && is_first_order(argument)).then(|| rewriter.rewrite(argument));
-        values[initial.value()][position].join(value);
+    for (value, argument) in values[initial].iter_mut().zip(arguments) {
+        value.join(is_closed(argument).then(|| rewriter.rewrite(argument)));
     }
-    reached[initial.value()] = true;
-    queued[initial.value()] = true;
-    pending.push(initial.value());
+    reached[initial] = true;
+    queued[initial] = true;
 
+    // Propagate the values along the instantiations until nothing changes. An equation is visited
+    // when it is first reached and whenever the value of one of its parameters changes; one
+    // without parameters, or whose parameters all vary, is otherwise never visited.
+    let mut pending = vec![initial];
     while let Some(equation) = pending.pop() {
         queued[equation] = false;
-        let index = EquationIndex::new(equation);
-        let sigma = constants(system.parameters(index), &values[equation]);
+        let sigma = constants(system.parameters(equation), &values[equation]);
         let mut propagation = Propagation {
             rewriter: &mut *rewriter,
             sigma: &sigma,
@@ -117,18 +100,19 @@ pub fn eliminate_constant_parameters<S: ParameterisedSystem, R: RewriteEngine>(
             targets: Vec::new(),
             joins: Vec::new(),
         };
-        system.visit(index, &mut propagation);
+        system.visit(equation, &mut propagation);
 
+        let Propagation { targets, joins, .. } = propagation;
         let mut changed = Vec::new();
-        for target in propagation.targets {
+        for target in targets {
             if !reached[target] {
                 reached[target] = true;
                 changed.push(target);
             }
         }
-        for (target, position, value) in propagation.joins {
-            if values[target][position].join(value) {
-                changed.push(target);
+        for Join { parameter, value } in joins {
+            if values[parameter.equation][parameter.position].join(value) {
+                changed.push(parameter.equation);
             }
         }
         for target in changed {
@@ -139,34 +123,22 @@ pub fn eliminate_constant_parameters<S: ParameterisedSystem, R: RewriteEngine>(
         }
     }
 
-    // Substitute the constants of every equation, then remove them everywhere.
-    let mut eliminated = Vec::with_capacity(equations);
-    for (equation, values) in values.iter().enumerate() {
-        let index = EquationIndex::new(equation);
-        let sigma = constants(system.parameters(index), values);
+    // Substitute the constants in the right-hand side of their equation.
+    let eliminated: Vec<VecSubstitution> = equations()
+        .map(|equation| constants(system.parameters(equation), &values[equation]))
+        .collect();
+    for (equation, sigma) in eliminated.iter().enumerate() {
         if !sigma.is_empty() {
-            system.map_data(index, &mut |bound, expression| {
-                if is_first_order(expression) {
-                    rewriter.rewrite_with(expression, &Shadowed::new(&sigma, bound))
-                } else {
-                    expression.clone()
-                }
+            system.map_data(EquationIndex::new(equation), &mut |bound, expression| {
+                rewriter.rewrite_with(expression, &Shadowed::new(sigma, bound))
             });
         }
-        eliminated.push(sigma);
     }
-    if eliminated.iter().any(|sigma| !sigma.is_empty()) {
-        let keep: Vec<Vec<bool>> = values
-            .iter()
-            .map(|values| {
-                values
-                    .iter()
-                    .map(|value| !matches!(value, Value::Constant(_)))
-                    .collect()
-            })
-            .collect();
-        system.retain_parameters(&keep);
-    }
+
+    // Remove them, with their arguments.
+    system.retain_parameters(|parameter, _| {
+        !matches!(values[parameter.equation][parameter.position], Value::Constant(_))
+    });
 
     info!(
         "Constant elimination removed {} parameter(s)",
@@ -187,56 +159,25 @@ fn constants(parameters: &[DataVariable], values: &[Value]) -> VecSubstitution {
         .collect()
 }
 
-/// Collects the free variables of the expressions that the rewriters do not support.
-#[derive(Default)]
-struct Unsupported {
-    variables: AHashSet<DataVariable>,
-}
-
-impl Unsupported {
-    fn collect(&mut self, expression: &DataExpression) {
-        if !is_first_order(expression) {
-            self.variables.extend(free_variables(expression));
-        }
-    }
-}
-
-impl Visitor for Unsupported {
-    fn observe(&mut self, expression: &DataExpression) {
-        self.collect(expression);
-    }
-
-    fn instantiation(
-        &mut self,
-        guards: &[DataExpression],
-        _bound: &[DataVariable],
-        _target: EquationIndex,
-        arguments: Arguments<'_>,
-    ) {
-        for guard in guards {
-            self.collect(guard);
-        }
-        for position in 0..arguments.len() {
-            if let Some(argument) = arguments.get(position) {
-                self.collect(argument);
-            }
-        }
-    }
-}
-
 /// Computes the values that the instantiations of one equation give, under the constants `sigma`
 /// of that equation.
 struct Propagation<'a, R> {
     rewriter: &'a mut R,
     sigma: &'a VecSubstitution,
     /// The equation whose right-hand side is visited.
-    equation: usize,
+    equation: EquationIndex,
     /// The values of the parameters of the equation, for the arguments that keep them.
     values: &'a [Value],
     /// The targets of the instantiations whose guards are not `false`.
-    targets: Vec<usize>,
-    /// `(target, position, value)`, with `None` for a value that is not constant.
-    joins: Vec<(usize, usize, Option<DataExpression>)>,
+    targets: Vec<EquationIndex>,
+    /// The arguments of these instantiations.
+    joins: Vec<Join>,
+}
+
+/// An instantiation gives `parameter` this value, or one that is not constant for `None`.
+struct Join {
+    parameter: ParameterIndex,
+    value: Option<DataExpression>,
 }
 
 impl<R: RewriteEngine> Visitor for Propagation<'_, R> {
@@ -247,37 +188,43 @@ impl<R: RewriteEngine> Visitor for Propagation<'_, R> {
         guards: &[DataExpression],
         bound: &[DataVariable],
         target: EquationIndex,
-        arguments: Arguments<'_>,
+        arguments: &[Option<DataExpression>],
     ) {
-        let sigma = Shadowed::new(self.sigma, bound);
         debug_assert!(
-            matches!(arguments, Arguments::Full(_)) || target.value() == self.equation,
+            target == self.equation || arguments.iter().all(Option::is_some),
             "an argument that keeps a value only occurs in an instantiation of the equation itself"
         );
+
+        let sigma = Shadowed::new(self.sigma, bound);
         let disabled = guards
             .iter()
-            .any(|guard| is_first_order(guard) && is_bool_literal(&self.rewriter.rewrite_with(guard, &sigma), false));
+            .any(|guard| is_bool_literal(&self.rewriter.rewrite_with(guard, &sigma), false));
         if disabled {
             return;
         }
 
-        self.targets.push(target.value());
+        self.targets.push(target);
 
-        for position in 0..arguments.len() {
-            let value = match arguments.get(position) {
+        for (position, argument) in arguments.iter().enumerate() {
+            let value = match argument {
                 // A value with a variable, also a bound one, differs between instantiations.
-                Some(argument) if is_first_order(argument) => {
+                Some(argument) => {
                     let value = self.rewriter.rewrite_with(argument, &sigma);
                     is_closed(&value).then_some(value)
                 }
-                Some(_) => None,
                 // The parameter keeps its value, which is only constant if it is constant here.
                 None => match &self.values[position] {
                     Value::Constant(value) => Some(value.clone()),
                     Value::Unreached | Value::Varying => None,
                 },
             };
-            self.joins.push((target.value(), position, value));
+            self.joins.push(Join {
+                parameter: ParameterIndex {
+                    equation: target,
+                    position,
+                },
+                value,
+            });
         }
     }
 }

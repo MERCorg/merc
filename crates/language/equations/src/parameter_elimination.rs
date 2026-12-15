@@ -1,11 +1,13 @@
 use ahash::AHashSet;
+use ahash::HashMap;
+use ahash::HashMapExt;
 use log::info;
 use merc_data::DataExpression;
 use merc_data::DataVariable;
 use merc_data::free_variables;
 
-use crate::Arguments;
 use crate::EquationIndex;
+use crate::ParameterIndex;
 use crate::ParameterisedSystem;
 use crate::Visitor;
 
@@ -20,81 +22,67 @@ use crate::Visitor;
 ///
 /// A bound variable with the name and sort of a parameter is the same variable for
 /// [free_variables], so its occurrences make that parameter used. That only keeps a parameter.
+///
+/// # Postconditions
+///
+/// The system has the same solution or behaviour as before, for every valuation of the global
+/// variables.
 pub fn remove_unused_parameters<S: ParameterisedSystem>(system: &mut S) -> Vec<Vec<DataVariable>> {
-    let equations = system.num_equations();
+    let mut used: AHashSet<ParameterIndex> = AHashSet::new();
+    // For every parameter, the parameters that its arguments read, which are used when it is.
+    let mut dependencies: HashMap<ParameterIndex, Vec<ParameterIndex>> = HashMap::new();
 
-    // The parameters that are observed, and the dependencies `(X, j)` of every parameter `(Y, k)`.
-    let mut used: Vec<Vec<bool>> = (0..equations)
-        .map(|equation| vec![false; system.parameters(EquationIndex::new(equation)).len()])
-        .collect();
-    let mut dependencies: Vec<Vec<Vec<(usize, usize)>>> = used
-        .iter()
-        .map(|parameters| vec![Vec::new(); parameters.len()])
-        .collect();
-    for (equation, observed) in used.iter_mut().enumerate() {
-        let index = EquationIndex::new(equation);
-        let mut collector = Collector {
-            observed: AHashSet::new(),
-            arguments: Vec::new(),
+    // Collect the parameters that occur in an observed expression or a guard, and the
+    // dependencies of every parameter.
+    for equation in (0..system.num_equations()).map(EquationIndex::new) {
+        let mut collector = Collector::default();
+        system.visit(equation, &mut collector);
+
+        let parameters = || {
+            let variables = system.parameters(equation).iter().enumerate();
+            variables.map(|(position, variable)| (ParameterIndex { equation, position }, variable))
         };
-        system.visit(index, &mut collector);
-
-        let parameters = system.parameters(index);
-        for (position, parameter) in parameters.iter().enumerate() {
-            if collector.observed.contains(parameter) {
-                observed[position] = true;
-            }
-        }
-        for (target, position, variables) in collector.arguments {
-            match variables {
-                Read::Variables(variables) => {
-                    for (source, parameter) in parameters.iter().enumerate() {
-                        if variables.contains(parameter) {
-                            dependencies[target][position].push((equation, source));
-                        }
-                    }
-                }
-                Read::Unchanged => dependencies[target][position].push((equation, position)),
-            }
-        }
-    }
-
-    // The least fixpoint, by a work list of the parameters that became used.
-    let mut pending: Vec<(usize, usize)> = used
-        .iter()
-        .enumerate()
-        .flat_map(|(equation, parameters)| {
-            parameters
-                .iter()
-                .enumerate()
-                .filter(|(_, used)| **used)
-                .map(move |(position, _)| (equation, position))
-        })
-        .collect();
-    while let Some((equation, position)) = pending.pop() {
-        for &(source, parameter) in &dependencies[equation][position] {
-            if !used[source][parameter] {
-                used[source][parameter] = true;
-                pending.push((source, parameter));
+        used.extend(
+            parameters()
+                .filter(|(_, variable)| collector.observed.contains(*variable))
+                .map(|(parameter, _)| parameter),
+        );
+        for (target, read) in collector.arguments {
+            let sources = dependencies.entry(target).or_default();
+            match read {
+                Read::Variables(variables) => sources.extend(
+                    parameters()
+                        .filter(|(_, variable)| variables.contains(*variable))
+                        .map(|(parameter, _)| parameter),
+                ),
+                Read::Unchanged => sources.push(ParameterIndex {
+                    equation,
+                    position: target.position,
+                }),
             }
         }
     }
 
-    let mut removed = Vec::with_capacity(equations);
-    for (equation, keep) in used.iter().enumerate() {
-        let index = EquationIndex::new(equation);
-        let unused: Vec<DataVariable> = system
-            .parameters(index)
-            .iter()
-            .zip(keep)
-            .filter(|(_, keep)| !**keep)
-            .map(|(parameter, _)| parameter.clone())
-            .collect();
-        removed.push(unused);
+    // Compute the least set that is closed under the dependencies, with a work list of the
+    // parameters that became used.
+    let mut pending: Vec<ParameterIndex> = used.iter().copied().collect();
+    while let Some(parameter) = pending.pop() {
+        for &source in dependencies.get(&parameter).into_iter().flatten() {
+            if used.insert(source) {
+                pending.push(source);
+            }
+        }
     }
-    if removed.iter().any(|unused| !unused.is_empty()) {
-        system.retain_parameters(&used);
-    }
+
+    // Remove the other parameters, with their arguments.
+    let mut removed = vec![Vec::new(); system.num_equations()];
+    system.retain_parameters(|parameter, variable| {
+        let keep = used.contains(&parameter);
+        if !keep {
+            removed[parameter.equation].push(variable.clone());
+        }
+        keep
+    });
 
     info!(
         "Parameter elimination removed {} parameter(s)",
@@ -112,10 +100,11 @@ enum Read {
 }
 
 /// Collects the free variables of the observed expressions and guards, and what every argument
-/// reads.
+/// reads, with the parameter that it is the argument for.
+#[derive(Default)]
 struct Collector {
     observed: AHashSet<DataVariable>,
-    arguments: Vec<(usize, usize, Read)>,
+    arguments: Vec<(ParameterIndex, Read)>,
 }
 
 impl Visitor for Collector {
@@ -128,21 +117,21 @@ impl Visitor for Collector {
         guards: &[DataExpression],
         _bound: &[DataVariable],
         target: EquationIndex,
-        arguments: Arguments<'_>,
+        arguments: &[Option<DataExpression>],
     ) {
         for guard in guards {
             self.observed.extend(free_variables(guard));
         }
-        for position in 0..arguments.len() {
-            let read = match arguments.get(position) {
-                Some(argument) => {
-                    let mut variables = AHashSet::new();
-                    variables.extend(free_variables(argument));
-                    Read::Variables(variables)
-                }
+        for (position, argument) in arguments.iter().enumerate() {
+            let read = match argument {
+                Some(argument) => Read::Variables(free_variables(argument).into_iter().collect()),
                 None => Read::Unchanged,
             };
-            self.arguments.push((target.value(), position, read));
+            let parameter = ParameterIndex {
+                equation: target,
+                position,
+            };
+            self.arguments.push((parameter, read));
         }
     }
 }

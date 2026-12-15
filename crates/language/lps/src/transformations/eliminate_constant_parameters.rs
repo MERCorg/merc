@@ -15,7 +15,8 @@ use crate::LinearProcessSpecification;
 ///
 /// # Preconditions
 ///
-/// `rewriter` is built from a data specification that contains the sorts and functions of `lps`.
+/// - `rewriter` is built from a data specification that contains the sorts and functions of `lps`.
+/// - `rewriter` supports every data expression of `lps`.
 ///
 /// # Postconditions
 ///

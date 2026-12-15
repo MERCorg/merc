@@ -10,6 +10,16 @@ use crate::transformations::representative_generator::RepresentativeGenerator;
 /// representative of its sort in `data_specification`, so a global variable that a process
 /// parameter or summation variable shadows is not replaced in its scope.
 ///
+/// # Preconditions
+///
+/// `lps` is global variable insensitive: every two valuations of its global variables give strongly
+/// bisimilar behaviour, see [merc_equations::ParameterisedSystem]. This is not checked.
+///
+/// # Postconditions
+///
+/// The result has no global variables, and is strongly bisimilar to `lps` for every valuation of
+/// its global variables.
+///
 /// # Errors
 ///
 /// Fails when a global variable has a sort without a representative.
