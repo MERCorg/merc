@@ -33,10 +33,8 @@ use merc_syntax::StateVarDecl;
 use merc_syntax::Traverse;
 use merc_syntax::UntypedStateFrmSpec;
 use merc_syntax::fresh_state_var_generator;
-use merc_syntax::respan;
 use merc_utilities::FreshNameGenerator;
 use merc_utilities::MercError;
-use merc_utilities::Span;
 
 use crate::ParityGame;
 use crate::Player;
@@ -258,7 +256,7 @@ fn convert_regular_iteration(
         } else {
             FixedPointOperator::Least
         },
-        variable: StateVarDecl::new(respan(Span::default(), iteration_var.clone()), Vec::new()),
+        variable: StateVarDecl::new(iteration_var.clone().into(), Vec::new()),
         body: Box::new(
             StateFrmKind::Binary {
                 op: if modality == ModalityOperator::Box {
@@ -270,7 +268,7 @@ fn convert_regular_iteration(
                     StateFrmKind::Modality {
                         operator: *operator,
                         formula: reg_frm.clone(),
-                        expr: Box::new(StateFrmKind::Id(respan(Span::default(), iteration_var), Vec::new()).into()),
+                        expr: Box::new(StateFrmKind::Id(iteration_var.into(), Vec::new()).into()),
                     }
                     .into(),
                 ),

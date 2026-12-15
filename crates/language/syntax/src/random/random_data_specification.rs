@@ -9,7 +9,6 @@ use crate::SortDecl;
 use crate::SortExpression;
 use crate::SortExpressionKind;
 use crate::UntypedDataSpecification;
-use crate::respan;
 use crate::syntax_tree::ConstructorDecl;
 use crate::syntax_tree::Sort;
 
@@ -109,14 +108,14 @@ fn random_constructor<R: Rng>(
         .map(|field_index| {
             let field_name = format!("{name}_f{field_index}");
             (
-                Some(respan(Span::default(), field_name)),
+                Some(field_name.into()),
                 random_sort_expr(rng, earlier, depth, constructor_id),
             )
         })
         .collect::<Vec<_>>();
 
     ConstructorDecl {
-        name: respan(Span::default(), name),
+        name: name.into(),
         args,
         recogniser: None,
     }

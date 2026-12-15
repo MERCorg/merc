@@ -8,6 +8,7 @@ use std::sync::LazyLock;
 use crate::Mcrl2Parser;
 use crate::ParseResult;
 use crate::Rule;
+use crate::respan;
 use crate::spanned::Spanned;
 
 use super::ActFrm;
@@ -48,7 +49,7 @@ pub type RegFrm = Spanned<RegFrmKind>;
 impl RegFrmKind {
     /// Wraps this kind together with a source `span` into a [RegFrm].
     pub fn spanned(self, span: Span) -> RegFrm {
-        Spanned { node: self, span }
+        respan(span, self)
     }
 }
 

@@ -47,20 +47,14 @@ impl<T: TakeRecursiveChildren + Default> Spanned<T> {
     /// Transforms the wrapped value while preserving the span.
     pub fn map<U: TakeRecursiveChildren + Default>(self, function: impl FnOnce(T) -> U) -> Spanned<U> {
         let (node, span) = self.into_parts();
-        Spanned {
-            node: function(node),
-            span,
-        }
+        respan(span, function(node))
     }
 }
 
 /// Wraps a synthetic `node`, which has no source location.
 impl<T: TakeRecursiveChildren> From<T> for Spanned<T> {
     fn from(node: T) -> Self {
-        Spanned {
-            node,
-            span: Span::default(),
-        }
+        respan(Span::default(), node)
     }
 }
 

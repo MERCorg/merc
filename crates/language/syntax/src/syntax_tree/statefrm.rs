@@ -17,6 +17,7 @@ use crate::ParseResult;
 use crate::Quantifier;
 use crate::RegFrm;
 use crate::Rule;
+use crate::respan;
 use crate::spanned::Spanned;
 
 use super::Assoc;
@@ -146,7 +147,7 @@ pub type StateFrm = Spanned<StateFrmKind>;
 impl StateFrmKind {
     /// Wraps this kind together with a source `span` into a [StateFrm].
     pub fn spanned(self, span: Span) -> StateFrm {
-        Spanned { node: self, span }
+        respan(span, self)
     }
 }
 

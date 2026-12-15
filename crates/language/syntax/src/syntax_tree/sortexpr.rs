@@ -13,6 +13,7 @@ use crate::Mcrl2Parser;
 use crate::ParseResult;
 use crate::Rule;
 use crate::Spanned;
+use crate::respan;
 
 use super::Assoc;
 use super::Fixity;
@@ -72,7 +73,7 @@ pub type SortExpression = Spanned<SortExpressionKind>;
 impl SortExpressionKind {
     /// Wraps this kind together with a source `span` into a [SortExpression].
     pub fn spanned(self, span: Span) -> SortExpression {
-        Spanned { node: self, span }
+        respan(span, self)
     }
 }
 

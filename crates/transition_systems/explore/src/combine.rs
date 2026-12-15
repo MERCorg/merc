@@ -931,8 +931,6 @@ mod tests {
     use merc_lts::SimpleAction;
     use merc_syntax::CommExpr;
     use merc_syntax::MultiActionLabel;
-    use merc_syntax::Span;
-    use merc_syntax::respan;
 
     use streaming_iterator::StreamingIterator;
 
@@ -989,8 +987,8 @@ mod tests {
 
     fn comm(from: &[&str], to: &str) -> CommExpr {
         CommExpr::new(
-            MultiActionLabel::new(from.iter().map(|s| respan(Span::default(), s.to_string())).collect()),
-            respan(Span::default(), to.to_owned()),
+            MultiActionLabel::new(from.iter().map(|s| s.to_string().into()).collect()),
+            to.to_owned().into(),
         )
     }
 

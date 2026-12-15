@@ -22,6 +22,7 @@ use crate::MultiActionLabel;
 use crate::ParseResult;
 use crate::Rename;
 use crate::Rule;
+use crate::respan;
 use crate::spanned::Spanned;
 
 use super::Assignment;
@@ -114,7 +115,7 @@ pub type ProcessExpr = Spanned<ProcessExprKind>;
 impl ProcessExprKind {
     /// Wraps this kind together with a source `span` into a [ProcessExpr].
     pub fn spanned(self, span: Span) -> ProcessExpr {
-        Spanned { node: self, span }
+        respan(span, self)
     }
 }
 
@@ -570,7 +571,7 @@ impl Mcrl2Parser {
     pub(crate) fn ActIdSet(actions: ParseNode) -> ParseResult<Vec<ActionName>> {
         match_nodes!(actions.into_children();
             [IdList(list)] => {
-                Ok(list.into_iter().map(|(node, span)| ActionName { node, span }).collect())
+                Ok(list.into_iter().map(|(node, span)| respan(span, node)).collect())
             },
         )
     }

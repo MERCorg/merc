@@ -14,6 +14,7 @@ use crate::Mcrl2Parser;
 use crate::ParseResult;
 use crate::Quantifier;
 use crate::Rule;
+use crate::respan;
 use crate::spanned::Spanned;
 
 use super::Assoc;
@@ -61,7 +62,7 @@ pub type PbesExpr = Spanned<PbesExprKind>;
 impl PbesExprKind {
     /// Wraps this kind together with a source `span` into a [PbesExpr].
     pub fn spanned(self, span: Span) -> PbesExpr {
-        Spanned { node: self, span }
+        respan(span, self)
     }
 }
 

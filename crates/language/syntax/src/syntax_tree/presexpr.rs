@@ -17,6 +17,7 @@ use crate::Keyword;
 use crate::Mcrl2Parser;
 use crate::ParseResult;
 use crate::Rule;
+use crate::respan;
 use crate::spanned::Spanned;
 
 use super::Assoc;
@@ -81,7 +82,7 @@ pub type PresExpr = Spanned<PresExprKind>;
 impl PresExprKind {
     /// Wraps this kind together with a source `span` into a [PresExpr].
     pub fn spanned(self, span: Span) -> PresExpr {
-        Spanned { node: self, span }
+        respan(span, self)
     }
 }
 

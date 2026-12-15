@@ -14,6 +14,7 @@ use crate::Mcrl2Parser;
 use crate::ParseResult;
 use crate::Quantifier;
 use crate::Rule;
+use crate::respan;
 use crate::spanned::Spanned;
 
 use super::Assoc;
@@ -149,7 +150,7 @@ pub type DataExpr = Spanned<DataExprKind>;
 impl DataExprKind {
     /// Wraps this kind together with a source `span`.
     pub fn spanned(self, span: Span) -> DataExpr {
-        Spanned { node: self, span }
+        respan(span, self)
     }
 }
 
@@ -184,7 +185,7 @@ pub type Assignment = Spanned<AssignmentData>;
 impl AssignmentData {
     /// Wraps this data together with a source `span`.
     pub fn spanned(self, span: Span) -> Assignment {
-        Spanned { node: self, span }
+        respan(span, self)
     }
 }
 
@@ -197,7 +198,7 @@ impl Assignment {
             expr,
             id: None,
         }
-        .spanned(Span::default())
+        .into()
     }
 }
 

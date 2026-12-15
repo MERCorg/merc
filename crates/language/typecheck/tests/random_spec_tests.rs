@@ -46,7 +46,7 @@ fn random_value_expression_type_checks_for_every_generated_sort() {
                     }],
                     id: None,
                 }
-                .spanned(Span::default()),
+                .into(),
             );
         }
 

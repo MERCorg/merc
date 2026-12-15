@@ -14,6 +14,7 @@ use crate::Mcrl2Parser;
 use crate::ParseResult;
 use crate::Quantifier;
 use crate::Rule;
+use crate::respan;
 use crate::spanned::Spanned;
 
 use super::Assoc;
@@ -74,7 +75,7 @@ pub type ActFrm = Spanned<ActFrmKind>;
 impl ActFrmKind {
     /// Wraps this kind together with a source `span` into an [ActFrm].
     pub fn spanned(self, span: Span) -> ActFrm {
-        Spanned { node: self, span }
+        respan(span, self)
     }
 }
 

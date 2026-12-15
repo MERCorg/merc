@@ -11,6 +11,7 @@ use pest::pratt_parser::PrattParser;
 use crate::Mcrl2Parser;
 use crate::Rule;
 use crate::TakeRecursiveChildren;
+use crate::respan;
 use crate::spanned::Spanned;
 
 mod actfrm;
@@ -135,7 +136,7 @@ impl<Id> IdDecl<Id> {
     /// own span.
     pub fn new(identifier: String, sort: SortExpression, span: merc_utilities::Span) -> Self {
         IdDecl {
-            identifier: Spanned { node: identifier, span },
+            identifier: respan(span, identifier),
             sort,
             id: None,
             var_id: None,
@@ -453,17 +454,11 @@ merc_pest_consume::declare_parser!(parser = Mcrl2Parser, rule = Rule);
 #[merc_pest_consume::parser_methods]
 impl Mcrl2Parser {
     pub(crate) fn Id(identifier: ParseNode) -> ParseResult<Spanned<String>> {
-        Ok(Spanned {
-            node: identifier.as_str().to_string(),
-            span: identifier.as_span().into(),
-        })
+        Ok(respan(identifier.as_span().into(), identifier.as_str().to_string()))
     }
 
     pub(crate) fn IdAt(identifier: ParseNode) -> ParseResult<Spanned<String>> {
-        Ok(Spanned {
-            node: identifier.as_str().to_string(),
-            span: identifier.as_span().into(),
-        })
+        Ok(respan(identifier.as_span().into(), identifier.as_str().to_string()))
     }
 
     pub(crate) fn IdList(identifiers: ParseNode) -> ParseResult<Vec<(String, Span)>> {

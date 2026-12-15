@@ -26,7 +26,6 @@ use crate::UntypedProcessSpecification;
 use crate::random_boolean_data_expression;
 use crate::random_data_specification;
 use crate::random_value_expression;
-use crate::respan;
 
 /// Generates a random linear process specification as an AST.
 ///
@@ -47,7 +46,7 @@ pub fn random_lps<R: Rng>(
     let action_declarations = action_names
         .iter()
         .map(|name| ActDecl {
-            identifier: synthetic_name(name.clone()),
+            identifier: name.clone().into(),
             args: Vec::new(),
             span: Span::default(),
         })
@@ -72,10 +71,10 @@ pub fn random_lps<R: Rng>(
                 .into();
                 let seq = ProcessExprKind::Binary {
                     op: ProcExprBinaryOp::Sequence,
-                    lhs: Box::new(ProcessExprKind::Action(respan(Span::default(), act.clone()), Vec::new()).into()),
+                    lhs: Box::new(ProcessExprKind::Action(act.clone().into(), Vec::new()).into()),
                     rhs: Box::new(
                         ProcessExprKind::Id(
-                            respan(Span::default(), "P".to_string()),
+                            "P".to_string().into(),
                             vec![Assignment::new(
                                 "s".to_string(),
                                 DataExprKind::Number(to.to_string()).into(),
@@ -115,7 +114,7 @@ pub fn random_lps<R: Rng>(
         .expect("summands is non-empty");
 
     let process_declarations = vec![ProcDecl {
-        identifier: respan(Span::default(), "P".to_string()),
+        identifier: "P".to_string().into(),
         params: vec![s_param],
         body,
         span: Span::default(),
@@ -123,7 +122,7 @@ pub fn random_lps<R: Rng>(
 
     let init_state = rng.random_range(0..num_states);
     let init = ProcessExprKind::Id(
-        respan(Span::default(), "P".to_string()),
+        "P".to_string().into(),
         vec![Assignment::new(
             "s".to_string(),
             DataExprKind::Number(init_state.to_string()).into(),
@@ -242,7 +241,7 @@ fn random_process_instance<R: Rng>(
             )
         })
         .collect();
-    ProcessExprKind::Id(respan(Span::default(), pv.name.clone()), assignments).into()
+    ProcessExprKind::Id(pv.name.clone().into(), assignments).into()
 }
 
 fn random_leaf<R: Rng>(
@@ -267,10 +266,7 @@ fn random_leaf<R: Rng>(
         0 => ProcessExprKind::Delta.into(),
         1 => ProcessExprKind::Tau.into(),
         2 => ProcessExprKind::Action(
-            respan(
-                Span::default(),
-                (*actions.choose(rng).expect("actions is non-empty")).to_string(),
-            ),
+            (*actions.choose(rng).expect("actions is non-empty")).to_string().into(),
             Vec::new(),
         )
         .into(),
@@ -361,7 +357,7 @@ fn random_process_expr<R: Rng>(
             // Seq: emit an action first, then an (unguarded) continuation.
             // The explicit action satisfies the guard, so the rhs may reference proc instances.
             let action = (*actions.choose(rng).expect("actions is non-empty")).to_string();
-            let lhs = ProcessExprKind::Action(respan(Span::default(), action), Vec::new()).into();
+            let lhs = ProcessExprKind::Action(action.into(), Vec::new()).into();
             let rhs = random_process_expr(rng, depth - 1, freevars, actions, proc_vars, sort_decls, false);
             ProcessExprKind::Binary {
                 op: ProcExprBinaryOp::Sequence,
@@ -374,17 +370,12 @@ fn random_process_expr<R: Rng>(
     }
 }
 
-/// Wraps a synthetically-generated action name in a default (empty) [Span].
-fn synthetic_name(name: String) -> ActionName {
-    respan(Span::default(), name)
-}
-
 fn apply_wrapper<R: Rng>(rng: &mut R, actions: &[&str], expr: ProcessExpr) -> ProcessExpr {
     match rng.random_range(0..5usize) {
         0 => {
             let a = (*actions.choose(rng).expect("actions is non-empty")).to_string();
             ProcessExprKind::Hide {
-                actions: vec![synthetic_name(a)],
+                actions: vec![a.into()],
                 operand: Box::new(expr),
             }
             .into()
@@ -392,7 +383,7 @@ fn apply_wrapper<R: Rng>(rng: &mut R, actions: &[&str], expr: ProcessExpr) -> Pr
         1 => {
             let a = (*actions.choose(rng).expect("actions is non-empty")).to_string();
             ProcessExprKind::Block {
-                actions: vec![synthetic_name(a)],
+                actions: vec![a.into()],
                 operand: Box::new(expr),
             }
             .into()
@@ -407,8 +398,8 @@ fn apply_wrapper<R: Rng>(rng: &mut R, actions: &[&str], expr: ProcessExpr) -> Pr
             .to_string();
             ProcessExprKind::Rename {
                 renames: vec![Rename {
-                    from: synthetic_name(from),
-                    to: synthetic_name(to),
+                    from: from.into(),
+                    to: to.into(),
                 }],
                 operand: Box::new(expr),
             }
@@ -426,10 +417,7 @@ fn apply_wrapper<R: Rng>(rng: &mut R, actions: &[&str], expr: ProcessExpr) -> Pr
                 .expect("pool has at least one element after removing a and b")
                 .clone();
             ProcessExprKind::Comm {
-                comm: vec![CommExpr::new(
-                    MultiActionLabel::new(vec![synthetic_name(a), synthetic_name(b)]),
-                    synthetic_name(c),
-                )],
+                comm: vec![CommExpr::new(MultiActionLabel::new(vec![a.into(), b.into()]), c.into())],
                 operand: Box::new(expr),
             }
             .into()
@@ -439,7 +427,7 @@ fn apply_wrapper<R: Rng>(rng: &mut R, actions: &[&str], expr: ProcessExpr) -> Pr
                 .map(|_| {
                     let size = rng.random_range(1..=2usize);
                     let mut acts: Vec<ActionName> = (0..size)
-                        .map(|_| synthetic_name((*actions.choose(rng).expect("actions is non-empty")).to_string()))
+                        .map(|_| (*actions.choose(rng).expect("actions is non-empty")).to_string().into())
                         .collect();
                     acts.sort();
                     acts.dedup();
@@ -495,7 +483,7 @@ fn random_process_specification_from_proc_vars<R: Rng>(
     let action_declarations = ACTIONS
         .iter()
         .map(|&name| ActDecl {
-            identifier: synthetic_name(name.to_string()),
+            identifier: name.to_string().into(),
             args: Vec::new(),
             span: Span::default(),
         })
@@ -506,7 +494,7 @@ fn random_process_specification_from_proc_vars<R: Rng>(
         .map(|pv| {
             let body = random_process_expr(rng, depth, &pv.params, ACTIONS, &proc_vars, sort_decls, true);
             ProcDecl {
-                identifier: respan(Span::default(), pv.name.clone()),
+                identifier: pv.name.clone().into(),
                 params: pv.params.clone(),
                 body,
                 span: Span::default(),
@@ -522,7 +510,7 @@ fn random_process_specification_from_proc_vars<R: Rng>(
                 .iter()
                 .map(|p| Assignment::new(p.identifier.node.clone(), random_param_value(rng, p, &[], sort_decls)))
                 .collect();
-            ProcessExprKind::Id(respan(Span::default(), pv.name.clone()), assignments).into()
+            ProcessExprKind::Id(pv.name.clone().into(), assignments).into()
         })
         .collect();
 

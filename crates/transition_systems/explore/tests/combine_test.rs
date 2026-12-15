@@ -28,11 +28,9 @@ use merc_reduction::Equivalence;
 use merc_reduction::compare_lts;
 use merc_syntax::CommExpr;
 use merc_syntax::MultiActionLabel;
-use merc_syntax::Span;
 use merc_syntax::parse_action_names;
 use merc_syntax::parse_allow_action_names;
 use merc_syntax::parse_comm_expr_set;
-use merc_syntax::respan;
 use merc_utilities::Timing;
 use merc_utilities::random_test;
 use rand::RngExt;
@@ -49,7 +47,7 @@ fn random_multi_action<R: rand::Rng>(rng: &mut R, actions: &[String], max_size: 
     let size = rng.random_range(0..=max_size);
     let selected_actions = actions
         .sample(rng, size)
-        .map(|name| respan(Span::default(), name.clone()))
+        .map(|name| name.clone().into())
         .collect::<Vec<_>>();
     MultiActionLabel::new(selected_actions)
 }
@@ -379,7 +377,7 @@ fn test_mcrl2_ltscombine() {
             .map(|_| {
                 let size = rng.random_range(2..=3);
                 let actions = random_multi_action(rng, &labels, size);
-                let to = respan(Span::default(), labels.choose(rng).unwrap().clone());
+                let to = labels.choose(rng).unwrap().clone().into();
                 CommExpr::new(actions, to)
             })
             .filter(|comm| {

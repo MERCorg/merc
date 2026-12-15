@@ -16,6 +16,7 @@ use crate::Mcrl2Parser;
 use crate::ProcessExpr;
 use crate::Rule;
 use crate::StateFrm;
+use crate::respan;
 use crate::spanned::Spanned;
 
 use super::DataExpr;
@@ -138,10 +139,7 @@ impl PropVarDecl {
     /// Creates a new propositional variable declaration with the given identifier and parameters.
     pub fn new(identifier: String, parameters: Vec<IdDecl>) -> Self {
         PropVarDecl {
-            identifier: PropVarName {
-                node: identifier,
-                span: Span::default(),
-            },
+            identifier: identifier.into(),
             parameters,
             span: Span::default(),
         }
@@ -163,7 +161,7 @@ pub type PropVarInst = Spanned<PropVarInstData>;
 impl PropVarInstData {
     /// Wraps this data together with a source `span`.
     pub fn spanned(self, span: Span) -> PropVarInst {
-        Spanned { node: self, span }
+        respan(span, self)
     }
 }
 
@@ -173,13 +171,10 @@ impl PropVarInst {
     /// synthetic instantiation with no source location.
     pub fn new(identifier: String, arguments: Vec<DataExpr>) -> Self {
         PropVarInstData {
-            identifier: PropVarName {
-                node: identifier,
-                span: Span::default(),
-            },
+            identifier: identifier.into(),
             arguments,
         }
-        .spanned(Span::default())
+        .into()
     }
 }
 
@@ -227,7 +222,7 @@ pub type EqnSpec = Spanned<EqnSpecData>;
 impl EqnSpecData {
     /// Wraps this data together with a source `span`.
     pub fn spanned(self, span: Span) -> EqnSpec {
-        Spanned { node: self, span }
+        respan(span, self)
     }
 }
 
@@ -295,13 +290,7 @@ impl Action {
     /// Creates a new action from an identifier and a list of arguments. `id` gets
     /// [Span::default], for a synthetic action with no source location.
     pub fn new(id: String, args: Vec<DataExpr>) -> Self {
-        Action {
-            id: ActionName {
-                node: id,
-                span: Span::default(),
-            },
-            args,
-        }
+        Action { id: id.into(), args }
     }
 }
 
@@ -1250,14 +1239,14 @@ impl Mcrl2Parser {
         match_nodes!(decl.into_children();
             [IdList(identifiers)] => {
                 Ok(identifiers.into_iter().map(|(name, id_span)| ActDecl {
-                    identifier: ActionName { node: name, span: id_span },
+                    identifier: respan(id_span, name),
                     args: Vec::new(),
                     span: span.clone(),
                 }).collect())
             },
             [IdList(identifiers), SortProduct(args)] => {
                 Ok(identifiers.into_iter().map(|(name, id_span)| ActDecl {
-                    identifier: ActionName { node: name, span: id_span },
+                    identifier: respan(id_span, name),
                     args: args.clone(),
                     span: span.clone(),
                 }).collect())

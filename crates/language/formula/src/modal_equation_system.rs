@@ -12,9 +12,7 @@ use merc_syntax::StateVarId;
 use merc_syntax::StateVarIdAllocator;
 use merc_syntax::Traverse;
 use merc_syntax::fresh_state_var_generator;
-use merc_syntax::respan;
 use merc_utilities::FreshNameGenerator;
-use merc_utilities::Span;
 
 /// A fixpoint equation system representing a ranked set of fixpoint equations.
 ///
@@ -206,7 +204,7 @@ fn add_placeholder_operator(
         formula
     } else {
         // Introduce a placeholder.
-        let mut variable = StateVarDecl::new(respan(Span::default(), identifier_generator.generate("X")), Vec::new());
+        let mut variable = StateVarDecl::new(identifier_generator.generate("X").into(), Vec::new());
         variable.id = Some(state_var_ids.alloc());
         StateFrmKind::FixedPoint {
             operator: FixedPointOperator::Least,
