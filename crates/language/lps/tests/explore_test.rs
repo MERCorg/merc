@@ -576,22 +576,27 @@ fn test_undecided_locations_are_not_control_flow() {
     assert!(cfg.control_flow_parameters().is_empty());
 }
 
-/// The names of the Boolean variables of the generated LPSs, which are both process parameters
+/// The Boolean variables `a`, `b` and `c` of the generated LPSs, which are both process parameters
 /// and summation variables, so that a summation variable can shadow a parameter.
-const NAMES: [&str; 3] = ["a", "b", "c"];
-
-/// The variable `NAMES[index]`.
-fn boolean(index: usize) -> DataVariable {
-    DataVariable::with_sort(NAMES[index], SortExpression::bool().copy())
+fn bool_variables() -> [DataVariable; 3] {
+    ["a", "b", "c"].map(|name| DataVariable::with_sort(name, SortExpression::bool().copy()))
 }
 
-/// A random Boolean data expression over the variables of [NAMES] at the positions in `scope`.
-fn random_data<R: Rng>(rng: &mut R, scope: &[usize]) -> DataExpression {
+/// Every variable of [bool_variables] with the given probability.
+fn random_variables<R: Rng>(rng: &mut R, probability: f64) -> Vec<DataVariable> {
+    bool_variables()
+        .into_iter()
+        .filter(|_| rng.random_bool(probability))
+        .collect()
+}
+
+/// A random Boolean data expression over the variables in `scope`.
+fn random_data<R: Rng>(rng: &mut R, scope: &[DataVariable]) -> DataExpression {
     let atom = |rng: &mut R| -> DataExpression {
         if scope.is_empty() || rng.random_bool(0.3) {
             DataExpression::bool_literal(rng.random_bool(0.5))
         } else {
-            boolean(scope[rng.random_range(0..scope.len())]).into()
+            scope[rng.random_range(0..scope.len())].clone().into()
         }
     };
     match rng.random_range(0..6) {
@@ -609,13 +614,13 @@ fn random_data<R: Rng>(rng: &mut R, scope: &[usize]) -> DataExpression {
 fn random_bool_lps<R: Rng>(rng: &mut R) -> LinearProcessSpecification {
     let a = ActionLabel::new(ATermString::new("a"), vec![SortExpression::bool()]);
     let b = ActionLabel::new(ATermString::new("b"), Vec::new());
-    let parameters: Vec<usize> = (0..NAMES.len()).filter(|_| rng.random_bool(0.7)).collect();
+    let parameters = random_variables(rng, 0.7);
 
     let action_summands = (0..rng.random_range(1..=3))
         .map(|_| {
-            let summation: Vec<usize> = (0..NAMES.len()).filter(|_| rng.random_bool(0.25)).collect();
+            let summation = random_variables(rng, 0.25);
             let mut scope = parameters.clone();
-            scope.extend(&summation);
+            scope.extend(summation.iter().cloned());
             let condition = random_data(rng, &scope);
             let action = if rng.random_bool(0.5) {
                 Action::new(a.clone(), vec![random_data(rng, &scope)])
@@ -627,16 +632,11 @@ fn random_bool_lps<R: Rng>(rng: &mut R) -> LinearProcessSpecification {
                 .map(|parameter| match rng.random_range(0..5) {
                     0 => None,
                     1 => Some(DataExpression::bool_literal(rng.random_bool(0.8))),
-                    2 => Some(boolean(*parameter).into()),
+                    2 => Some(parameter.clone().into()),
                     _ => Some(random_data(rng, &scope)),
                 })
                 .collect();
-            ActionSummand::new(
-                summation.iter().map(|index| boolean(*index)).collect(),
-                condition,
-                MultiAction::untimed(vec![action]),
-                next_state,
-            )
+            ActionSummand::new(summation, condition, MultiAction::untimed(vec![action]), next_state)
         })
         .collect();
 
@@ -644,13 +644,13 @@ fn random_bool_lps<R: Rng>(rng: &mut R) -> LinearProcessSpecification {
         data_specification: Mcrl2DataSpecification::default(),
         action_labels: vec![a, b],
         global_variables: Vec::new(),
-        process_parameters: parameters.iter().map(|index| boolean(*index)).collect(),
         action_summands,
         deadlock_summands: Vec::new(),
         initial_state: parameters
             .iter()
             .map(|_| DataExpression::bool_literal(rng.random_bool(0.5)))
             .collect(),
+        process_parameters: parameters,
     }
 }
 
@@ -711,7 +711,7 @@ fn test_random_parameter_transformations_preserve_strong_bisimilarity() {
 #[test]
 #[cfg_attr(miri, ignore)] // Too slow under miri.
 fn test_constant_and_unused_parameters_are_removed() {
-    let (a, b) = (boolean(0), boolean(1));
+    let [a, b, _] = bool_variables();
     let label = ActionLabel::new(ATermString::new("a"), vec![SortExpression::bool()]);
     let lps = LinearProcessSpecification {
         data_specification: Mcrl2DataSpecification::default(),

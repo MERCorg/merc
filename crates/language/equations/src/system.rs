@@ -8,14 +8,31 @@ pub struct EquationTag;
 /// The index of an equation of a [ParameterisedSystem].
 pub type EquationIndex = TagIndex<usize, EquationTag>;
 
+/// A parameter of a [ParameterisedSystem]: the one at `position` of `equation`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub struct ParameterIndex {
+    pub equation: EquationIndex,
+    pub position: usize,
+}
+
 /// A system of equations `X_i(d_i) = φ_i` over data parameters, such as an LPS (one equation,
-/// whose summands instantiate it), a PBES or a PRES, as far as the transformations of its
-/// parameters are concerned.
+/// whose summands instantiate it) or a PBES, as far as the transformations of its parameters are
+/// concerned.
 ///
 /// An equation is presented by [ParameterisedSystem::visit] as the data expressions that it
 /// observes, such as the arguments of an action or the `val(e)` of a PBES, and the
 /// instantiations `X_j(e)` that it contains, each with the guards and the bound variables on its
 /// path.
+///
+/// # Global variables
+///
+/// The meaning of a system, which is the behaviour of an LPS up to strong bisimilarity or the
+/// solution of the initial instantiation of a PBES, is relative to a valuation of its
+/// [global variables](ParameterisedSystem::global_variables). A system is *global variable
+/// insensitive* if its meaning is the same for every valuation. This is property (Refl) of
+/// Stramaglia, Keiren and Neele, "Unfolding state variables improves model checking performance",
+/// Theoretical Computer Science 1038, 115181 (2025). It is undecidable in general, so a
+/// transformation that needs it states it as a precondition, which the user has to uphold.
 pub trait ParameterisedSystem {
     /// The number of equations.
     fn num_equations(&self) -> usize;
@@ -27,11 +44,15 @@ pub trait ParameterisedSystem {
     fn initial(&self) -> (EquationIndex, &[DataExpression]);
 
     /// The global variables, which may occur free in every equation and in the initial
-    /// instantiation, standing for arbitrary values.
+    /// instantiation.
     fn global_variables(&self) -> &[DataVariable];
 
-    /// Removes the global variables whose position is not set in `keep`.
-    fn retain_global_variables(&mut self, keep: &[bool]);
+    /// Removes the global variables for which `keep` is false.
+    ///
+    /// # Postconditions
+    ///
+    /// `keep` is called exactly once for every global variable, in order.
+    fn retain_global_variables<F: FnMut(&DataVariable) -> bool>(&mut self, keep: F);
 
     /// Replaces every argument of the initial instantiation by its image under `f`.
     fn map_initial<F: FnMut(&DataExpression) -> DataExpression>(&mut self, f: &mut F);
@@ -56,13 +77,13 @@ pub trait ParameterisedSystem {
     where
         F: FnMut(&[DataVariable], &DataExpression) -> DataExpression;
 
-    /// Removes, for every equation `i`, the parameters whose position is not set in `keep[i]`,
-    /// from its declaration, from every instantiation of it and from the initial instantiation.
+    /// Removes the parameters for which `keep` is false, from their declaration, from every
+    /// instantiation of their equation and from the initial instantiation.
     ///
-    /// # Preconditions
+    /// # Postconditions
     ///
-    /// `keep` has one entry per equation, with one flag per parameter of that equation.
-    fn retain_parameters(&mut self, keep: &[Vec<bool>]);
+    /// `keep` is called exactly once for every parameter, by equation and then by position.
+    fn retain_parameters<F: FnMut(ParameterIndex, &DataVariable) -> bool>(&mut self, keep: F);
 }
 
 /// Receives the parts of a right-hand side, see [ParameterisedSystem::visit].
@@ -70,59 +91,16 @@ pub trait Visitor {
     /// A data expression whose value the solution or the behaviour depends on.
     fn observe(&mut self, expression: &DataExpression);
 
-    /// An instantiation of `target` with `arguments`, reached when all `guards` hold, inside
-    /// binders of `bound`.
+    /// An instantiation of `target`, reached when all `guards` hold, inside binders of `bound`.
+    ///
+    /// There is one argument for every parameter of `target`. It is `None` for a parameter that
+    /// keeps its value, such as one that an LPS summand does not assign, which only occurs when
+    /// `target` is the visited equation itself.
     fn instantiation(
         &mut self,
         guards: &[DataExpression],
         bound: &[DataVariable],
         target: EquationIndex,
-        arguments: Arguments<'_>,
+        arguments: &[Option<DataExpression>],
     );
-}
-
-/// The arguments of an instantiation, one for every parameter of its target.
-#[derive(Clone, Copy)]
-pub enum Arguments<'a> {
-    /// An argument for every parameter.
-    Full(&'a [DataExpression]),
-
-    /// The next state of an LPS summand: `None` for a parameter that keeps its value, which only
-    /// occurs in an instantiation of the equation itself.
-    Partial(&'a [Option<DataExpression>]),
-}
-
-impl<'a> Arguments<'a> {
-    /// The number of arguments.
-    pub fn len(&self) -> usize {
-        match self {
-            Arguments::Full(arguments) => arguments.len(),
-            Arguments::Partial(arguments) => arguments.len(),
-        }
-    }
-
-    /// Returns true iff there are no arguments.
-    pub fn is_empty(&self) -> bool {
-        self.len() == 0
-    }
-
-    /// The argument at `position`, or `None` when the parameter keeps its value.
-    pub fn get(&self, position: usize) -> Option<&'a DataExpression> {
-        match self {
-            Arguments::Full(arguments) => Some(&arguments[position]),
-            Arguments::Partial(arguments) => arguments[position].as_ref(),
-        }
-    }
-}
-
-/// The elements of `values` whose position is set in `keep`, for the implementations of
-/// [ParameterisedSystem::retain_parameters].
-pub fn retained<T>(values: Vec<T>, keep: &[bool]) -> Vec<T> {
-    debug_assert_eq!(values.len(), keep.len(), "one flag per value");
-    values
-        .into_iter()
-        .zip(keep)
-        .filter(|(_, keep)| **keep)
-        .map(|(value, _)| value)
-        .collect()
 }

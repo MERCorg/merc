@@ -30,9 +30,8 @@ pub fn is_closed<'a, 'b, T: Term<'a, 'b>>(term: &'b T) -> bool {
         } else if let DataExpressionKind::Variable(_) = kind {
             ControlFlow::Break(())
         } else {
-            // A function symbol and a machine number have no children, and the head function
-            // symbol of an application is closed by definition, so neither needs to be recognised
-            // separately here.
+            // A function symbol and a machine number have no children, and a head that is not a
+            // function symbol is visited as a child, so none needs to be recognised separately.
             ControlFlow::Continue(Step::Into(context))
         }
     });
@@ -235,6 +234,26 @@ mod tests {
         collect_variables(&term, &mut all);
         assert_eq!(free(&term), all);
         assert_eq!(free(&term), variables(&["x", "y"]));
+    }
+
+    /// In `x(b)` the variable `x` is the head of the application, which is an occurrence of it.
+    #[test]
+    fn test_variable_head_is_an_occurrence() {
+        let application: DataExpression = DataApplication::with_args(&parse("x"), &[parse("b")]).into();
+        assert_eq!(free(&application), variables(&["x"]));
+        assert!(!is_closed(&application));
+
+        let mut collected = AHashSet::new();
+        collect_variables(&application, &mut collected);
+        assert_eq!(collected, variables(&["x"]));
+
+        let mut occurs = [false];
+        mark_occurrences(&application, &[DataVariable::new("x")], &mut occurs);
+        assert_eq!(occurs, [true]);
+
+        let lambda: DataExpression =
+            DataAbstraction::new(BinderType::Lambda, &[DataVariable::new("x")], application).into();
+        assert!(free(&lambda).is_empty());
     }
 
     /// The shared subterm `g(x, y)` occurs both inside a binder of `x` and outside of it, so its

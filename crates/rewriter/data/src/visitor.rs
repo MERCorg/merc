@@ -4,10 +4,15 @@ use merc_utilities::TermTraverse;
 
 use crate::DataExpressionKind;
 use crate::DataExpressionRef;
+use crate::is_data_function_symbol;
 
-/// The children of a node are the arguments of an application (not its head), the body of a
-/// binder, and the values of the declarations of a where clause followed by its body. Variables,
-/// function symbols and machine numbers have none, so the step returned for them is ignored.
+/// The children of a node are the head of an application, unless it is a function symbol, followed
+/// by its arguments, the body of a binder, and the values of the declarations of a where clause
+/// followed by its body. Variables, function symbols and machine numbers have none, so the step
+/// returned for them is ignored.
+///
+/// The head of `h(a)` for a variable `h`, or of `(lambda x . t)(a)`, is thus visited like any other
+/// subterm, whereas the symbol of `f(a)` is only seen as part of the application.
 ///
 /// The context follows the scoping of the variables. The context returned for a binder is passed
 /// to its body. For a where clause it is passed only to the body, which is in the scope of the
@@ -29,6 +34,10 @@ impl<'a> TermTraverse for DataExpressionRef<'a> {
             | DataExpressionKind::FunctionSymbol(_)
             | DataExpressionKind::MachineNumber(_) => {}
             DataExpressionKind::Application(_) => {
+                let head = self.arg(0);
+                if !is_data_function_symbol(&head) {
+                    stack.push((head.into(), inner));
+                }
                 // Reuses the classification, `self.data_arguments()` would classify again.
                 stack.extend(kind.data_arguments().map(|argument| (argument, inner)));
             }

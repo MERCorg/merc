@@ -19,12 +19,16 @@ use std::path::PathBuf;
 use std::process::Command;
 use std::rc::Rc;
 
+use merc_data::DataApplication;
 use merc_data::DataExpression;
+use merc_data::DataFunctionSymbol;
 use merc_data::DataVariable;
 use merc_data::Mcrl2DataSpecification;
+use merc_data::SortArrow;
 use merc_data::SortExpression;
 use merc_data::is_bool_literal;
 use merc_equations::EquationIndex;
+use merc_equations::ParameterIndex;
 use merc_equations::ParameterisedSystem;
 use merc_equations::eliminate_constant_parameters;
 use merc_equations::instantiate_global_variables;
@@ -65,13 +69,14 @@ fn variable(index: usize) -> DataVariable {
     DataVariable::with_sort(NAMES[index], SortExpression::bool().copy())
 }
 
-/// The bit of `variable` in a valuation.
+/// The bit of `variable` in a valuation, or no bit for a variable that is not in [NAMES]. The
+/// solver then does not distinguish its values, and fails on a data expression that reads it.
 fn bit(variable: &DataVariable) -> usize {
     let name = variable.name().to_string();
-    1 << NAMES
+    NAMES
         .iter()
         .position(|candidate| *candidate == name)
-        .expect("a variable of the generated PBES")
+        .map_or(0, |position| 1 << position)
 }
 
 /// The valuation of `parameters` that `w` gives, with the other variables `false`.
@@ -551,16 +556,162 @@ fn test_instantiation_under_a_false_guard_is_ignored() {
     assert_eq!(eliminated, 1, "only b is constant");
 }
 
-/// `glob a, b: Bool; X0(c) = val(c) && X0(c)` with `X0(a)`: `b` occurs nowhere and is removed,
-/// `a` occurs in the initial instantiation, and instantiating it replaces it there.
+/// Instantiating a global variable on which the solution does not depend keeps the solution,
+/// whatever its value. `X0` gets an extra parameter that is never read and always instantiated
+/// with the global variable `g`, so these PBESs satisfy the precondition.
+#[test]
+#[cfg_attr(miri, ignore)] // Too slow under miri.
+fn test_random_instantiated_global_variable_keeps_the_solution() {
+    let mut rewriter = bool_rewriter();
+    let g = DataVariable::with_sort("g", SortExpression::bool().copy());
+    random_test(100, |rng| {
+        let original = random_pbes(rng);
+        let expected = solution(&original, &mut rewriter);
+
+        // Not one of [NAMES], so no quantifier binds it.
+        let unread = DataVariable::with_sort("unread", SortExpression::bool().copy());
+        let mut cache = HashMap::new();
+        let equations = original
+            .equations
+            .iter()
+            .enumerate()
+            .map(|(index, original)| {
+                let formula = fold_pbes_expr(&original.formula.copy(), &mut cache, |expr, node| match node {
+                    PbesFold::Instantiation(value) if value.name().value() == "X0" => {
+                        let mut arguments: Vec<DataExpression> = value.arguments().iter().collect();
+                        arguments.push(g.clone().into());
+                        instantiation("X0", &arguments)
+                    }
+                    PbesFold::Not(body) => PbesExpression::not(&body),
+                    PbesFold::And(lhs, rhs) => PbesExpression::and(&lhs, &rhs),
+                    PbesFold::Or(lhs, rhs) => PbesExpression::or(&lhs, &rhs),
+                    PbesFold::Imp(lhs, rhs) => PbesExpression::imp(&lhs, &rhs),
+                    PbesFold::Forall(variables, body) => {
+                        PbesExpression::forall(&variables.iter().collect::<Vec<_>>(), &body)
+                    }
+                    PbesFold::Exists(variables, body) => {
+                        PbesExpression::exists(&variables.iter().collect::<Vec<_>>(), &body)
+                    }
+                    PbesFold::True | PbesFold::False | PbesFold::Data(_) | PbesFold::Instantiation(_) => expr.protect(),
+                });
+                let mut parameters: Vec<DataVariable> = original.variable.parameters().iter().collect();
+                if index == 0 {
+                    parameters.push(unread.clone());
+                }
+                equation(original.symbol, original.variable.name().value(), &parameters, formula)
+            })
+            .collect();
+        let mut initial: Vec<DataExpression> = original.initial_state.arguments().iter().collect();
+        initial.push(g.clone().into());
+        let mut input = pbes(equations, &initial);
+        input.global_variables = vec![g.clone()];
+
+        for value in [false, true] {
+            let mut system = IndexedPbes::new(input.clone()).expect("The PBES is well formed");
+            instantiate_global_variables(&mut system, |_| Some(DataExpression::bool_literal(value)))
+                .expect("Bool has a value");
+            assert!(system.global_variables().is_empty());
+
+            let result = system.into_pbes();
+            assert_eq!(
+                solution(&result, &mut rewriter),
+                expected,
+                "g = {value} changes the solution of\n{input}"
+            );
+        }
+    });
+}
+
+/// `X0(b, c) = X1(b) && (X1(c) && X0(c, b))` and `X1(d) = val(d)`: the closure sees every parameter
+/// once, in order, however often its equation is instantiated, and the parameters that it rejects
+/// disappear from the declarations and from all instantiations.
+#[test]
+#[cfg_attr(miri, ignore)] // Too slow under miri.
+fn test_retain_parameters_presents_every_parameter_once() {
+    let (b, c, d) = (variable(1), variable(2), variable(3));
+    let data = |variable: &DataVariable| DataExpression::from(variable.clone());
+    let x1 = |variable: &DataVariable| instantiation("X1", &[data(variable)]);
+    let input = pbes(
+        vec![
+            equation(
+                FixpointSymbol::Nu,
+                "X0",
+                &[b.clone(), c.clone()],
+                PbesExpression::and(
+                    &x1(&b),
+                    &PbesExpression::and(&x1(&c), &instantiation("X0", &[data(&c), data(&b)])),
+                ),
+            ),
+            equation(FixpointSymbol::Nu, "X1", std::slice::from_ref(&d), data(&d).into()),
+        ],
+        &[DataExpression::bool_literal(true), DataExpression::bool_literal(false)],
+    );
+
+    let mut seen = Vec::new();
+    let mut system = IndexedPbes::new(input).expect("The PBES is well formed");
+    system.retain_parameters(|parameter, variable| {
+        seen.push((parameter, variable.clone()));
+        *variable != b
+    });
+    let index = |equation, position| ParameterIndex {
+        equation: EquationIndex::new(equation),
+        position,
+    };
+    assert_eq!(
+        seen,
+        [(index(0, 0), b.clone()), (index(0, 1), c.clone()), (index(1, 0), d)]
+    );
+
+    assert_eq!(system.parameters(EquationIndex::new(0)), std::slice::from_ref(&c));
+    let result = system.into_pbes();
+    assert_eq!(
+        result.equations[0].variable,
+        PropositionalVariable::new("X0", std::slice::from_ref(&c))
+    );
+    assert_eq!(
+        result.equations[0].formula,
+        PbesExpression::and(
+            &x1(&b),
+            &PbesExpression::and(&x1(&c), &instantiation("X0", &[data(&b)]))
+        )
+    );
+    assert_eq!(
+        result.initial_state,
+        PropositionalVariableInstantiation::new("X0", &[DataExpression::bool_literal(false)])
+    );
+}
+
+/// `X0(h) = val(h(true))` for a function `h: Bool -> Bool`: `h` only occurs as the head of an
+/// application, which is an occurrence, so it is used.
+#[test]
+#[cfg_attr(miri, ignore)] // Too slow under miri.
+fn test_applied_parameter_is_used() {
+    let arrow = SortArrow::new(&[SortExpression::bool()], &SortExpression::bool());
+    let h = DataVariable::with_sort("h", SortExpression::from(arrow).copy());
+    let applied: DataExpression =
+        DataApplication::with_args(&DataExpression::from(h.clone()), &[DataExpression::bool_literal(true)]).into();
+    let input = pbes(
+        vec![equation(
+            FixpointSymbol::Nu,
+            "X0",
+            std::slice::from_ref(&h),
+            applied.into(),
+        )],
+        &[DataFunctionSymbol::new("f").into()],
+    );
+    let (_, removed) = remove_unused(input);
+    assert_eq!(removed, 0);
+}
+
+/// `glob a, b: Bool; X0(c) = (val(c) || true) && X0(c)` with `X0(a)`: `b` occurs nowhere and is
+/// removed, `a` occurs in the initial instantiation, and instantiating it replaces it there. The
+/// solution is true for every `a`.
 #[test]
 #[cfg_attr(miri, ignore)] // Too slow under miri.
 fn test_global_variables_are_removed_and_instantiated() {
     let (a, b, c) = (variable(0), variable(1), variable(2));
-    let formula = PbesExpression::and(
-        &DataExpression::from(c.clone()).into(),
-        &instantiation("X0", &[c.clone().into()]),
-    );
+    let observed = DataExpression::or(&c.clone().into(), &DataExpression::bool_literal(true));
+    let formula = PbesExpression::and(&observed.into(), &instantiation("X0", &[c.clone().into()]));
     let mut input = pbes(
         vec![equation(FixpointSymbol::Nu, "X0", std::slice::from_ref(&c), formula)],
         &[a.clone().into()],

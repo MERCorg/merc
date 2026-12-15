@@ -23,7 +23,8 @@ use crate::transformations::resolve_name_clashes;
 /// A transformation that [TransformedLps::transform] can apply.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum LpsTransformation {
-    /// Replace the global variables by arbitrary values of their sorts.
+    /// Replace the global variables by arbitrary values of their sorts. This requires that the
+    /// LPS is global variable insensitive, see [merc_equations::instantiate_global_variables].
     InstantiateGlobalVariables,
 
     /// Order the summation variables of every summand to make enumeration more efficient.
