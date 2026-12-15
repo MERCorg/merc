@@ -349,6 +349,17 @@ impl<'a> PbesExpressionRef<'a> {
         })
     }
 
+    /// The data expression that this expression is, where `true` and `false` count as the Boolean
+    /// literals, or `None` if it has another shape.
+    pub fn as_data(&self) -> Option<DataExpression> {
+        match self.kind() {
+            PbesKind::True => Some(DataExpression::bool_literal(true)),
+            PbesKind::False => Some(DataExpression::bool_literal(false)),
+            PbesKind::Data(data) => Some(data.protect()),
+            _ => None,
+        }
+    }
+
     /// Returns true iff `predicate` holds for some subexpression of `self`, including itself.
     pub fn any<F>(&self, mut predicate: F) -> bool
     where

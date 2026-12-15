@@ -119,16 +119,6 @@ impl IndexedPbes {
     }
 }
 
-/// The data expression of `expr` when it is one, including the constants `true` and `false`.
-fn as_data(expr: &PbesExpressionRef<'_>) -> Option<DataExpression> {
-    match expr.kind() {
-        PbesKind::True => Some(DataExpression::bool_literal(true)),
-        PbesKind::False => Some(DataExpression::bool_literal(false)),
-        PbesKind::Data(data) => Some(data.protect()),
-        _ => None,
-    }
-}
-
 /// A node on the path from the root of a formula, see [Walk].
 #[derive(Clone, PartialEq, Eq, Hash)]
 struct Frame {
