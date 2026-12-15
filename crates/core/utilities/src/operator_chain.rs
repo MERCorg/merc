@@ -193,7 +193,7 @@ mod tests {
 
         let mut storage = ChainStack::<&Expr>::new();
         assert_eq!(names(ChainIter::new(&expr, Op::And, &mut storage)), ["A", "<binary>"]);
-        assert_eq!(ChainIter::new(&expr, Op::Or, &mut storage).count(), 1);
+        assert_eq!(names(ChainIter::new(&expr, Op::Or, &mut storage)), ["<binary>"]);
     }
 
     #[test]
@@ -210,20 +210,50 @@ mod tests {
         assert_eq!(storage.stack.capacity(), capacity);
     }
 
+    /// The lower bound of the size hint never exceeds the number of remaining operands and is only
+    /// zero when there are none, and the iterator stays exhausted once it returns `None`.
     #[test]
     fn test_chain_iter_size_hint_is_a_lower_bound() {
-        let expr = binary(Op::And, Expr::Var("A"), binary(Op::And, Expr::Var("B"), Expr::Var("C")));
+        let exprs = [
+            (Expr::Var("A"), 1),
+            (
+                binary(Op::And, Expr::Var("A"), binary(Op::And, Expr::Var("B"), Expr::Var("C"))),
+                3,
+            ),
+            (
+                binary(
+                    Op::And,
+                    binary(Op::And, Expr::Var("A"), Expr::Var("B")),
+                    binary(Op::And, Expr::Var("C"), Expr::Var("D")),
+                ),
+                4,
+            ),
+        ];
 
         let mut storage = ChainStack::<&Expr>::new();
-        let mut iter = ChainIter::new(&expr, Op::And, &mut storage);
-        assert_eq!(iter.size_hint(), (1, None));
-
-        iter.next();
-        assert_eq!(iter.size_hint(), (1, None));
-        iter.next();
-        iter.next();
-        assert_eq!(iter.size_hint(), (0, None));
-        assert!(iter.next().is_none());
+        for (expr, operands) in &exprs {
+            let mut remaining = *operands;
+            let mut iter = ChainIter::new(expr, Op::And, &mut storage);
+            loop {
+                let (lower, upper) = iter.size_hint();
+                assert!(
+                    lower <= remaining,
+                    "lower bound {lower} exceeds {remaining} remaining operands"
+                );
+                assert_eq!(
+                    lower > 0,
+                    remaining > 0,
+                    "lower bound {lower} with {remaining} remaining operands"
+                );
+                assert!(upper.is_none_or(|upper| upper >= remaining));
+                if iter.next().is_none() {
+                    break;
+                }
+                remaining -= 1;
+            }
+            assert_eq!(remaining, 0);
+            assert!(iter.next().is_none());
+        }
     }
 
     #[test]

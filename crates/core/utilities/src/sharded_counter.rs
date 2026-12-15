@@ -117,4 +117,25 @@ mod tests {
         // No increments are lost: each thread owns its own shard.
         assert_eq!(counter.get(), THREADS * PER_THREAD);
     }
+
+    /// The total sums the shards of every thread, and a reset clears all of them, not only the shard
+    /// of the calling thread.
+    #[test]
+    fn test_reset_clears_every_shard() {
+        let mut counter = ShardedCounter::new();
+        counter.add(10);
+        thread::scope(|scope| {
+            for value in [1, 2, 3] {
+                let counter = &counter;
+                scope.spawn(move || counter.add(value));
+            }
+        });
+        assert_eq!(counter.get(), 16);
+
+        counter.reset();
+        assert_eq!(counter.get(), 0);
+
+        counter.increment();
+        assert_eq!(counter.get(), 1);
+    }
 }

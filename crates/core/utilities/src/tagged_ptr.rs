@@ -131,6 +131,7 @@ mod tests {
     use super::AtomicTaggedPtr;
     use super::AtomicTaggedUsize;
 
+    /// The loaded pointer equals the original one whatever the tag.
     #[test]
     fn test_tag_does_not_change_pointer() {
         let value = 42u64;
@@ -173,23 +174,26 @@ mod tests {
 
     #[test]
     fn test_tag_does_not_change_value() {
-        let tagged = AtomicTaggedUsize::new(42);
+        // The largest value that leaves the tag bit free.
+        for value in [0, 42, usize::MAX >> 1] {
+            let tagged = AtomicTaggedUsize::new(value);
 
-        assert!(!tagged.is_tagged());
-        assert!(!tagged.set_tag(), "the tag was not set before");
-        assert!(tagged.is_tagged());
-        assert!(tagged.set_tag(), "the tag was already set");
-        assert_eq!(tagged.load(), 42);
+            assert!(!tagged.is_tagged());
+            assert!(!tagged.set_tag(), "the tag was not set before");
+            assert!(tagged.is_tagged());
+            assert!(tagged.set_tag(), "the tag was already set");
+            assert_eq!(tagged.load(), value);
 
-        tagged.clear_tag();
-        assert!(!tagged.is_tagged());
-        assert_eq!(tagged.load(), 42);
+            tagged.clear_tag();
+            assert!(!tagged.is_tagged());
+            assert_eq!(tagged.load(), value);
+        }
     }
 
     #[test]
-    #[should_panic]
+    #[should_panic(expected = "must leave the tag bit free")]
     fn test_value_with_tag_bit_is_rejected() {
-        AtomicTaggedUsize::new(usize::MAX);
+        AtomicTaggedUsize::new(1 << (usize::BITS - 1));
     }
 
     #[test]

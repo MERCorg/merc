@@ -124,13 +124,18 @@ pub fn optimized_disjunction_chain<H: BooleanChain, U>(root: H, storage: &mut Ch
 
 #[cfg(test)]
 mod tests {
-    use crate::BinaryChain;
-    use crate::ChainStack;
-
     use super::Boolean;
     use super::BooleanChain;
     use super::optimized_conjunction_chain;
     use super::optimized_disjunction_chain;
+    use crate::BinaryChain;
+    use crate::ChainStack;
+    use crate::optimized_and;
+    use crate::optimized_conjunction;
+    use crate::optimized_disjunction;
+    use crate::optimized_implies;
+    use crate::optimized_not;
+    use crate::optimized_or;
 
     #[derive(Clone, Copy, Debug, PartialEq, Eq)]
     enum Op {
@@ -254,5 +259,152 @@ mod tests {
             optimized_disjunction_chain(&var("A").make_or(Expr::True), &mut storage),
             Expr::True
         );
+    }
+
+    /// Every optimized connective is equivalent to the connective itself, for all operand pairs.
+    #[test]
+    fn test_optimized_connectives_preserve_meaning() {
+        for lhs in operands() {
+            assert_equivalent(
+                &optimized_not(lhs.clone()),
+                |a, b| !eval(&lhs, a, b),
+                &format!("!{lhs:?}"),
+            );
+
+            for rhs in operands() {
+                let description = format!("{lhs:?}, {rhs:?}");
+                assert_equivalent(
+                    &optimized_and(lhs.clone(), rhs.clone()),
+                    |a, b| eval(&lhs, a, b) && eval(&rhs, a, b),
+                    &format!("and {description}"),
+                );
+                assert_equivalent(
+                    &optimized_or(lhs.clone(), rhs.clone()),
+                    |a, b| eval(&lhs, a, b) || eval(&rhs, a, b),
+                    &format!("or {description}"),
+                );
+                assert_equivalent(
+                    &optimized_implies(lhs.clone(), rhs.clone()),
+                    |a, b| !eval(&lhs, a, b) || eval(&rhs, a, b),
+                    &format!("implies {description}"),
+                );
+            }
+        }
+    }
+
+    /// Constant operands, equal operands and double negations are simplified; other operands give the
+    /// connective itself.
+    #[test]
+    fn test_optimized_connectives_simplify() {
+        let x = var("A");
+        let y = var("B");
+
+        assert_eq!(optimized_not(Expr::True), Expr::False);
+        assert_eq!(optimized_not(Expr::False), Expr::True);
+        assert_eq!(optimized_not(x.clone().make_not()), x);
+        assert_eq!(optimized_not(x.clone()), x.clone().make_not());
+
+        for (lhs, rhs) in [(Expr::True, x.clone()), (x.clone(), Expr::True), (x.clone(), x.clone())] {
+            assert_eq!(optimized_and(lhs, rhs), x);
+        }
+        for (lhs, rhs) in [(Expr::False, x.clone()), (x.clone(), Expr::False)] {
+            assert_eq!(optimized_and(lhs, rhs), Expr::False);
+        }
+        assert_eq!(optimized_and(x.clone(), y.clone()), x.clone().make_and(y.clone()));
+
+        for (lhs, rhs) in [
+            (Expr::False, x.clone()),
+            (x.clone(), Expr::False),
+            (x.clone(), x.clone()),
+        ] {
+            assert_eq!(optimized_or(lhs, rhs), x);
+        }
+        for (lhs, rhs) in [(Expr::True, x.clone()), (x.clone(), Expr::True)] {
+            assert_eq!(optimized_or(lhs, rhs), Expr::True);
+        }
+        assert_eq!(optimized_or(x.clone(), y.clone()), x.clone().make_or(y.clone()));
+
+        assert_eq!(optimized_implies(Expr::True, x.clone()), x);
+        for (lhs, rhs) in [
+            (Expr::False, x.clone()),
+            (x.clone(), Expr::True),
+            (x.clone(), x.clone()),
+        ] {
+            assert_eq!(optimized_implies(lhs, rhs), Expr::True);
+        }
+        assert_eq!(optimized_implies(x.clone(), Expr::False), x.clone().make_not());
+        assert_eq!(optimized_implies(x.clone().make_not(), Expr::False), x);
+        assert_eq!(optimized_implies(x.clone(), y.clone()), x.make_imp(y));
+    }
+
+    #[test]
+    fn test_optimized_conjunction_and_disjunction() {
+        assert_eq!(optimized_conjunction(Vec::<Expr>::new()), Expr::True);
+        assert_eq!(optimized_disjunction(Vec::<Expr>::new()), Expr::False);
+
+        assert_eq!(
+            optimized_conjunction([Expr::True, var("A"), Expr::True, var("B")]),
+            var("A").make_and(var("B"))
+        );
+        assert_eq!(
+            optimized_disjunction([Expr::False, var("A"), Expr::False, var("B")]),
+            var("A").make_or(var("B"))
+        );
+
+        // The first absorbing operand ends the iteration.
+        let mut seen = 0;
+        let terms = [var("A"), Expr::False, var("B")].into_iter().inspect(|_| seen += 1);
+        assert_eq!(optimized_conjunction(terms), Expr::False);
+        assert_eq!(seen, 2);
+
+        let mut seen = 0;
+        let terms = [var("A"), Expr::True, var("B")].into_iter().inspect(|_| seen += 1);
+        assert_eq!(optimized_disjunction(terms), Expr::True);
+        assert_eq!(seen, 2);
+    }
+
+    /// The truth value of `expr` when variable `A` has value `a` and every other variable `b`.
+    fn eval(expr: &Expr, a: bool, b: bool) -> bool {
+        match expr {
+            Expr::True => true,
+            Expr::False => false,
+            Expr::Var(name) => {
+                if *name == "A" {
+                    a
+                } else {
+                    b
+                }
+            }
+            Expr::Not(inner) => !eval(inner, a, b),
+            Expr::Binary(Op::And, lhs, rhs) => eval(lhs, a, b) && eval(rhs, a, b),
+            Expr::Binary(Op::Or, lhs, rhs) => eval(lhs, a, b) || eval(rhs, a, b),
+            Expr::Imp(lhs, rhs) => !eval(lhs, a, b) || eval(rhs, a, b),
+        }
+    }
+
+    /// Constants, variables, a negation, a double negation and a conjunction.
+    fn operands() -> Vec<Expr> {
+        vec![
+            Expr::True,
+            Expr::False,
+            var("A"),
+            var("B"),
+            var("A").make_not(),
+            var("A").make_not().make_not(),
+            var("A").make_and(var("B")),
+        ]
+    }
+
+    /// Asserts that `actual` has the same truth value as `expected` under every assignment.
+    fn assert_equivalent<F: Fn(bool, bool) -> bool>(actual: &Expr, expected: F, description: &str) {
+        for a in [false, true] {
+            for b in [false, true] {
+                assert_eq!(
+                    eval(actual, a, b),
+                    expected(a, b),
+                    "{description} gave {actual:?}, wrong for A = {a}, B = {b}"
+                );
+            }
+        }
     }
 }

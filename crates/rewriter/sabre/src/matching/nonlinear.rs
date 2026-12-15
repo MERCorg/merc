@@ -124,4 +124,32 @@ mod tests {
             expression
         );
     }
+
+    #[test]
+    fn test_derive_equivalence_classes_of_a_repeated_variable() {
+        let rule = create_rewrite_rule("f(x, h(x), y)", "result", &["x", "y"]).unwrap();
+
+        // `y` occurs once, so only `x` gets a class.
+        assert_eq!(
+            derive_equivalence_classes(&rule),
+            vec![EquivalenceClass {
+                variable: DataVariable::new("x"),
+                positions: vec![DataPosition::new(&[1]), DataPosition::new(&[2, 1])]
+            }]
+        );
+    }
+
+    #[test]
+    fn test_check_equivalence_classes() {
+        let classes = derive_equivalence_classes(&create_rewrite_rule("f(x, h(x))", "result", &["x"]).unwrap());
+
+        for (input, expected) in [
+            ("f(a(b), h(a(b)))", true),
+            ("f(a(b), h(a(c)))", false),
+            ("f(a, h(b))", false),
+        ] {
+            let term = DataExpression::from_string(input).unwrap();
+            assert_eq!(check_equivalence_classes(&term, &classes), expected, "{input}");
+        }
+    }
 }

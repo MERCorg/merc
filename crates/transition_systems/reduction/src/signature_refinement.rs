@@ -571,7 +571,7 @@ fn signature_refinement_weak<L: LTS>(lts: &L) -> IndexedPartition {
         // SAFETY: see above; `state_to_taus` was cleared.
         let state_to_taus: &'_ mut Vec<Signature<'_>> = unsafe { std::mem::transmute(&mut state_to_taus) };
 
-        // Compute for each state its tau signature. This seems inefficient, but for now it works.
+        // Compute for each state its tau signature.
         state_to_taus.resize_with(lts.num_of_states(), Signature::default);
         for state in lts.iter_states() {
             weak_bisim_signature_sorted_taus(state, lts, &partition, state_to_taus, &mut builder);

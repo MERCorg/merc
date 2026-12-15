@@ -1,12 +1,18 @@
-//! Regression tests for the Sabre rewriter that exercise rules whose delayed
-//! equivalence/condition checks fail. A failing delayed check used to leave the
-//! configuration untouched, causing `SabreRewriter` to loop forever while
-//! `InnermostRewriter` returned immediately.
+//! Tests that the three rewrite engines compute the same, correct normal forms: for rules whose
+//! delayed equivalence or condition checks fail, for symbols without rules, for rules that are not
+//! supported, and on random terms.
 
 use ahash::AHashSet;
+use rand::Rng;
+use rand::RngExt;
 
 use merc_aterm::ATerm;
+use merc_data::BinderType;
+use merc_data::DataAbstraction;
 use merc_data::DataExpression;
+use merc_data::DataVariable;
+use merc_data::DataWhereClause;
+use merc_data::DataWhrDecl;
 use merc_data::to_untyped_data_expression;
 use merc_sabre::Condition;
 use merc_sabre::InnermostRewriter;
@@ -15,7 +21,9 @@ use merc_sabre::RewriteEngine;
 use merc_sabre::RewriteSpecification;
 use merc_sabre::Rule;
 use merc_sabre::SabreRewriter;
+use merc_sabre::is_supported_rule;
 use merc_sabre::test_utility::create_rewrite_rule;
+use merc_utilities::random_test;
 
 /// Parses `input` into an untyped data expression, treating `variables` as variables.
 fn term(input: &str, variables: &[&str]) -> DataExpression {
@@ -121,4 +129,183 @@ fn test_symbol_with_two_arities_disables_only_its_rules() {
     ]);
 
     assert_all_engines(&spec, "h(a)", "d");
+}
+
+/// A rule with a variable that has no value after matching, or with a where clause or lambda in its
+/// right-hand side, is not supported. The engines do not apply it, but still use the other rules.
+#[test]
+fn test_unsupported_rules_are_not_applied() {
+    let variables = ["x", "y"];
+    let lhs = term("f(x)", &variables);
+    let body = term("p(x, y)", &variables);
+    let y = DataVariable::new("y");
+
+    let unbound_rhs = Rule::new(lhs.clone(), term("y", &variables));
+    let unbound_condition = Rule::with_condition(
+        vec![Condition::new(term("y", &variables), term("x", &variables), true)],
+        lhs.clone(),
+        term("x", &variables),
+    );
+    let where_clause = Rule::new(
+        lhs.clone(),
+        DataWhereClause::new(body.clone(), &[DataWhrDecl::new(y.clone(), term("x", &variables))]).into(),
+    );
+    let lambda = Rule::new(
+        lhs,
+        DataAbstraction::new(BinderType::Lambda, std::slice::from_ref(&y), body).into(),
+    );
+
+    for rule in [unbound_rhs, unbound_condition, where_clause, lambda] {
+        assert!(!is_supported_rule(&rule), "{rule}");
+
+        let spec = RewriteSpecification::new(vec![rule, create_rewrite_rule("h(x)", "x", &["x"]).unwrap()]);
+        assert_all_engines(&spec, "f(h(a))", "f(a)");
+    }
+}
+
+/// Only the innermost rewriter applies a rule with a quantifier in its right-hand side.
+#[test]
+fn test_quantifier_in_right_hand_side_is_only_applied_by_innermost() {
+    let variables = ["x", "y"];
+    let y = DataVariable::new("y");
+    let exists = |body: &str| -> DataExpression {
+        DataAbstraction::new(BinderType::Exists, std::slice::from_ref(&y), term(body, &variables)).into()
+    };
+    let rule = Rule::new(term("f(x)", &variables), exists("p(x, y)"));
+    assert!(!is_supported_rule(&rule));
+
+    let spec = RewriteSpecification::new(vec![rule, create_rewrite_rule("h(x)", "x", &["x"]).unwrap()]);
+    let input = term("f(h(a))", &[]);
+    assert_eq!(InnermostRewriter::new(&spec).rewrite(&input), exists("p(a, y)"));
+    assert_eq!(SabreRewriter::new(&spec).rewrite(&input), term("f(a)", &[]));
+    assert_eq!(NaiveRewriter::new(&spec).rewrite(&input), term("f(a)", &[]));
+}
+
+/// Natural numbers with addition, multiplication and truncated subtraction, an if-then-else, the
+/// non-linear equality `eq` and successor test `issucc`, and a maximum defined by two conditional
+/// rules.
+fn arithmetic_spec() -> RewriteSpecification {
+    let variables = ["x", "y"];
+    let rules = vec![
+        Rule::new(term("plus(d0, y)", &variables), term("y", &variables)),
+        Rule::new(term("plus(s(x), y)", &variables), term("s(plus(x, y))", &variables)),
+        Rule::new(term("times(d0, y)", &variables), term("d0", &variables)),
+        Rule::new(
+            term("times(s(x), y)", &variables),
+            term("plus(y, times(x, y))", &variables),
+        ),
+        Rule::new(term("gt(d0, y)", &variables), term("false", &variables)),
+        Rule::new(term("gt(s(x), d0)", &variables), term("true", &variables)),
+        Rule::new(term("gt(s(x), s(y))", &variables), term("gt(x, y)", &variables)),
+        Rule::new(term("minus(x, d0)", &variables), term("x", &variables)),
+        Rule::new(term("minus(d0, s(y))", &variables), term("d0", &variables)),
+        Rule::new(term("minus(s(x), s(y))", &variables), term("minus(x, y)", &variables)),
+        Rule::new(term("eq(x, x)", &variables), term("true", &variables)),
+        Rule::new(term("issucc(x, s(x))", &variables), term("true", &variables)),
+        Rule::new(term("ite(true, x, y)", &variables), term("x", &variables)),
+        Rule::new(term("ite(false, x, y)", &variables), term("y", &variables)),
+        Rule::with_condition(
+            vec![Condition::new(
+                term("gt(x, y)", &variables),
+                term("true", &variables),
+                true,
+            )],
+            term("max(x, y)", &variables),
+            term("x", &variables),
+        ),
+        Rule::with_condition(
+            vec![Condition::new(
+                term("gt(x, y)", &variables),
+                term("true", &variables),
+                false,
+            )],
+            term("max(x, y)", &variables),
+            term("y", &variables),
+        ),
+    ];
+    RewriteSpecification::new(rules)
+}
+
+/// Returns a random closed term of at most `depth` levels over the symbols of [arithmetic_spec] and the
+/// symbols without rules `nil`, `box`, `pair` and the binary `s`.
+fn random_term<R: Rng>(rng: &mut R, depth: usize) -> String {
+    const LEAVES: [&str; 6] = ["d0", "s(d0)", "s(s(d0))", "true", "false", "nil"];
+    const UNARY: [&str; 2] = ["s", "box"];
+    const BINARY: [&str; 9] = ["plus", "times", "minus", "gt", "eq", "issucc", "max", "pair", "s"];
+
+    if depth == 0 || rng.random_bool(0.2) {
+        return LEAVES[rng.random_range(0..LEAVES.len())].to_string();
+    }
+
+    match rng.random_range(0..4) {
+        // The occurrences of `x` in `issucc(x, s(x))` only agree after rewriting the first.
+        3 => {
+            let argument = random_term(rng, depth - 1);
+            format!("issucc(plus(d0, {argument}), s({argument}))")
+        }
+        0 => format!(
+            "{}({})",
+            UNARY[rng.random_range(0..UNARY.len())],
+            random_term(rng, depth - 1)
+        ),
+        1 => format!(
+            "ite({}, {}, {})",
+            random_term(rng, depth - 1),
+            random_term(rng, depth - 1),
+            random_term(rng, depth - 1)
+        ),
+        _ => format!(
+            "{}({}, {})",
+            BINARY[rng.random_range(0..BINARY.len())],
+            random_term(rng, depth - 1),
+            random_term(rng, depth - 1)
+        ),
+    }
+}
+
+/// The rules of [arithmetic_spec] combined, also with symbols that have no rules.
+#[test]
+#[cfg_attr(miri, ignore)] // Test is too slow under miri
+fn test_engines_rewrite_arithmetic() {
+    let spec = arithmetic_spec();
+    for (input, expected) in [
+        ("times(s(s(d0)), s(s(s(d0))))", "s(s(s(s(s(s(d0))))))"),
+        ("max(s(d0), s(s(d0)))", "s(s(d0))"),
+        ("max(s(s(d0)), plus(d0, s(d0)))", "s(s(d0))"),
+        ("eq(plus(s(d0), d0), times(s(d0), s(d0)))", "true"),
+        ("eq(s(d0), d0)", "eq(s(d0), d0)"),
+        ("ite(gt(s(d0), d0), s(d0), d0)", "s(d0)"),
+        // Symbols without rules.
+        ("box(max(s(d0), d0))", "box(s(d0))"),
+        ("pair(plus(s(d0), d0), box(times(d0, s(d0))))", "pair(s(d0), box(d0))"),
+        ("s(plus(d0, d0), plus(d0, s(d0)))", "s(d0, s(d0))"),
+        ("eq(box(plus(d0, d0)), box(d0))", "true"),
+        // Of the rules for `minus`, only `minus(x, d0)` matches a symbol without rules as first argument.
+        ("minus(box(plus(d0, d0)), d0)", "box(d0)"),
+        ("minus(nil, plus(s(d0), d0))", "minus(nil, s(d0))"),
+        // Non-linear rules whose first occurrence of `x` needs rewriting.
+        ("issucc(plus(s(d0), d0), s(times(s(d0), s(d0))))", "true"),
+        ("issucc(plus(d0, d0), s(s(d0)))", "issucc(d0, s(s(d0)))"),
+        ("issucc(minus(s(d0), d0), plus(d0, s(s(d0))))", "true"),
+    ] {
+        assert_all_engines(&spec, input, expected);
+    }
+}
+
+/// The engines compute the same normal form of random terms.
+#[test]
+#[cfg_attr(miri, ignore)] // Test is too slow under miri
+fn test_random_engines_agree_with_innermost() {
+    let spec = arithmetic_spec();
+    let mut inner = InnermostRewriter::new(&spec);
+    let mut sabre = SabreRewriter::new(&spec);
+    let mut naive = NaiveRewriter::new(&spec);
+
+    random_test(300, |rng| {
+        let input = term(&random_term(rng, 3), &[]);
+        let expected = inner.rewrite(&input);
+
+        assert_eq!(sabre.rewrite(&input), expected, "sabre on {input}");
+        assert_eq!(naive.rewrite(&input), expected, "naive on {input}");
+    });
 }

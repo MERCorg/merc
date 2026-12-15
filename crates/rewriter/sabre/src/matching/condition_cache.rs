@@ -122,4 +122,21 @@ mod tests {
             "the oldest, least recently used entry is evicted first"
         );
     }
+
+    #[test]
+    fn test_lookup_protects_an_entry_from_eviction() {
+        let mut cache = ConditionCache::new(Some(2));
+        let [a, b, c, v] = ["a", "b", "c", "true"].map(|term| DataExpression::from_string(term).unwrap());
+
+        cache.insert(a.clone(), v.clone());
+        cache.insert(b.clone(), v.clone());
+
+        // Looking up `a` makes `b` the least recently used entry.
+        assert_eq!(cache.get(&a), Some(v.clone()));
+        cache.insert(c.clone(), v.clone());
+
+        assert_eq!(cache.get(&b), None);
+        assert_eq!(cache.get(&a), Some(v.clone()));
+        assert_eq!(cache.get(&c), Some(v));
+    }
 }

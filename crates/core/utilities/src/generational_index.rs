@@ -284,7 +284,8 @@ impl fmt::Display for GenerationalIndex<usize> {
 
 #[cfg(test)]
 mod tests {
-    #[cfg(debug_assertions)]
+    use std::collections::HashSet;
+
     use crate::GenerationCounter;
     use crate::GenerationalIndex;
 
@@ -295,26 +296,79 @@ mod tests {
         let default = GenerationalIndex::<usize>::default();
         assert_eq!(default, default);
 
-        let mut set = std::collections::HashSet::new();
+        let mut set = HashSet::new();
         set.insert(default);
         assert!(set.contains(&default));
     }
 
     #[test]
-    #[should_panic]
-    #[cfg(debug_assertions)]
-    fn test_generational_index_equality() {
+    fn test_index_round_trips() {
         let mut counter = GenerationCounter::new();
-        let idx1 = counter.create_index(42usize);
-        let idx2 = counter.create_index(42usize);
-        let idx4 = counter.create_index(43usize);
+        let first = counter.create_index(42usize);
+        let other = counter.create_index(43usize);
 
-        let idx3 = counter.recall_index(42usize);
+        assert_eq!(*first, 42);
+        assert_eq!(counter.get_index(first), 42);
+        assert_eq!(counter.get_index(other), 43);
+        assert_eq!(counter.recall_index(42usize), first);
+        assert_ne!(first, other);
+        assert!(counter.is_valid(first));
+    }
 
-        assert_ne!(idx1, idx4);
-        assert_eq!(idx2, idx3);
+    /// Recreating an index invalidates the earlier handles to it, and only the latest one is
+    /// recalled.
+    #[test]
+    #[cfg(debug_assertions)]
+    fn test_recreated_index_invalidates_old_handle() {
+        let mut counter = GenerationCounter::new();
+        let old = counter.create_index(42usize);
+        let new = counter.create_index(42usize);
 
-        // This panics since idx1 and idx2 are from different generations
-        assert_eq!(idx1, idx2);
+        assert!(!counter.is_valid(old));
+        assert!(counter.is_valid(new));
+        assert_eq!(counter.recall_index(42usize), new);
+        assert_eq!(counter.get_index(new), 42);
+    }
+
+    /// A sentinel index never aliases a live index with the same raw value.
+    #[test]
+    #[cfg(debug_assertions)]
+    fn test_default_index_differs_from_live_index() {
+        let mut counter = GenerationCounter::new();
+        let live = counter.create_index(0usize);
+        assert_ne!(GenerationalIndex::default(), live);
+        assert_ne!(live, GenerationalIndex::default());
+    }
+
+    #[test]
+    #[should_panic(expected = "Comparing indices of different generations")]
+    #[cfg(debug_assertions)]
+    fn test_comparing_generations_panics() {
+        let mut counter = GenerationCounter::new();
+        let old = counter.create_index(42usize);
+        let new = counter.create_index(42usize);
+
+        let _ = old == new;
+    }
+
+    #[test]
+    #[should_panic(expected = "Attempting to access an invalid index")]
+    #[cfg(debug_assertions)]
+    fn test_get_index_of_stale_handle_panics() {
+        let mut counter = GenerationCounter::new();
+        let old = counter.create_index(42usize);
+        counter.create_index(42usize);
+
+        counter.get_index(old);
+    }
+
+    #[test]
+    #[should_panic(expected = "never created")]
+    #[cfg(debug_assertions)]
+    fn test_recall_of_unknown_index_panics() {
+        let mut counter = GenerationCounter::new();
+        counter.create_index(1usize);
+
+        counter.recall_index(2usize);
     }
 }

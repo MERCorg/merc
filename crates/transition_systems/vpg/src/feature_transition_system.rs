@@ -398,8 +398,7 @@ mod tests {
         let input = include_bytes!("../../../../examples/vpg/minepump_fts.aut") as &[u8];
         let fts = read_fts(backend, input, feature_diagram.features).unwrap();
 
-        // The feature transition system has the structure of the plain LTS, with the feature expressions removed from
-        // the labels.
+        // The feature transition system has the structure and the labels of the plain LTS.
         let lts = read_aut(input).unwrap();
         assert_eq!(fts.initial_state_index(), lts.initial_state_index());
         assert_eq!(fts.num_of_states(), lts.num_of_states());

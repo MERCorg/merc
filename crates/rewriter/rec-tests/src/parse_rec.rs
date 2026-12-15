@@ -336,7 +336,13 @@ impl RecParser {
 
 #[cfg(test)]
 mod tests {
+    use std::path::Path;
+
+    use merc_aterm::ATerm;
+
     use super::*;
+    use crate::load_rec_from_file;
+    use crate::load_rec_from_strings;
 
     #[test]
     #[cfg_attr(miri, ignore)] // pest calls into psm, which miri does not support.
@@ -393,20 +399,138 @@ mod tests {
     }
 
     #[test]
-    #[cfg_attr(miri, ignore)] // Test is too slow under miri
-    fn test_parsing_rec() {
-        assert!(
-            RecParser::parse(
-                Rule::rec_spec,
-                include_str!("../../../../examples/REC/rec/missionaries.rec")
-            )
-            .is_ok()
+    #[cfg_attr(miri, ignore)] // pest calls into psm, which miri does not support.
+    fn test_load_rec_sections() {
+        let text = spec_text(
+            "f(X, d0) = g(X) if X = d0 and-if s(Y) <> Y\n  g(X) -> X",
+            "f(s(d0), d0)\n  g(d0)",
         );
+        let (spec, terms) = load_rec_from_strings(&[&text]).unwrap();
+
+        assert_eq!(spec.variables, ["X", "Y", "Val", "Max"]);
+        assert_eq!(spec.constructors, [("d0".to_string(), 0), ("s".to_string(), 1)]);
+        assert_eq!(
+            terms,
+            [
+                ATerm::from_string("f(s(d0), d0)").unwrap(),
+                ATerm::from_string("g(d0)").unwrap()
+            ]
+        );
+
+        assert_eq!(spec.rewrite_rules.len(), 2);
+        let conditional = &spec.rewrite_rules[0];
+        assert_eq!(conditional.lhs, ATerm::from_string("f(X, d0)").unwrap());
+        assert_eq!(conditional.rhs, ATerm::from_string("g(X)").unwrap());
+        assert_eq!(conditional.conditions.len(), 2);
+        assert_eq!(conditional.conditions[0].lhs, ATerm::from_string("X").unwrap());
+        assert_eq!(conditional.conditions[0].rhs, ATerm::from_string("d0").unwrap());
+        assert!(conditional.conditions[0].equality);
+        assert_eq!(conditional.conditions[1].lhs, ATerm::from_string("s(Y)").unwrap());
+        assert_eq!(conditional.conditions[1].rhs, ATerm::from_string("Y").unwrap());
+        assert!(!conditional.conditions[1].equality);
+
+        let plain = &spec.rewrite_rules[1];
+        assert_eq!(plain.lhs, ATerm::from_string("g(X)").unwrap());
+        assert_eq!(plain.rhs, ATerm::from_string("X").unwrap());
+        assert!(plain.conditions.is_empty());
     }
 
     #[test]
-    #[cfg_attr(miri, ignore)] // Test is too slow under miri
-    fn loading_rec() {
-        let _ = parse_rec(include_str!("../../../../examples/REC/rec/missionaries.rec"), None);
+    #[cfg_attr(miri, ignore)] // pest calls into psm, which miri does not support.
+    fn test_load_rec_rejects_malformed_input() {
+        for eval in ["f(d0", "f()", "f(d0,)"] {
+            assert!(
+                load_rec_from_strings(&[&spec_text("g(X) = X", eval)]).is_err(),
+                "the term {eval} should be rejected"
+            );
+        }
+
+        for rule in ["f(X, Y) = g(X) if X <= Y", "f(X, Y) = "] {
+            assert!(
+                load_rec_from_strings(&[&spec_text(rule, "g(d0)")]).is_err(),
+                "the rule {rule} should be rejected"
+            );
+        }
+
+        assert!(load_rec_from_strings(&[&spec_text("g(X) = X", "f(d0, s(d0))")]).is_ok());
+    }
+
+    /// The terms and rules of all specifications passed together are kept, in order.
+    #[test]
+    #[cfg_attr(miri, ignore)] // pest calls into psm, which miri does not support.
+    fn test_load_rec_from_strings_keeps_the_terms_of_every_specification() {
+        let first = spec_text("g(X) = X", "g(d0)\n  f(d0, d0)");
+        let second = spec_text("f(X, Y) = Y", "g(s(d0))");
+        let (spec, terms) = load_rec_from_strings(&[&first, &second]).unwrap();
+
+        let expected = ["g(d0)", "f(d0, d0)", "g(s(d0))"].map(|term| ATerm::from_string(term).unwrap());
+        assert_eq!(terms, expected);
+        assert_eq!(spec.rewrite_rules.len(), 2);
+    }
+
+    /// A specification without terms adds its rules, variables and constructors to the one that
+    /// includes it.
+    #[test]
+    #[cfg_attr(miri, ignore)] // pest calls into psm, which miri does not support.
+    fn test_load_rec_from_strings_merges_specifications() {
+        let (spec, terms) = load_rec_from_strings(&[
+            include_str!("../../../../examples/REC/rec/factorial5.rec"),
+            include_str!("../../../../examples/REC/rec/factorial.rec"),
+        ])
+        .unwrap();
+
+        assert_eq!(terms, [ATerm::from_string("fact(s(s(s(s(s(d0))))))").unwrap()]);
+        assert_eq!(spec.variables, ["N", "M"]);
+        assert_eq!(spec.constructors, [("d0".to_string(), 0), ("s".to_string(), 1)]);
+        assert_eq!(spec.rewrite_rules.len(), 6);
+        assert_eq!(spec.rewrite_rules[5].lhs, ATerm::from_string("fact(s(N))").unwrap());
+        assert_eq!(
+            spec.rewrite_rules[5].rhs,
+            ATerm::from_string("times(s(N), fact(N))").unwrap()
+        );
+    }
+
+    /// Loading from a file resolves the included specifications next to it, giving the same
+    /// result as passing them explicitly.
+    #[test]
+    #[cfg_attr(miri, ignore)] // pest calls into psm, which miri does not support.
+    fn test_load_rec_from_file_resolves_includes() {
+        let directory = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../../examples/REC/rec");
+
+        let (from_file, file_terms) = load_rec_from_file(&directory.join("missionaries3.rec")).unwrap();
+        let (from_strings, string_terms) = load_rec_from_strings(&[
+            include_str!("../../../../examples/REC/rec/missionaries3.rec"),
+            include_str!("../../../../examples/REC/rec/missionaries.rec"),
+        ])
+        .unwrap();
+
+        assert!(!from_file.rewrite_rules.is_empty());
+        assert_eq!(from_file.rewrite_rules, from_strings.rewrite_rules);
+        assert_eq!(from_file.variables, from_strings.variables);
+        assert_eq!(from_file.constructors, from_strings.constructors);
+        assert_eq!(file_terms, string_terms);
+    }
+
+    /// A specification with the given `RULES` and `EVAL` lines.
+    fn spec_text(rules: &str, eval: &str) -> String {
+        format!(
+            "REC-SPEC Test
+SORTS
+  Nat
+CONS
+  d0 : -> Nat
+  s : Nat -> Nat
+OPNS
+  f : Nat Nat -> Nat
+  g : Nat -> Nat
+VARS
+  X Y Val Max : Nat
+RULES
+  {rules}
+EVAL
+  {eval}
+END-SPEC
+"
+        )
     }
 }

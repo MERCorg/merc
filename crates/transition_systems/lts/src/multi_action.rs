@@ -480,7 +480,7 @@ impl<L: TransitionLabel> TransitionLabel for LtsMultiAction<L> {
     }
 
     fn from_index(i: usize) -> Self {
-        // For now we only generate single actions, but these could become multiactions as well
+        // A multi-action with a single action.
         LtsMultiAction {
             actions: VecBag::singleton(L::from_index(i)),
         }

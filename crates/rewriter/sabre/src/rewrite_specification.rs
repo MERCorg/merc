@@ -164,11 +164,13 @@ impl fmt::Display for Condition {
 
 #[cfg(test)]
 mod tests {
+    use merc_data::Mcrl2DataSpecification;
     use merc_lowering::lower_data_specification;
     use merc_syntax::UntypedDataSpecification;
     use merc_typecheck::DataSpecification;
 
-    use super::*;
+    use crate::RewriteSpecification;
+    use crate::Rule;
 
     /// Parses and type-checks the given mCRL2 data specification text.
     fn lower(source: &str) -> Mcrl2DataSpecification {
@@ -180,42 +182,43 @@ mod tests {
     #[test]
     #[cfg_attr(miri, ignore)] // miri is too slow to run this test
     fn test_from_data_specification_unconditional_equation() {
-        let mcrl2_spec = lower(
+        let spec = RewriteSpecification::from_data_specification(&lower(
             "map f: Nat -> Nat;
              var x: Nat;
              eqn f(x) = x;",
-        );
+        ));
 
-        let spec = RewriteSpecification::from_data_specification(&mcrl2_spec);
-
-        let rule = spec
-            .rewrite_rules()
-            .iter()
-            .find(|rule| rule.lhs.to_string().starts_with("f("))
-            .expect("the f(x) = x rule should be present");
-        assert!(rule.conditions.is_empty());
-        assert_eq!(rule.lhs.to_string(), "f(x)");
-        assert_eq!(rule.rhs.to_string(), "x");
+        let rules = rules_for_f(&spec);
+        assert_eq!(rules.len(), 1);
+        assert!(rules[0].conditions.is_empty());
+        assert_eq!(rules[0].lhs.to_string(), "f(x)");
+        assert_eq!(rules[0].rhs.to_string(), "x");
     }
 
     #[test]
     #[cfg_attr(miri, ignore)] // miri is too slow to run this test
     fn test_from_data_specification_conditional_equation() {
-        let mcrl2_spec = lower(
+        let spec = RewriteSpecification::from_data_specification(&lower(
             "map f: Nat -> Nat;
              var x: Nat;
              eqn x == 0 -> f(x) = x;",
-        );
+        ));
 
-        let spec = RewriteSpecification::from_data_specification(&mcrl2_spec);
+        let rules = rules_for_f(&spec);
+        assert_eq!(rules.len(), 1);
+        assert_eq!(rules[0].lhs.to_string(), "f(x)");
+        assert_eq!(rules[0].rhs.to_string(), "x");
+        assert_eq!(rules[0].conditions.len(), 1);
+        assert!(rules[0].conditions[0].equality);
+        assert_eq!(rules[0].conditions[0].lhs.to_string(), "==(x, @c0)");
+        assert_eq!(rules[0].conditions[0].rhs.to_string(), "true");
+    }
 
-        let rule = spec
-            .rewrite_rules()
+    /// Returns the rules of `spec` whose left-hand side has head symbol `f`.
+    fn rules_for_f(spec: &RewriteSpecification) -> Vec<&Rule> {
+        spec.rewrite_rules()
             .iter()
-            .find(|rule| rule.lhs.to_string().starts_with("f("))
-            .expect("the conditional f(x) = x rule should be present");
-        assert_eq!(rule.conditions.len(), 1);
-        assert!(rule.conditions[0].equality);
-        assert_eq!(rule.conditions[0].rhs.to_string(), "true");
+            .filter(|rule| rule.lhs.to_string().starts_with("f("))
+            .collect()
     }
 }

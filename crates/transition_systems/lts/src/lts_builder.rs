@@ -565,6 +565,7 @@ mod tests {
     use crate::LtsBuilder;
     use crate::LtsBuilderMem;
     use crate::LtsMultiAction;
+    use crate::SimpleAction;
     use crate::StateIndex;
     use crate::TransitionLabel;
 
@@ -609,6 +610,46 @@ mod tests {
                     (StateIndex::new(2), action(&["b", "c"]), StateIndex::new(0)),
                 ]
             );
+        }
+    }
+
+    /// A `String` label is a single action, so it is hidden entirely or not at all.
+    #[test]
+    fn test_hiding_string_labels() {
+        let hidden = ["a".to_string()];
+        assert_eq!("a".to_string().hide(&hidden), String::tau_label());
+        assert_eq!("b".to_string().hide(&hidden), "b".to_string());
+        assert_eq!("ab".to_string().hide(&hidden), "ab".to_string());
+    }
+
+    /// Transitions whose labels become equal by hiding share one label index.
+    #[test]
+    fn test_hiding_merges_labels_that_become_equal() {
+        let labels = ["a|b", "b", "a", "a|a", "c|a|b", "b|d"]
+            .map(|label| LtsMultiAction::<SimpleAction>::from_string(label).unwrap());
+
+        // Both when the labels are given up front, and when they are added with the transitions.
+        for initial_labels in [labels.to_vec(), Vec::new()] {
+            let mut builder = LtsBuilderMem::new(initial_labels, vec!["a".to_string(), "c".to_string()]);
+            for (index, label) in labels.iter().enumerate() {
+                builder
+                    .add_transition(StateIndex::new(index), label, StateIndex::new(index + 1))
+                    .unwrap();
+            }
+            let lts = builder.finish(StateIndex::new(0), false);
+
+            let indices: Vec<usize> = lts
+                .iter_states()
+                .flat_map(|state| {
+                    lts.outgoing_transitions(state)
+                        .map(|t| t.label.value())
+                        .collect::<Vec<_>>()
+                })
+                .collect();
+            // The labels become b, b, tau, tau, b and b|d, where tau is the first label of the LTS.
+            let (b, b_d) = (indices[0], indices[5]);
+            assert_eq!(indices, [b, b, 0, 0, b, b_d]);
+            assert!(b != 0 && b_d != 0 && b != b_d);
         }
     }
 

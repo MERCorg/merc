@@ -147,17 +147,26 @@ impl<'a> Iterator for PositionIterator<'a> {
 mod tests {
     use merc_aterm::ATerm;
     use merc_aterm::Term;
+    use merc_data::DataExpression;
 
     use super::ExplicitPosition;
     use super::PositionIndexed;
     use super::PositionIterator;
+    use crate::utilities::DataPositionIterator;
 
     #[test]
     fn test_get_position() {
         let t = ATerm::from_string("f(g(a),b)").unwrap();
-        let expected = ATerm::from_string("a").unwrap();
 
-        assert_eq!(t.get_position(&ExplicitPosition::new(&[1, 1])), expected.copy());
+        assert_eq!(t.get_position(&ExplicitPosition::new(&[])), t.copy());
+        assert_eq!(
+            t.get_position(&ExplicitPosition::new(&[1, 1])),
+            ATerm::from_string("a").unwrap().copy()
+        );
+        assert_eq!(
+            t.get_position(&ExplicitPosition::new(&[2])),
+            ATerm::from_string("b").unwrap().copy()
+        );
     }
 
     #[test]
@@ -177,5 +186,47 @@ mod tests {
             4,
             "The number of subterms doesn't match the expected value"
         );
+    }
+
+    #[test]
+    fn test_position_iterator_visits_every_subterm_once() {
+        let t = ATerm::from_string("f(g(a),b)").unwrap();
+
+        let mut actual: Vec<(Vec<usize>, ATerm)> = PositionIterator::new(t.copy())
+            .map(|(term, position)| (position.indices().to_vec(), term.protect()))
+            .collect();
+        actual.sort_by(|left, right| left.0.cmp(&right.0));
+
+        let expected: Vec<(Vec<usize>, ATerm)> = [
+            (vec![], "f(g(a),b)"),
+            (vec![1], "g(a)"),
+            (vec![1, 1], "a"),
+            (vec![2], "b"),
+        ]
+        .into_iter()
+        .map(|(position, term)| (position, ATerm::from_string(term).unwrap()))
+        .collect();
+        assert_eq!(actual, expected);
+    }
+
+    #[test]
+    fn test_data_position_iterator_visits_every_subterm_once() {
+        let t = DataExpression::from_string("f(g(a),b)").unwrap();
+
+        let mut actual: Vec<(Vec<usize>, DataExpression)> = DataPositionIterator::new(t.copy())
+            .map(|(term, position)| (position.indices().to_vec(), term.protect()))
+            .collect();
+        actual.sort_by(|left, right| left.0.cmp(&right.0));
+
+        let expected: Vec<(Vec<usize>, DataExpression)> = [
+            (vec![], "f(g(a),b)"),
+            (vec![1], "g(a)"),
+            (vec![1, 1], "a"),
+            (vec![2], "b"),
+        ]
+        .into_iter()
+        .map(|(position, term)| (position, DataExpression::from_string(term).unwrap()))
+        .collect();
+        assert_eq!(actual, expected);
     }
 }

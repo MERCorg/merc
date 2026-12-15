@@ -186,8 +186,12 @@ impl<T: Hash> Hash for Spanned<T> {
 
 #[cfg(test)]
 mod tests {
+    use std::collections::HashSet;
+
     use super::Span;
     use crate::SourceMap;
+    use crate::Spanned;
+    use crate::respan;
 
     /// A single-file [SourceMap] wrapping `source`, for tests that only care about rendering
     /// against one document (where offsets equal the local, base-0 offsets pest reports).
@@ -296,5 +300,46 @@ mod tests {
             span_in_second.render(&sources),
             " --> b.mcrl2:1:6\n  |\n1 | sort E;\n  |      ^"
         );
+    }
+
+    #[test]
+    fn test_shift_moves_both_endpoints() {
+        let mut span = Span::new(2, 5);
+        span.shift(10);
+        assert_eq!(span, Span::new(12, 15));
+    }
+
+    #[test]
+    fn test_render_in_later_file_after_shift() {
+        let mut sources = SourceMap::new();
+        sources.add_text("a.mcrl2", "sort D;");
+        let second = sources.add_text("b.mcrl2", "map f: D;\neqn f = g;");
+
+        // A span local to the second file, rebased into the global offset space.
+        let mut span = Span::new(18, 19);
+        span.shift(sources.base_offset(second));
+        assert_eq!(
+            span.render(&sources),
+            " --> b.mcrl2:2:9\n  |\n2 | eqn f = g;\n  |         ^"
+        );
+    }
+
+    /// Equality, ordering and hashing of [Spanned] consider only the node, and [Spanned::map]
+    /// keeps the span.
+    #[test]
+    fn test_spanned_ignores_span() {
+        let a = Spanned::new(1, Span::new(0, 1));
+        let b = respan(Span::new(5, 9), 1);
+        let c = Spanned::new(2, Span::new(0, 1));
+
+        assert_eq!(a, b);
+        assert_ne!(a, c);
+        assert!(b < c);
+        assert_eq!(HashSet::from([a.clone(), b.clone()]).len(), 1);
+
+        assert_eq!(*b, 1);
+        let mapped = b.map(|node| node + 1);
+        assert_eq!(mapped.node, 2);
+        assert_eq!(mapped.span, Span::new(5, 9));
     }
 }

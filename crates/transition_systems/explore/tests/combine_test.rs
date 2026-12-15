@@ -116,7 +116,7 @@ fn test_combine_communication_tries_every_first_candidate() {
     // Without a candidate with equal arguments nothing communicates.
     assert_eq!(first_step(&["a(1)", "b(2)"], "{c, a|b}", "{a|b -> c}"), ["a(1)|b(2)"]);
 
-    // The communication applies as often as it matches, and always without arguments.
+    // The communication applies as often as it matches, and actions without arguments always match.
     assert_eq!(first_step(&["a|b", "a|b"], "{c|c}", "{a|b -> c}"), ["c|c"]);
 }
 

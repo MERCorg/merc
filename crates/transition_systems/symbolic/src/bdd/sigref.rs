@@ -1061,7 +1061,7 @@ mod tests {
             assert_eq!(
                 is_bdd_cube(&backend, &bdd),
                 is_cube_naive(&backend, &bdd, &vars),
-                "a union of {num_of_vectors} bitvectors"
+                "a union of at most {num_of_vectors} bitvectors"
             );
         })
     }

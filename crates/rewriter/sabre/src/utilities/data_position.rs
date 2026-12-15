@@ -145,9 +145,16 @@ mod tests {
     #[test]
     fn test_get_data_position() {
         let t = DataExpression::from_string("f(g(a),b)").unwrap();
-        let expected = DataExpression::from_string("a").unwrap();
 
-        assert_eq!(t.get_data_position(&DataPosition::new(&[1, 1])), expected.copy());
+        assert_eq!(t.get_data_position(&DataPosition::new(&[])), t.copy());
+        assert_eq!(
+            t.get_data_position(&DataPosition::new(&[1, 1])),
+            DataExpression::from_string("a").unwrap().copy()
+        );
+        assert_eq!(
+            t.get_data_position(&DataPosition::new(&[2])),
+            DataExpression::from_string("b").unwrap().copy()
+        );
     }
 
     #[test]

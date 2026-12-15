@@ -426,13 +426,18 @@ mod tests {
     use merc_data::DataVariable;
     use merc_data::DataWhereClause;
     use merc_data::DataWhrDecl;
+    use merc_utilities::random_test;
     use merc_utilities::test_logger;
+    use rand::Rng;
+    use rand::RngExt;
 
     use crate::Rule;
     use crate::test_utility::create_rewrite_rule;
     use crate::utilities::Config;
     use crate::utilities::DataPosition;
+    use crate::utilities::DataPositionIndexed;
     use crate::utilities::TermStack;
+    use crate::utilities::apply_substitution;
     use crate::utilities::create_var_map;
 
     use test_log::test;
@@ -536,12 +541,24 @@ mod tests {
     }
 
     #[test]
-    fn test_create_varmap() {
-        let t = DataExpression::from_string_untyped("f(x,x)", &AHashSet::from([String::from("x")])).unwrap();
-        let x = DataVariable::new("x");
+    fn test_create_var_map_points_at_each_variable() {
+        let variables = ["x", "y"];
+        let t = term("f(x, g(y, x))", &variables);
 
         let map = create_var_map(&t);
-        assert!(map.contains_key(&x));
+
+        let mut keys: Vec<DataVariable> = map.keys().cloned().collect();
+        keys.sort();
+        let mut expected = vec![DataVariable::new("x"), DataVariable::new("y")];
+        expected.sort();
+        assert_eq!(keys, expected);
+
+        for (variable, position) in &map {
+            assert_eq!(
+                t.get_data_position(position),
+                DataExpression::from(variable.clone()).copy()
+            );
+        }
     }
 
     #[test]
@@ -554,5 +571,70 @@ mod tests {
 
         let sctt = TermStack::from_term(&rhs.copy(), &map);
         assert!(sctt.contains_duplicate_var_references(), "This sctt is duplicating");
+    }
+
+    /// For a rule `l = r` and a substitution `sigma`, evaluating the stack of `r` on the matched
+    /// term `sigma(l)` gives `sigma(r)`.
+    #[test]
+    #[cfg_attr(miri, ignore)] // Test is too slow under miri
+    fn test_random_term_stack_evaluates_to_the_substituted_right_hand_side() {
+        const VARIABLES: [&str; 3] = ["x", "y", "z"];
+
+        random_test(200, |rng| {
+            // A left-hand side with at least one variable below a function symbol.
+            let lhs_text = format!(
+                "h({}, {})",
+                VARIABLES[rng.random_range(0..VARIABLES.len())],
+                random_term(rng, 3, &["x", "y", "z", "a"])
+            );
+            let lhs = term(&lhs_text, &VARIABLES);
+
+            let lhs_variables: Vec<&str> = VARIABLES
+                .iter()
+                .copied()
+                .filter(|variable| create_var_map(&lhs).contains_key(&DataVariable::new(*variable)))
+                .collect();
+            let mut rhs_leaves = lhs_variables.clone();
+            rhs_leaves.extend(["a", "b"]);
+            let rhs = term(&random_term(rng, 4, &rhs_leaves), &VARIABLES);
+
+            let mut sigma = HashMap::new();
+            for variable in &lhs_variables {
+                sigma.insert(
+                    DataVariable::new(*variable),
+                    term(&random_term(rng, 3, &["a", "b"]), &[]),
+                );
+            }
+
+            let stack = TermStack::new(&Rule::new(lhs.clone(), rhs.clone()));
+            assert_eq!(
+                stack.evaluate(&apply_substitution(&lhs, &sigma)),
+                apply_substitution(&rhs, &sigma),
+                "rule {lhs} = {rhs}"
+            );
+        });
+    }
+
+    /// Parses `input` treating every name in `variables` as a variable.
+    fn term(input: &str, variables: &[&str]) -> DataExpression {
+        let variables: AHashSet<String> = variables.iter().map(|v| v.to_string()).collect();
+        DataExpression::from_string_untyped(input, &variables).unwrap()
+    }
+
+    /// Returns a random term of at most `depth` levels over `f/2`, `g/1` and the given leaves.
+    fn random_term<R: Rng>(rng: &mut R, depth: usize, leaves: &[&str]) -> String {
+        if depth == 0 || rng.random_bool(0.3) {
+            return leaves[rng.random_range(0..leaves.len())].to_string();
+        }
+
+        if rng.random_bool(0.5) {
+            format!("g({})", random_term(rng, depth - 1, leaves))
+        } else {
+            format!(
+                "f({}, {})",
+                random_term(rng, depth - 1, leaves),
+                random_term(rng, depth - 1, leaves)
+            )
+        }
     }
 }

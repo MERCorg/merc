@@ -39,7 +39,12 @@ impl FreshNameGenerator {
 
 #[cfg(test)]
 mod tests {
+    use std::collections::HashSet;
+
+    use rand::RngExt;
+
     use super::FreshNameGenerator;
+    use crate::random_test;
 
     #[test]
     fn test_generate_avoids_used_and_generated_names() {
@@ -57,5 +62,31 @@ mod tests {
             generator.generate("X");
         }
         assert_eq!(generator.generate("X"), "X11");
+    }
+
+    /// Every generated name is `<base><i>` for the smallest `i` that is neither in the initial set
+    /// nor generated before, for bases that are prefixes of each other.
+    #[test]
+    #[cfg_attr(miri, ignore)] // Test is too slow under miri
+    fn test_random_generate_returns_smallest_fresh_name() {
+        const BASES: [&str; 4] = ["X", "X1", "X11", "Y"];
+
+        random_test(100, |rng| {
+            let mut taken: HashSet<String> = (0..rng.random_range(0..10))
+                .map(|_| format!("{}{}", BASES[rng.random_range(0..BASES.len())], rng.random_range(0..15)))
+                .collect();
+            let mut generator = FreshNameGenerator::new(taken.clone());
+
+            for _ in 0..50 {
+                let base = BASES[rng.random_range(0..BASES.len())];
+                let expected = (0..)
+                    .map(|index| format!("{base}{index}"))
+                    .find(|name| !taken.contains(name))
+                    .unwrap();
+
+                assert_eq!(generator.generate(base), expected);
+                taken.insert(expected);
+            }
+        });
     }
 }

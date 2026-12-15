@@ -946,12 +946,15 @@ mod tests {
 
     use super::CombineLabel;
     use super::CombinedLabels;
+    use super::ComposedLts;
     use super::Odometer;
     use super::ParallelTransition;
     use super::ParallelTransitions;
     use super::SendAction;
     use super::find_communication_match;
     use super::non_empty_subsets;
+    use crate::LPS;
+    use crate::Summand;
 
     type TestLts = LabelledTransitionSystem<LtsMultiAction<SimpleAction>>;
 
@@ -1041,6 +1044,38 @@ mod tests {
         let choices = vec![vec![(LabelIndex::new(1), 10)], vec![]];
         let mut transitions = ParallelTransitions::new(&[0, 1], &choices, &[0, 1], &mut odometer, &mut transition);
         assert!(transitions.next().is_none());
+    }
+
+    /// The summands together report every transition exactly once, as [`Summand::enumerate`] requires. The LTS that
+    /// `combine_lts` returns cannot show this, because duplicate transitions are removed from it.
+    #[test]
+    fn composed_lts_reports_every_transition_once() {
+        let ltss = [make_lts(&["a"], 2, &[(0, 1, 1)]), make_lts(&["b"], 2, &[(0, 1, 1)])];
+        let allow = parse_allow_action_names("{a, b, a|b}").unwrap();
+        let lps = ComposedLts::new(&ltss, &[], &allow, &[]);
+
+        let state = lps.initial_state();
+        let mut context = lps.create_context();
+        let summands: Vec<usize> = lps.prepare(&mut context, &state).collect();
+        let mut result = Vec::new();
+        for index in summands {
+            lps.summands()[index]
+                .enumerate(&mut context, &state, |label, target| {
+                    result.push((label.to_string(), target.to_vec()));
+                    Ok(())
+                })
+                .unwrap();
+        }
+
+        result.sort();
+        assert_eq!(
+            result,
+            [
+                ("a".to_string(), vec![1, 0]),
+                ("a|b".to_string(), vec![1, 1]),
+                ("b".to_string(), vec![0, 1]),
+            ]
+        );
     }
 
     #[test]
