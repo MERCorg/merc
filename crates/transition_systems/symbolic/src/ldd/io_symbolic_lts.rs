@@ -233,12 +233,15 @@ fn symbolic_labelled_transition_system_mark() -> ATerm {
 
 #[cfg(test)]
 mod tests {
+    use merc_lts::LtsAction;
+    use merc_lts::LtsMultiAction;
     use merc_utilities::random_test;
     use merc_utilities::test_logger;
 
     use crate::LddBackend;
     use crate::SymbolicLPS;
     use crate::SymbolicLTS;
+    use crate::SymbolicLts;
     use crate::TransitionGroup;
     use crate::backend_tests;
     use crate::random_symbolic_lts;
@@ -254,32 +257,36 @@ mod tests {
     fn check_read_symbolic_lts_wms_sym<B: LddBackend>(backend: &B) {
         test_logger();
         let input = include_bytes!("../../../../../examples/lts/WMS.sym");
-        let _lts = read_symbolic_lts(backend, &input[..]).unwrap();
+        let lts = read_symbolic_lts(backend, &input[..]).unwrap();
+
+        assert!(!lts.transition_groups().is_empty());
+        assert!(backend.is_empty(&backend.difference(lts.initial_state(), lts.states()).unwrap()));
+        assert_roundtrip(backend, &lts);
     }
 
     fn check_random_symbolic_lts_io<B: LddBackend>(backend: &B) {
         random_test(20, |rng| {
             let lts = random_symbolic_lts(rng, backend, 5, 3).unwrap();
-
-            let mut buffer: Vec<u8> = Vec::new();
-            write_symbolic_lts(backend, &mut buffer, &lts).unwrap();
-
-            let result = read_symbolic_lts(backend, &buffer[..]).unwrap();
-
-            assert!(lts.states() == result.states());
-            assert!(lts.initial_state() == result.initial_state());
-            assert_eq!(lts.action_labels(), result.action_labels());
-            assert_eq!(lts.parameter_values().len(), result.parameter_values().len());
-            for (a, b) in lts.parameter_values().iter().zip(result.parameter_values()) {
-                assert_eq!(a, b);
-            }
-
-            assert_eq!(lts.transition_groups().len(), result.transition_groups().len());
-            for (a, b) in lts.transition_groups().iter().zip(result.transition_groups()) {
-                assert!(a.relation() == b.relation());
-                assert_eq!(a.read_parameters(), b.read_parameters());
-                assert_eq!(a.write_parameters(), b.write_parameters());
-            }
+            assert_roundtrip(backend, &lts);
         });
+    }
+
+    /// Writes `lts` and reads it back, and asserts that the result is the same symbolic LTS.
+    fn assert_roundtrip<B: LddBackend>(backend: &B, lts: &SymbolicLts<LtsMultiAction<LtsAction>, B>) {
+        let mut buffer: Vec<u8> = Vec::new();
+        write_symbolic_lts(backend, &mut buffer, lts).unwrap();
+        let result = read_symbolic_lts(backend, &buffer[..]).unwrap();
+
+        assert!(lts.states() == result.states());
+        assert!(lts.initial_state() == result.initial_state());
+        assert_eq!(lts.action_labels(), result.action_labels());
+        assert_eq!(lts.parameter_values(), result.parameter_values());
+
+        assert_eq!(lts.transition_groups().len(), result.transition_groups().len());
+        for (a, b) in lts.transition_groups().iter().zip(result.transition_groups()) {
+            assert!(a.relation() == b.relation());
+            assert_eq!(a.read_parameters(), b.read_parameters());
+            assert_eq!(a.write_parameters(), b.write_parameters());
+        }
     }
 }

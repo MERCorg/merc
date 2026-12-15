@@ -278,16 +278,15 @@ mod tests {
 
             let bdd = bdd_from_iter(&backend, &variables, set.iter()).unwrap();
 
-            // Check that it does not yield duplicates, and that the cubes cover the function.
-            let mut seen = HashSet::new();
+            // The cubes are disjoint, so there are no duplicates, and together they are the function.
             let mut covered = backend.f();
             for cube in CubeIter::new(&backend, &bdd, &numbers) {
                 let (bits, cube) = cube.expect("Failed to iterate cubes");
                 println!("Cube: {}", FormatConfig(&bits));
 
                 assert!(
-                    seen.insert(bits.clone()),
-                    "Duplicate cube found: {}",
+                    !backend.intersects(&covered, &cube).unwrap(),
+                    "Cube {} overlaps an earlier cube",
                     FormatConfig(&bits)
                 );
                 covered = backend.or(&covered, &cube).unwrap();

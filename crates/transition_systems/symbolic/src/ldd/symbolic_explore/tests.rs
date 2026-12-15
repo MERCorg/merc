@@ -321,60 +321,6 @@ fn check_random_reachability_strategies_agree<B: LddBackend>(manager: &B) {
     });
 }
 
-/// Minimal hand-built LTS over a single parameter with transitions `0 -> 1 -> 2`, so the only
-/// reachable deadlock is state `2`.
-struct LineLts<B: LddBackend> {
-    initial: B::Ldd,
-    groups: Vec<SylvanTransitionGroup<B>>,
-}
-
-impl<B: LddBackend> SymbolicLPS for LineLts<B> {
-    type Backend = B;
-    type Group = SylvanTransitionGroup<B>;
-    type Learner<'a>
-        = crate::NoLearner
-    where
-        Self: 'a;
-
-    fn initial_state(&self) -> &B::Ldd {
-        &self.initial
-    }
-
-    fn transition_groups(&self) -> &[Self::Group] {
-        &self.groups
-    }
-
-    fn group_learner<'a>(&'a self, _storage: &'a B) -> Option<crate::NoLearner> {
-        None
-    }
-}
-
-fn line_lts<B: LddBackend>(manager: &B) -> LineLts<B> {
-    manager.reserve_levels(3);
-
-    // One read+write of parameter 0; relation short vectors place the read/write values at the
-    // positions reported by `relation_meta`.
-    let BackendRelationMeta {
-        meta,
-        read_positions,
-        write_positions,
-    } = manager.relation_meta(&[0], &[0]).expect("meta");
-    let transition = |from: Value, to: Value| {
-        let mut vector: Vec<Value> = vec![0; read_positions.len() + write_positions.len()];
-        vector[read_positions[0]] = from;
-        vector[write_positions[0]] = to;
-        vector
-    };
-
-    let relation = from_iter(manager, [transition(0, 1), transition(1, 2)].iter()).unwrap();
-    let group = SylvanTransitionGroup::new(relation, meta, vec![0], vec![0]);
-
-    LineLts {
-        initial: from_iter(manager, std::iter::once(&vec![0])).unwrap(),
-        groups: vec![group],
-    }
-}
-
 /// Explores `lts` with the given strategy, detecting deadlocks.
 fn explore<B: LddBackend>(manager: &B, lts: &TestLts<B>, strategy: ExplorationStrategy) -> ReachabilityResult<B> {
     let options = ReachabilityOptions {
@@ -570,17 +516,20 @@ type TestLts<B> = SymbolicLts<LtsMultiAction<LtsAction>, B>;
 const NUM_LABELS: usize = 3;
 const NUM_VALUES: usize = 3;
 
+/// The group with the transitions `0 -> 1 -> 2` of a single parameter.
+fn line_group() -> GroupSpec {
+    GroupSpec {
+        read: vec![0],
+        write: vec![0],
+        transitions: vec![transition(&[0], &[1], 0), transition(&[1], &[2], 0)],
+    }
+}
+
 /// Runs [assert_is_reachable_set] on the line `0 -> 1 -> 2` with the given state set. These tests check the
 /// oracle itself, which does not depend on the backend.
 fn check_line_states(states: &[Vec<Value>]) {
     let manager = oxidd_backend();
-    let group = GroupSpec {
-        read: vec![0],
-        write: vec![0],
-        transitions: vec![transition(&[0], &[1], 0), transition(&[1], &[2], 0)],
-    };
-
-    let mut lts = summand_lts(&manager, 1, &[0], &[group]);
+    let mut lts = summand_lts(&manager, 1, &[0], &[line_group()]);
     lts.set_states(from_iter(&manager, states.iter()).unwrap());
     assert_is_reachable_set("line", &manager, &lts, None);
 }
@@ -687,23 +636,17 @@ fn check_reachability_degenerate_groups<B: LddBackend>(manager: &B) {
     }
 }
 
+/// On the line `0 -> 1 -> 2` every strategy finds the three states, and only state 2 is a deadlock.
 fn check_reachability_detect_deadlocks<B: LddBackend>(manager: &B) {
+    let lts = summand_lts(manager, 1, &[0], &[line_group()]);
+    let states = from_iter(manager, [vec![0], vec![1], vec![2]].iter()).unwrap();
+    let last = from_iter(manager, std::iter::once(&vec![2])).unwrap();
+
     for strategy in strategies(manager) {
-        let lts = line_lts(manager);
-
-        let options = ReachabilityOptions {
-            strategy,
-            detect_deadlocks: true,
-            cached: false,
-            saturation_rounds: None,
-        };
-        let result = reachability_with_options(manager, &lts, &options, &Timing::new())
-            .expect("Reachability should work correctly");
-
-        // States 0, 1, 2 are reachable and only state 2 has no outgoing transition.
-        assert_eq!(count(manager, &result.states), 3, "{strategy:?}");
+        let result = explore(manager, &lts, strategy);
+        assert!(result.states == states, "{strategy:?}");
         let deadlocks = result.deadlocks.expect("detect_deadlocks was requested");
-        assert_eq!(count(manager, &deadlocks), 1, "{strategy:?}");
+        assert!(deadlocks == last, "{strategy:?}");
     }
 }
 
@@ -712,8 +655,7 @@ fn check_reachability_detect_deadlocks<B: LddBackend>(manager: &B) {
 fn check_reachability_without_groups<B: LddBackend>(manager: &B) {
     for strategy in strategies(manager) {
         for detect_deadlocks in [false, true] {
-            let mut lts = line_lts(manager);
-            lts.groups.clear();
+            let lts = summand_lts(manager, 1, &[0], &[]);
 
             let options = ReachabilityOptions {
                 strategy,

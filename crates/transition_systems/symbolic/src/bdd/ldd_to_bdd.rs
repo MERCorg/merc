@@ -329,7 +329,6 @@ mod tests {
     use crate::ldd_bdd_backend_tests;
     use crate::ldd_to_bdd;
     use crate::random_vector_set;
-    use crate::required_bits;
 
     backend_tests!(
         test_random_compute_highest => check_random_compute_highest,
@@ -346,29 +345,17 @@ mod tests {
             println!("LDD: {}", LddDisplay::new(manager, &ldd));
 
             let highest = compute_highest(manager, &ldd);
-            println!("Highest: {:?}", highest);
-            for (i, h) in highest.iter().enumerate() {
-                // Determine the highest value for every vector
-                for value in set.iter() {
-                    assert!(
-                        *h >= value[i],
-                        "The highest value for depth {} is {}, but vector has value {}",
-                        i,
-                        h,
-                        value[i]
-                    );
-                }
-            }
+            let expected: Vec<u32> = (0..3)
+                .map(|i| set.iter().map(|vector| vector[i]).max().unwrap())
+                .collect();
+            assert_eq!(highest, expected, "the highest value at every depth");
 
-            let bits = compute_bits(&highest);
-            println!("Bits: {:?}", bits);
-
-            for (i, b) in bits.iter().enumerate() {
-                let expected_bits = required_bits(highest[i]);
-                assert_eq!(
-                    *b, expected_bits,
-                    "The number of bits for depth {} is {}, but expected {}",
-                    i, b, expected_bits
+            // The fewest bits, but at least one, that can represent the highest value.
+            for (&highest, &bits) in highest.iter().zip(&compute_bits(&highest)) {
+                assert!(u64::from(highest) < 1 << bits, "{bits} bits cannot represent {highest}");
+                assert!(
+                    bits == 1 || u64::from(highest) >= 1 << (bits - 1),
+                    "{bits} bits are more than needed for {highest}"
                 );
             }
         })

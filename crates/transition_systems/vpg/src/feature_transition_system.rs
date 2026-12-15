@@ -372,6 +372,8 @@ impl<L: TransitionLabel, B: BddBackend> LTS for FeatureTransitionSystem<L, B> {
 
 #[cfg(test)]
 mod tests {
+    use merc_lts::LTS;
+    use merc_lts::read_aut;
     use merc_symbolic::BddBackend;
     use merc_symbolic::support;
 
@@ -393,12 +395,24 @@ mod tests {
         )
         .unwrap();
 
-        let _result = read_fts(
-            backend,
-            include_bytes!("../../../../examples/vpg/minepump_fts.aut") as &[u8],
-            feature_diagram.features,
-        )
-        .unwrap();
+        let input = include_bytes!("../../../../examples/vpg/minepump_fts.aut") as &[u8];
+        let fts = read_fts(backend, input, feature_diagram.features).unwrap();
+
+        // The feature transition system has the structure of the plain LTS, with the feature expressions removed from
+        // the labels.
+        let lts = read_aut(input).unwrap();
+        assert_eq!(fts.initial_state_index(), lts.initial_state_index());
+        assert_eq!(fts.num_of_states(), lts.num_of_states());
+        assert_eq!(fts.num_of_transitions(), lts.num_of_transitions());
+        assert_eq!(fts.labels().len(), lts.labels().len());
+        for (featured, plain) in fts.labels().iter().zip(lts.labels()) {
+            assert_eq!(featured.to_string(), plain.to_string());
+        }
+        for state in lts.iter_states() {
+            let expected: Vec<_> = lts.outgoing_transitions(state).map(|t| (t.label, t.to)).collect();
+            let result: Vec<_> = fts.outgoing_transitions(state).map(|t| (t.label, t.to)).collect();
+            assert_eq!(result, expected);
+        }
     }
 
     /// A second feature diagram in the same backend obtains fresh variables, and its configuration is the first

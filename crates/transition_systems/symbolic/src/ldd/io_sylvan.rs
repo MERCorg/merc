@@ -527,10 +527,13 @@ mod test {
     fn test_load_collision_4() {
         use crate::LDD_CACHE_CAPACITY;
         use crate::LDD_NODE_CAPACITY;
+        use crate::LddOps;
 
         let ldd_manager = oxidd::ldd::new_manager(LDD_NODE_CAPACITY * 20, LDD_CACHE_CAPACITY * 20, 1);
         let bytes = include_bytes!("../../../../../examples/ldd/collision.4.ldd");
         let lts = read_sylvan(&ldd_manager, &mut &bytes[..]).expect("Loading should work correctly");
-        reachability(&ldd_manager, &lts, &Timing::new()).expect("Reachability should work correctly");
+        let states = reachability(&ldd_manager, &lts, &Timing::new()).expect("Reachability should work correctly");
+        let missing = ldd_manager.difference(lts.initial_state(), &states).unwrap();
+        assert!(ldd_manager.is_empty(&missing), "the initial state is reachable");
     }
 }

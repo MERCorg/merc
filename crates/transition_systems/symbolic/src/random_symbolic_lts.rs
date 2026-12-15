@@ -22,7 +22,7 @@ use crate::from_iter;
 use crate::random_vector_set;
 use crate::reachability;
 
-/// Generates random symbolic LTSs for testing purposes.
+/// Generates a random symbolic LTS whose states are exactly the reachable ones.
 pub fn random_symbolic_lts<R: Rng, B: LddBackend>(
     rng: &mut R,
     manager: &B,

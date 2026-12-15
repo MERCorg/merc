@@ -209,5 +209,17 @@ mod tests {
         let union = rest.or(&submap).unwrap();
         assert!(union == full);
         assert_eq!(full.minus_function(&backend.t()).unwrap().number_of_non_empty(), 0);
+
+        // The count of non-empty entries follows the other operations as well.
+        let mut restricted = union.and_function(&a).unwrap();
+        assert_eq!(restricted.number_of_non_empty(), 3);
+        restricted.set(backend, VertexIndex::new(1), backend.f());
+        assert_eq!(restricted.number_of_non_empty(), 2);
+        assert_eq!(
+            restricted.iter_vertices(backend).collect::<Vec<_>>(),
+            [VertexIndex::new(0), VertexIndex::new(2)]
+        );
+        restricted.clear();
+        assert!(restricted.is_all_empty_set());
     }
 }

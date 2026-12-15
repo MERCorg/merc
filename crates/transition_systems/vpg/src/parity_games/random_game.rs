@@ -120,6 +120,8 @@ mod tests {
             let pg = random_parity_game(rng, true, 10, 5, 3);
             assert_eq!(pg.num_of_vertices(), 10);
             assert!(pg.is_total(), "Generated parity game should be total");
+            assert!(pg.iter_vertices().all(|v| pg.outgoing_edges(v).next().is_some()));
+            assert!(pg.iter_vertices().all(|v| pg.priority(v).value() < 5));
         })
     }
 

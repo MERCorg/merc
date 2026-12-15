@@ -174,10 +174,13 @@ mod tests {
             write_pg(&mut buffer, &game).unwrap();
 
             let read_game = read_pg(buffer.as_slice()).unwrap();
+            assert_eq!(game.initial_vertex(), read_game.initial_vertex());
             assert_eq!(game.num_of_vertices(), read_game.num_of_vertices());
             assert_eq!(game.num_of_edges(), read_game.num_of_edges());
 
             for vertex in game.iter_vertices() {
+                assert_eq!(game.owner(vertex), read_game.owner(vertex));
+                assert_eq!(game.priority(vertex), read_game.priority(vertex));
                 let original_successors: Vec<_> = game.outgoing_edges(vertex).map(|e| e.to()).collect();
                 let read_successors: Vec<_> = read_game.outgoing_edges(vertex).map(|e| e.to()).collect();
                 assert_eq!(original_successors.len(), read_successors.len());

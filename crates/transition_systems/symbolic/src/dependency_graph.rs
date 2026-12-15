@@ -202,7 +202,8 @@ mod tests {
 
     #[test]
     fn test_parse_abp_dependency_graph() {
-        let input = "1 +w---------
+        let input = "read/write patterns compacted
+1 +w---------
 2 ---+++-----
 3 ------++---
 4 --------++-
@@ -215,7 +216,16 @@ mod tests {
 
         let graph = parse_compacted_dependency_graph(input);
 
-        assert_eq!(graph.relations.len(), 10);
+        // The header line is skipped, and the indices before the patterns are not positions.
+        assert_eq!(graph.num_of_relations(), 10);
+        assert_eq!(graph.num_of_vertices(), 11);
+        let relations: Vec<(Vec<usize>, Vec<usize>)> = graph
+            .relations()
+            .map(|relation| (relation.read_vars().collect(), relation.write_vars().collect()))
+            .collect();
+        assert_eq!(relations[0], (vec![0], vec![0, 1]));
+        assert_eq!(relations[6], (vec![3, 4, 5, 8, 10], vec![3, 4, 5, 8, 9]));
+        assert_eq!(relations[8], (vec![0, 1, 2, 3], vec![0, 3, 4, 5]));
     }
 
     #[test]

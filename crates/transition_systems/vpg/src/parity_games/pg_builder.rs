@@ -265,12 +265,6 @@ pub struct VariabilityParityGameBuilder<B: BddBackend> {
 }
 
 impl<B: BddBackend> VariabilityParityGameBuilder<B> {
-    /// Initializes a new empty builder with the given initial vertex.
-    #[allow(dead_code)]
-    pub fn new(initial_vertex: VertexIndex) -> Self {
-        Self::with_capacity(initial_vertex, 0)
-    }
-
     /// Initializes the builder with pre-allocated capacity for edges.
     pub fn with_capacity(initial_vertex: VertexIndex, num_of_edges: usize) -> Self {
         let num_of_vertices = initial_vertex.value() + 1;
@@ -302,12 +296,6 @@ impl<B: BddBackend> VariabilityParityGameBuilder<B> {
         let num_of_vertices = self.num_of_vertices.max(from.value() + 1).max(to.value() + 1);
         self.ensure_vertex_capacity(num_of_vertices);
         self.num_of_vertices = num_of_vertices;
-    }
-
-    /// Returns the number of edges added to the builder.
-    #[allow(dead_code)]
-    pub fn num_of_edges(&self) -> usize {
-        self.edges_from.len()
     }
 
     /// Returns the number of vertices that the builder currently found.

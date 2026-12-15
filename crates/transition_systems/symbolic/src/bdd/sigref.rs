@@ -1025,15 +1025,43 @@ mod tests {
         assert!(!is_bdd_cube(&backend, &disjunction));
     }
 
+    /// Returns true iff `bdd` is a conjunction of literals, computed from its definition: `bdd` is satisfiable, and
+    /// equal to the conjunction of the literals that it implies.
+    fn is_cube_naive<B: BddBackend>(backend: &B, bdd: &B::Bdd, vars: &[B::Bdd]) -> bool {
+        let mut cube = backend.t();
+        for var in vars {
+            let negated = backend.not(var).unwrap();
+            if !backend.intersects(bdd, &negated).unwrap() {
+                cube = backend.and(&cube, var).unwrap();
+            } else if !backend.intersects(bdd, var).unwrap() {
+                cube = backend.and(&cube, &negated).unwrap();
+            }
+        }
+        !backend.is_false(bdd) && cube == *bdd
+    }
+
+    /// Conjunctions of random literals are cubes, and `is_bdd_cube` agrees with the definition on random unions of
+    /// bitvectors, which include the empty set.
     fn check_random_is_cube<L: LddBackend, B: BddBackend>(_ldd: &L, new_bdd_backend: fn() -> B) {
         random_test(100, |rng| {
-            let (backend, bdd_vars) = with_vars(new_bdd_backend, 8);
+            let (backend, vars) = with_vars(new_bdd_backend, 4);
 
-            let bdd = random_bdd(&backend, rng, &bdd_vars, 1).unwrap();
+            let mut cube = backend.t();
+            for var in &vars {
+                match rng.random_range(0..3) {
+                    0 => cube = backend.and(&cube, var).unwrap(),
+                    1 => cube = backend.and(&cube, &backend.not(var).unwrap()).unwrap(),
+                    _ => (),
+                }
+            }
+            assert!(is_bdd_cube(&backend, &cube), "a conjunction of literals is a cube");
 
-            assert!(
-                backend.is_false(&bdd) || is_bdd_cube(&backend, &bdd),
-                "The bdd was created as a cube, so it should be a cube"
+            let num_of_vectors = rng.random_range(0..6);
+            let bdd = random_bdd(&backend, rng, &vars, num_of_vectors).unwrap();
+            assert_eq!(
+                is_bdd_cube(&backend, &bdd),
+                is_cube_naive(&backend, &bdd, &vars),
+                "a union of {num_of_vectors} bitvectors"
             );
         })
     }

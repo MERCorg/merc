@@ -471,8 +471,8 @@ mod tests {
 
     #[test]
     #[cfg_attr(miri, ignore)] // Test is too slow under miri
-    fn test_create_hypergraph_dedups_and_skips_self_loops() {
-        // Duplicate relations and a single-variable relation (self-loop) must not create edges.
+    fn test_mince_duplicate_and_self_loop_relations_is_permutation() {
+        // Duplicate relations and a single-variable relation (self-loop) do not connect vertex 3.
         let graph = graph_from(
             4,
             &[
