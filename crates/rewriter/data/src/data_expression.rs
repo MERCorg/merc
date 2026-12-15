@@ -894,10 +894,12 @@ mod tests {
     use ahash::AHashSet;
     use merc_aterm::ATerm;
     use merc_aterm::ATermInt;
+    use merc_aterm::Term;
 
     use crate::SortExpression;
     use crate::is_data_application;
     use crate::is_data_equation;
+    use crate::is_data_function_symbol;
     use crate::is_data_machine_number;
     use crate::is_data_variable;
 
@@ -922,38 +924,51 @@ mod tests {
 
     #[test]
     fn test_print() {
-        merc_utilities::test_logger();
-
         let a = DataFunctionSymbol::new("a");
-        assert_eq!("a", format!("{}", a));
+        assert_eq!(format!("{a}"), "a");
 
-        // Check printing of data applications.
         let f = DataFunctionSymbol::new("f");
-        let appl = DataApplication::with_args(&f, &[a]);
-        assert_eq!("f(a)", format!("{}", appl));
+        let x = DataVariable::new("x");
+        let appl = DataApplication::with_args(&f, &[DataExpression::from(a), x.into()]);
+        assert_eq!(format!("{appl}"), "f(a, x)");
     }
 
     #[test]
     fn test_recognizers() {
         let a = DataFunctionSymbol::new("a");
         let f = DataFunctionSymbol::new("f");
-        let appl = DataApplication::with_args(&f, &[a]);
+        let appl: ATerm = DataApplication::with_args(&f, std::slice::from_ref(&a)).into();
+        let a: ATerm = a.into();
+        let x: ATerm = DataVariable::new("x").into();
 
-        let term: ATerm = appl.into();
-        assert!(is_data_application(&term));
+        for term in [&appl, &a, &x] {
+            assert_eq!(is_data_application(term), *term == appl, "{term}");
+            assert_eq!(is_data_function_symbol(term), *term == a, "{term}");
+            assert_eq!(is_data_variable(term), *term == x, "{term}");
+        }
     }
 
     #[test]
     fn test_data_arguments() {
-        let a = DataFunctionSymbol::new("a");
+        let a: DataExpression = DataFunctionSymbol::new("a").into();
+        let b: DataExpression = DataFunctionSymbol::new("b").into();
         let f = DataFunctionSymbol::new("f");
-        let appl = DataApplication::with_args(&f, &[a]);
+        let appl = DataApplication::with_args(&f, &[a.clone(), b.clone()]);
 
-        assert_eq!(appl.data_arguments().count(), 1);
+        let arguments: Vec<DataExpression> = appl
+            .data_arguments()
+            .map(|argument| DataExpression::from(argument.protect()))
+            .collect();
+        assert_eq!(arguments, [a.clone(), b.clone()]);
 
-        let data_expr: DataExpression = appl.clone().into();
+        let data_expr: DataExpression = appl.into();
+        let arguments: Vec<DataExpression> = data_expr.data_arguments().map(|argument| argument.protect()).collect();
+        assert_eq!(arguments, [a.clone(), b]);
+        assert_eq!(data_expr.data_function_symbol().protect(), f);
 
-        assert_eq!(data_expr.data_arguments().count(), 1);
+        // A constant has no arguments and is its own head symbol.
+        assert_eq!(a.data_arguments().count(), 0);
+        assert_eq!(a.data_function_symbol().name(), "a");
     }
 
     #[test]
@@ -962,6 +977,7 @@ mod tests {
 
         assert_eq!(expression.data_arg(0).data_function_symbol().name(), "s");
         assert_eq!(expression.data_arg(0).data_arg(0).data_function_symbol().name(), "a");
+        assert_eq!(expression.to_string(), "s(s(a, b), c)");
     }
 
     #[test]
@@ -1010,7 +1026,8 @@ mod tests {
         let expr = DataExpression::from_string_untyped("f(x, a)", &vars).unwrap();
 
         // 'x' is recognised as a variable, 'a' stays a function symbol.
-        assert!(is_data_variable(&expr.data_arg(0)));
+        assert_eq!(expr.data_arg(0).protect(), DataExpression::from(DataVariable::new("x")));
+        assert!(is_data_function_symbol(&expr.data_arg(1)));
         assert_eq!(expr.data_arg(1).data_function_symbol().name(), "a");
     }
 
@@ -1024,6 +1041,7 @@ mod tests {
         assert!(is_data_application(&expr));
         assert_eq!(expr.data_function_symbol().name(), "x");
         assert_eq!(expr.data_arguments().count(), 1);
+        assert_eq!(expr.data_arg(0).data_function_symbol().name(), "a");
     }
 
     #[test]
@@ -1049,12 +1067,20 @@ mod tests {
         let sort = SortExpression::bool();
         let b = DataVariable::with_sort("b", sort.copy());
         let condition: DataExpression = b.clone().into();
-        let lhs = DataFunctionSymbol::new("f").into();
-        let rhs = DataFunctionSymbol::new("g").into();
+        let lhs: DataExpression = DataFunctionSymbol::new("f").into();
+        let rhs: DataExpression = DataFunctionSymbol::new("g").into();
 
-        let equation = DataEquation::new(&[b], Some(condition), lhs, rhs);
+        let equation = DataEquation::new(
+            std::slice::from_ref(&b),
+            Some(condition.clone()),
+            lhs.clone(),
+            rhs.clone(),
+        );
 
-        assert!(equation.condition().is_some());
+        assert_eq!(equation.condition().map(|c| c.protect()), Some(condition));
+        assert_eq!(equation.lhs().protect(), lhs);
+        assert_eq!(equation.rhs().protect(), rhs);
+        assert_eq!(equation.variables().to_vec(), vec![b]);
         assert_eq!(format!("{equation}"), "b -> f = g");
     }
 }

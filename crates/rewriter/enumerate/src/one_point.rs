@@ -169,19 +169,25 @@ fn mentions_any(term: &DataExpressionRef<'_>, vars: &[DataVariable]) -> bool {
 #[cfg(test)]
 mod tests {
     use merc_data::BasicSort;
+    use merc_data::BoolKind;
     use merc_data::DataApplication;
     use merc_data::DataExpression;
+    use merc_data::DataExpressionKind;
+    use merc_data::DataExpressionRef;
     use merc_data::DataFunctionSymbol;
     use merc_data::DataVariable;
-    use merc_data::SortArrow;
     use merc_data::SortExpression;
+    use merc_data::is_bool_literal;
+    use merc_sabre::RewriteEngine;
     use merc_sabre::RewriteSpecification;
     use merc_sabre::Rule;
     use merc_sabre::SabreRewriter;
+    use merc_utilities::random_test;
+    use rand::RngExt;
+    use rand::rngs::StdRng;
 
-    use crate::binding::BindingArena;
-
-    use super::apply_one_point_rule;
+    use super::mentions_any;
+    use super::simplify_one_point;
     use crate::QuantifierKind;
 
     fn d_sort() -> SortExpression {
@@ -196,19 +202,25 @@ mod tests {
         DataVariable::with_sort(name, d_sort().copy())
     }
 
+    fn equal<L: Into<DataExpression>, R: Into<DataExpression>>(lhs: L, rhs: R) -> DataExpression {
+        DataExpression::equal(&d_sort(), &lhs.into(), &rhs.into())
+    }
+
+    /// `f(argument)` for a function `f: D -> D`.
+    fn f<T: Into<DataExpression>>(argument: T) -> DataExpression {
+        let symbol = DataFunctionSymbol::with_signature("f", &[d_sort()], &d_sort());
+        DataApplication::with_args(&symbol, &[argument.into()]).into()
+    }
+
     /// A small, hand-built rewrite system standing in for the `==`/`&&`
     /// fragment of the `Bool` prelude: `eq(x, x) = true`, `and(true, y) = y`,
     /// `and(false, y) = false`.
     fn rewriter() -> SabreRewriter {
-        let x: DataExpression = variable("x").into();
-        let bool_sort = SortExpression::bool();
-        let y: DataExpression = DataVariable::with_sort("y", bool_sort.copy()).into();
+        let x = variable("x");
+        let y: DataExpression = DataVariable::with_sort("y", SortExpression::bool().copy()).into();
 
         let spec = RewriteSpecification::new(vec![
-            Rule::new(
-                DataExpression::equal(&d_sort(), &x, &x),
-                DataExpression::bool_literal(true),
-            ),
+            Rule::new(equal(x.clone(), x), DataExpression::bool_literal(true)),
             Rule::new(DataExpression::and(&DataExpression::bool_literal(true), &y), y.clone()),
             Rule::new(
                 DataExpression::and(&DataExpression::bool_literal(false), &y),
@@ -218,265 +230,251 @@ mod tests {
         SabreRewriter::new(&spec)
     }
 
-    #[test]
-    fn test_universal_binds_a_negated_equality_disjunct() {
-        // `∀n. (!(n == five) || φ(n))` ≡ `φ(five)`.
-        let mut rewriter = rewriter();
-        let n = variable("n");
-        let body = DataExpression::or(
-            &DataExpression::negation(&DataExpression::equal(&d_sort(), &n.clone().into(), &constant("five"))),
-            &DataExpression::bool_literal(true),
-        );
-
-        let mut arena = BindingArena::default();
-        let (vars, _residual, bindings) = arena
-            .chain
-            .write(|guard| apply_one_point_rule(&mut rewriter, guard, vec![n.clone()], body, QuantifierKind::Forall));
-
-        assert!(vars.is_empty(), "the universal rule must bind `n`");
-        let mut resolved = Vec::new();
-        arena.chain.write(|guard| {
-            BindingArena::resolve(
-                guard,
-                &mut rewriter,
-                &mut arena.arguments,
-                bindings,
-                &[n],
-                &mut resolved,
-            )
-        });
-        assert_eq!(resolved, vec![constant("five")]);
+    /// Applies [simplify_one_point], and returns the remaining variables, the residual condition, and the eliminated
+    /// variables with their values.
+    fn simplify(
+        kind: QuantifierKind,
+        vars: &[DataVariable],
+        mut condition: DataExpression,
+    ) -> (Vec<DataVariable>, DataExpression, Vec<(DataVariable, DataExpression)>) {
+        let (remaining, eliminated) = simplify_one_point(&mut rewriter(), kind, vars, &mut condition);
+        let values = eliminated
+            .variables()
+            .iter()
+            .cloned()
+            .zip(eliminated.values().iter().cloned());
+        (remaining, condition, values.collect())
     }
 
+    /// The shapes of a universal quantifier that fix `n`: `∀n. (n != five || φ(n))`, also with the inequality written as
+    /// a negation or an implication, is `φ(five)`.
     #[test]
-    fn test_universal_binds_an_implication_antecedent() {
-        // `∀n. (n == five => φ(n))` ≡ `φ(five)`.
-        let mut rewriter = rewriter();
+    fn test_universal_binds_a_denied_equality() {
         let n = variable("n");
-        let body = DataExpression::implies(
-            &DataExpression::equal(&d_sort(), &n.clone().into(), &constant("five")),
-            &DataExpression::bool_literal(true),
-        );
+        let five = constant("five");
+        let phi = |term: DataExpression| equal(f(term), constant("six"));
+        let shape = |index: usize, term: DataExpression| match index {
+            0 => DataExpression::or(
+                &DataExpression::negation(&equal(term.clone(), five.clone())),
+                &phi(term),
+            ),
+            1 => DataExpression::or(&DataExpression::not_equal(&d_sort(), &term, &five), &phi(term)),
+            _ => DataExpression::implies(&equal(term.clone(), five.clone()), &phi(term)),
+        };
 
-        let mut arena = BindingArena::default();
-        let (vars, _residual, bindings) = arena
-            .chain
-            .write(|guard| apply_one_point_rule(&mut rewriter, guard, vec![n.clone()], body, QuantifierKind::Forall));
+        for index in 0..3 {
+            let body = shape(index, n.clone().into());
+            let (remaining, residual, eliminated) = simplify(QuantifierKind::Forall, std::slice::from_ref(&n), body);
 
-        assert!(vars.is_empty(), "the universal rule must bind `n`");
-        let mut resolved = Vec::new();
-        arena.chain.write(|guard| {
-            BindingArena::resolve(
-                guard,
-                &mut rewriter,
-                &mut arena.arguments,
-                bindings,
-                &[n],
-                &mut resolved,
-            )
-        });
-        assert_eq!(resolved, vec![constant("five")]);
+            assert!(remaining.is_empty(), "shape {index} must bind `n`");
+            assert_eq!(eliminated, [(n.clone(), five.clone())]);
+            assert_eq!(residual, rewriter().rewrite(&shape(index, five.clone())));
+        }
     }
 
+    /// `n == five` as a conjunct does not fix `n` in a universal quantifier, nor `!(n == five)` as a disjunct in an
+    /// existential one: binding `n` would turn a false quantifier true, and the other way around.
     #[test]
-    fn test_universal_ignores_a_plain_equality_conjunct() {
-        // The existential shape: binding `n` here would narrow `∀n. n == five`
-        // to the one point that satisfies it, turning a false quantifier true.
-        let mut rewriter = rewriter();
+    fn test_shape_of_the_other_quantifier_is_ignored() {
         let n = variable("n");
-        let body = DataExpression::and(
-            &DataExpression::equal(&d_sort(), &n.clone().into(), &constant("five")),
-            &DataExpression::bool_literal(true),
-        );
+        let equation = equal(n.clone(), constant("five"));
+        let other = equal(f(n.clone()), constant("six"));
 
-        let mut arena = BindingArena::default();
-        let (vars, residual, _bindings) = arena.chain.write(|guard| {
-            apply_one_point_rule(
-                &mut rewriter,
-                guard,
-                vec![n.clone()],
-                body.clone(),
-                QuantifierKind::Forall,
-            )
-        });
-
-        assert_eq!(vars, vec![n]);
-        assert_eq!(residual, body);
-    }
-
-    #[test]
-    fn test_existential_ignores_a_negated_equality_disjunct() {
-        // The dual of the test above: `∃n. (!(n == five) || φ)` is not `φ(five)`.
-        let mut rewriter = rewriter();
-        let n = variable("n");
-        let body = DataExpression::or(
-            &DataExpression::negation(&DataExpression::equal(&d_sort(), &n.clone().into(), &constant("five"))),
-            &DataExpression::bool_literal(true),
-        );
-
-        let mut arena = BindingArena::default();
-        let (vars, residual, _bindings) = arena.chain.write(|guard| {
-            apply_one_point_rule(
-                &mut rewriter,
-                guard,
-                vec![n.clone()],
-                body.clone(),
+        for (kind, body) in [
+            (QuantifierKind::Forall, DataExpression::and(&equation, &other)),
+            (
                 QuantifierKind::Exists,
-            )
-        });
-
-        assert_eq!(vars, vec![n]);
-        assert_eq!(residual, body);
+                DataExpression::or(&DataExpression::negation(&equation), &other),
+            ),
+        ] {
+            let (remaining, residual, eliminated) = simplify(kind, std::slice::from_ref(&n), body.clone());
+            assert_eq!(remaining, std::slice::from_ref(&n));
+            assert_eq!(residual, body);
+            assert!(eliminated.is_empty());
+        }
     }
 
     #[test]
-    fn test_single_conjunct_binds_directly() {
-        let mut rewriter = rewriter();
+    fn test_existential_binds_an_equality_on_either_side() {
         let n = variable("n");
-        let body = DataExpression::and(
-            &DataExpression::equal(&d_sort(), &n.clone().into(), &constant("five")),
-            &DataExpression::bool_literal(true),
-        );
+        for equation in [equal(n.clone(), constant("five")), equal(constant("five"), n.clone())] {
+            let body = DataExpression::and(&equation, &equal(f(n.clone()), constant("six")));
+            let (remaining, residual, eliminated) = simplify(QuantifierKind::Exists, std::slice::from_ref(&n), body);
 
-        let mut arena = BindingArena::default();
-        let (vars, residual, bindings) = arena
-            .chain
-            .write(|guard| apply_one_point_rule(&mut rewriter, guard, vec![n.clone()], body, QuantifierKind::Exists));
-
-        assert!(vars.is_empty());
-        assert_eq!(residual, DataExpression::bool_literal(true));
-        let mut resolved = Vec::new();
-        arena.chain.write(|guard| {
-            BindingArena::resolve(
-                guard,
-                &mut rewriter,
-                &mut arena.arguments,
-                bindings,
-                &[n],
-                &mut resolved,
-            )
-        });
-        assert_eq!(resolved, vec![constant("five")]);
+            assert!(remaining.is_empty());
+            assert_eq!(residual, equal(f(constant("five")), constant("six")));
+            assert_eq!(eliminated, [(n.clone(), constant("five"))]);
+        }
     }
 
     #[test]
-    fn test_chained_conjuncts_resolve_in_one_pass() {
-        // `m` only becomes a one-point conjunct (`m == five`) after `n` has
-        // been eliminated and the body re-rewritten; the fixpoint loop must
-        // catch it too, in the same call.
-        let mut rewriter = rewriter();
-        let n = variable("n");
-        let m = variable("m");
-        let body = DataExpression::and(
-            &DataExpression::equal(&d_sort(), &n.clone().into(), &constant("five")),
-            &DataExpression::equal(&d_sort(), &m.clone().into(), &n.clone().into()),
-        );
+    fn test_remaining_variables_keep_their_order() {
+        // Only `n` is fixed in `∃n, k, m. n == five && f(k) == f(m)`.
+        let (n, k, m) = (variable("n"), variable("k"), variable("m"));
+        let other = equal(f(k.clone()), f(m.clone()));
+        let body = DataExpression::and(&equal(n.clone(), constant("five")), &other);
 
-        let mut arena = BindingArena::default();
-        let (vars, residual, bindings) = arena.chain.write(|guard| {
-            apply_one_point_rule(
-                &mut rewriter,
-                guard,
-                vec![n.clone(), m.clone()],
-                body,
-                QuantifierKind::Exists,
-            )
-        });
-
-        assert!(vars.is_empty());
-        assert_eq!(residual, DataExpression::bool_literal(true));
-        let mut resolved = Vec::new();
-        arena.chain.write(|guard| {
-            BindingArena::resolve(
-                guard,
-                &mut rewriter,
-                &mut arena.arguments,
-                bindings,
-                &[n, m],
-                &mut resolved,
-            )
-        });
-        assert_eq!(resolved, vec![constant("five"), constant("five")]);
-    }
-
-    #[test]
-    fn test_no_conjunct_leaves_variable_untouched() {
-        let mut rewriter = rewriter();
-        let n = variable("n");
-        let f_sort: SortExpression = SortArrow::new(&[d_sort()], &d_sort()).into();
-        let f = DataFunctionSymbol::with_sort("f", f_sort.copy());
-        let body: DataExpression = DataApplication::with_args(&f, &[DataExpression::from(n.clone())]).into();
-
-        let mut arena = BindingArena::default();
-        let (vars, residual, _bindings) = arena.chain.write(|guard| {
-            apply_one_point_rule(
-                &mut rewriter,
-                guard,
-                vec![n.clone()],
-                body.clone(),
-                QuantifierKind::Exists,
-            )
-        });
-
-        assert_eq!(vars, vec![n]);
-        assert_eq!(residual, body);
+        let vars = [n.clone(), k.clone(), m.clone()];
+        let (remaining, residual, eliminated) = simplify(QuantifierKind::Exists, &vars, body);
+        assert_eq!(remaining, [k, m]);
+        assert_eq!(residual, other);
+        assert_eq!(eliminated, [(n, constant("five"))]);
     }
 
     #[test]
     fn test_self_referential_conjunct_is_not_a_one_point_rule() {
         // `n == f(n)` mentions `n` on both sides; binding it would be circular.
-        let mut rewriter = rewriter();
         let n = variable("n");
-        let f_sort: SortExpression = SortArrow::new(&[d_sort()], &d_sort()).into();
-        let f = DataFunctionSymbol::with_sort("f", f_sort.copy());
-        let f_n: DataExpression = DataApplication::with_args(&f, &[DataExpression::from(n.clone())]).into();
-        let body = DataExpression::equal(&d_sort(), &n.clone().into(), &f_n);
+        let body = equal(n.clone(), f(n.clone()));
 
-        let mut arena = BindingArena::default();
-        let (vars, residual, _bindings) = arena.chain.write(|guard| {
-            apply_one_point_rule(
-                &mut rewriter,
-                guard,
-                vec![n.clone()],
-                body.clone(),
-                QuantifierKind::Exists,
-            )
-        });
-
-        assert_eq!(vars, vec![n]);
+        let (remaining, residual, eliminated) =
+            simplify(QuantifierKind::Exists, std::slice::from_ref(&n), body.clone());
+        assert_eq!(remaining, [n]);
         assert_eq!(residual, body);
+        assert!(eliminated.is_empty());
     }
 
     /// `m == n` binds `m` to the other bound variable `n`, which `n == five` then binds, so the
     /// value of `m` is resolved to `five`; with `k` left, `m == k` keeps `k` in the value.
     #[test]
     fn test_bound_variables_are_eliminated_in_terms_of_each_other() {
-        let mut rewriter = rewriter();
         let (n, m, k) = (variable("n"), variable("m"), variable("k"));
-        let equal =
-            |lhs: &DataVariable, rhs: DataExpression| DataExpression::equal(&d_sort(), &lhs.clone().into(), &rhs);
 
-        let mut condition = DataExpression::and(&equal(&m, n.clone().into()), &equal(&n, constant("five")));
-        let (remaining, eliminated) = super::simplify_one_point(
-            &mut rewriter,
-            QuantifierKind::Exists,
-            &[n.clone(), m.clone()],
-            &mut condition,
-        );
+        let body = DataExpression::and(&equal(m.clone(), n.clone()), &equal(n.clone(), constant("five")));
+        let (remaining, residual, eliminated) = simplify(QuantifierKind::Exists, &[n.clone(), m.clone()], body);
         assert!(remaining.is_empty());
-        assert_eq!(condition, DataExpression::bool_literal(true));
-        assert_eq!(eliminated.variables(), [n.clone(), m.clone()]);
-        assert_eq!(eliminated.values(), [constant("five"), constant("five")]);
+        assert_eq!(residual, DataExpression::bool_literal(true));
+        assert_eq!(eliminated, [(n, constant("five")), (m.clone(), constant("five"))]);
 
-        let mut condition = equal(&m, k.clone().into());
-        let (remaining, eliminated) = super::simplify_one_point(
-            &mut rewriter,
-            QuantifierKind::Exists,
-            &[m.clone(), k.clone()],
-            &mut condition,
-        );
-        assert_eq!(remaining, vec![k.clone()]);
-        assert_eq!(eliminated.variables(), [m]);
-        assert_eq!(eliminated.values(), [DataExpression::from(k)]);
+        let body = equal(m.clone(), k.clone());
+        let (remaining, residual, eliminated) = simplify(QuantifierKind::Exists, &[m.clone(), k.clone()], body);
+        assert_eq!(remaining, std::slice::from_ref(&k));
+        assert_eq!(residual, DataExpression::bool_literal(true));
+        assert_eq!(eliminated, [(m, k.into())]);
+    }
+
+    /// A value may mention a variable that is not quantified, such as that of an enclosing quantifier.
+    #[test]
+    fn test_value_may_mention_a_free_variable() {
+        let (n, x) = (variable("n"), variable("x"));
+        let body = equal(n.clone(), f(x.clone()));
+
+        let (remaining, residual, eliminated) = simplify(QuantifierKind::Exists, std::slice::from_ref(&n), body);
+        assert!(remaining.is_empty());
+        assert_eq!(residual, DataExpression::bool_literal(true));
+        assert_eq!(eliminated, [(n, f(x))]);
+    }
+
+    /// The variables of the random conditions, of which the last one is never quantified.
+    const VARIABLES: [&str; 4] = ["n", "m", "k", "free"];
+
+    /// The elements of `D` in the interpretation of [value_of].
+    const ELEMENTS: [&str; 3] = ["a", "b", "c"];
+
+    /// A random term of sort `D`.
+    fn random_term(rng: &mut StdRng) -> DataExpression {
+        let leaf = if rng.random_bool(0.7) {
+            variable(VARIABLES[rng.random_range(0..VARIABLES.len())]).into()
+        } else {
+            constant(ELEMENTS[rng.random_range(0..ELEMENTS.len())])
+        };
+        if rng.random_bool(0.3) { f(leaf) } else { leaf }
+    }
+
+    /// A random condition of at most the given depth.
+    fn random_condition(rng: &mut StdRng, depth: usize) -> DataExpression {
+        match rng.random_range(0..if depth == 0 { 2 } else { 6 }) {
+            0 => equal(random_term(rng), random_term(rng)),
+            1 => DataExpression::not_equal(&d_sort(), &random_term(rng), &random_term(rng)),
+            2 => DataExpression::negation(&random_condition(rng, depth - 1)),
+            3 => DataExpression::and(&random_condition(rng, depth - 1), &random_condition(rng, depth - 1)),
+            4 => DataExpression::or(&random_condition(rng, depth - 1), &random_condition(rng, depth - 1)),
+            _ => DataExpression::implies(&random_condition(rng, depth - 1), &random_condition(rng, depth - 1)),
+        }
+    }
+
+    /// The value of a term of sort `D`, as an index in [ELEMENTS], given the values of [VARIABLES]. The function `f`
+    /// maps every element to the next one.
+    fn value_of(term: &DataExpressionRef<'_>, assignment: &[usize; 4]) -> usize {
+        let index = |names: &[&str], name: &str| names.iter().position(|n| *n == name).expect("the name is known");
+        match term.kind() {
+            DataExpressionKind::Variable(variable) => assignment[index(&VARIABLES, variable.name())],
+            DataExpressionKind::FunctionSymbol(symbol) => index(&ELEMENTS, symbol.name().value()),
+            _ => (value_of(&term.data_arg(0), assignment) + 1) % ELEMENTS.len(),
+        }
+    }
+
+    /// Whether a condition holds given the values of [VARIABLES].
+    fn holds(condition: &DataExpressionRef<'_>, assignment: &[usize; 4]) -> bool {
+        match condition.bool_kind() {
+            BoolKind::And(lhs, rhs) => holds(&lhs, assignment) && holds(&rhs, assignment),
+            BoolKind::Or(lhs, rhs) => holds(&lhs, assignment) || holds(&rhs, assignment),
+            BoolKind::Implies(lhs, rhs) => !holds(&lhs, assignment) || holds(&rhs, assignment),
+            BoolKind::Not(operand) => !holds(&operand, assignment),
+            BoolKind::Equal(lhs, rhs) => value_of(&lhs, assignment) == value_of(&rhs, assignment),
+            BoolKind::NotEqual(lhs, rhs) => value_of(&lhs, assignment) != value_of(&rhs, assignment),
+            BoolKind::Other => is_bool_literal(condition, true),
+        }
+    }
+
+    /// The witnesses of the condition, which satisfy it for an existential and falsify it for a universal quantifier,
+    /// are exactly those of the residual condition in which the eliminated variables have their values.
+    #[test]
+    #[cfg_attr(miri, ignore)] // Test is too slow under miri
+    fn test_random_simplification_preserves_the_witnesses() {
+        let mut num_of_chains = 0;
+        random_test(1000, |rng| {
+            let kind = if rng.random() {
+                QuantifierKind::Exists
+            } else {
+                QuantifierKind::Forall
+            };
+
+            // Equations of the shape that fixes a variable, next to an arbitrary condition.
+            let mut condition = random_condition(rng, 2);
+            for _ in 0..rng.random_range(0..4) {
+                let (lhs, rhs) = (random_term(rng), random_term(rng));
+                condition = match kind {
+                    QuantifierKind::Exists => DataExpression::and(&equal(lhs, rhs), &condition),
+                    QuantifierKind::Forall => {
+                        DataExpression::or(&DataExpression::not_equal(&d_sort(), &lhs, &rhs), &condition)
+                    }
+                };
+            }
+            let condition = rewriter().rewrite(&condition);
+            let vars = ["n", "m", "k"].map(variable);
+
+            let (remaining, residual, eliminated) = simplify(kind, &vars, condition.clone());
+
+            num_of_chains += usize::from(eliminated.len() > 1);
+            let eliminated_vars: Vec<DataVariable> = eliminated.iter().map(|(variable, _)| variable.clone()).collect();
+            assert!(!mentions_any(&residual.copy(), &eliminated_vars));
+            for (_, value) in &eliminated {
+                assert!(
+                    !mentions_any(&value.copy(), &eliminated_vars),
+                    "{value} is not resolved"
+                );
+            }
+            for variable in &vars {
+                assert_ne!(remaining.contains(variable), eliminated_vars.contains(variable));
+            }
+
+            for index in 0..ELEMENTS.len().pow(4) {
+                let assignment = [index % 3, index / 3 % 3, index / 9 % 3, index / 27];
+                let is_witness = |condition: &DataExpression| {
+                    holds(&condition.copy(), &assignment) == (kind == QuantifierKind::Exists)
+                };
+                let has_values = eliminated.iter().all(|(variable, value)| {
+                    value_of(&DataExpression::from(variable.clone()).copy(), &assignment)
+                        == value_of(&value.copy(), &assignment)
+                });
+                assert_eq!(
+                    is_witness(&condition),
+                    has_values && is_witness(&residual),
+                    "{kind:?} {condition} with {assignment:?}, residual {residual}"
+                );
+            }
+        });
+        assert!(num_of_chains > 0, "several variables must be eliminated at once");
     }
 }

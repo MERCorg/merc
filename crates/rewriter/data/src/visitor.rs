@@ -62,18 +62,23 @@ mod tests {
     use std::ops::ControlFlow;
 
     use ahash::AHashSet;
+    use merc_aterm::Term;
     use merc_utilities::Step;
     use merc_utilities::TermTraverse;
 
     use crate::BinderType;
     use crate::DataAbstraction;
+    use crate::DataApplication;
     use crate::DataExpression;
     use crate::DataExpressionKind;
     use crate::DataExpressionRef;
+    use crate::DataFunctionSymbol;
     use crate::DataVariable;
     use crate::DataWhereClause;
     use crate::DataWhrDecl;
+    use crate::MachineNumber;
     use crate::SortExpression;
+    use crate::is_data_function_symbol;
 
     #[test]
     fn test_visit_order_is_top_down() {
@@ -198,5 +203,105 @@ mod tests {
             ControlFlow::Continue(Step::Into(context))
         });
         assert_eq!(variables, ["x", "y"]);
+    }
+
+    /// The nodes with the number of scopes around them, in the order in which [TermTraverse] visits them, by recursion on
+    /// the structure of the term.
+    fn preorder(expr: &DataExpressionRef<'_>, scopes: usize, result: &mut Vec<(DataExpression, usize)>) {
+        result.push((expr.protect(), scopes));
+        match expr.kind() {
+            DataExpressionKind::Application(application) => {
+                let head = application.arg(0);
+                if !is_data_function_symbol(&head) {
+                    preorder(&head.into(), scopes, result);
+                }
+                for argument in application.data_arguments() {
+                    preorder(&argument.into(), scopes, result);
+                }
+            }
+            DataExpressionKind::Abstraction(binder) => preorder(&binder.body(), scopes + 1, result),
+            DataExpressionKind::WhereClause(clause) => {
+                for declaration in clause.declarations().iter() {
+                    preorder(&declaration.expression(), scopes, result);
+                }
+                preorder(&clause.body(), scopes + 1, result);
+            }
+            DataExpressionKind::Variable(_)
+            | DataExpressionKind::FunctionSymbol(_)
+            | DataExpressionKind::MachineNumber(_) => {}
+        }
+    }
+
+    /// Every node is visited once per path to it, with the context of that path. The term has every kind of node, a where
+    /// clause with two declarations, an application of a lambda, and a subterm that is shared by two scopes.
+    #[test]
+    fn test_visit_matches_a_recursive_definition() {
+        let variables = AHashSet::from_iter(["x".to_string(), "y".to_string()]);
+        let shared = DataExpression::from_string_untyped("g(x, h(y, a))", &variables).unwrap();
+        let [x, y] = ["x", "y"].map(DataVariable::new);
+        let lambda: DataExpression =
+            DataAbstraction::new(BinderType::Lambda, std::slice::from_ref(&x), shared.clone()).into();
+        let clause: DataExpression = DataWhereClause::new(
+            lambda.clone(),
+            &[
+                DataWhrDecl::new(x, shared.clone()),
+                DataWhrDecl::new(y, MachineNumber::new(7).into()),
+            ],
+        )
+        .into();
+        let applied: DataExpression = DataApplication::with_args(&lambda, &[shared.copy()]).into();
+        let term: DataExpression =
+            DataApplication::with_args(&DataFunctionSymbol::new("f"), &[shared, applied, clause]).into();
+
+        let mut visited = Vec::new();
+        let _: Option<Infallible> = term.copy().visit_with(0, |expr, kind, scopes| {
+            visited.push((expr.protect(), scopes));
+            let inner = match kind {
+                DataExpressionKind::Abstraction(_) | DataExpressionKind::WhereClause(_) => scopes + 1,
+                _ => scopes,
+            };
+            ControlFlow::Continue(Step::Into(inner))
+        });
+
+        let mut expected = Vec::new();
+        preorder(&term.copy(), 0, &mut expected);
+        assert_eq!(visited, expected);
+    }
+
+    /// The traversal does not recurse, so the depth of a term is not limited by the size of the stack.
+    #[test]
+    fn test_visit_deep_term() {
+        let depth = if cfg!(miri) { 100 } else { 100_000 };
+        let f = DataFunctionSymbol::new("f");
+        let term: DataExpression = (0..depth).fold(DataVariable::new("x").into(), |term: DataExpression, _| {
+            DataApplication::with_args(&f, &[term]).into()
+        });
+
+        let leaf = term.copy().visit_with(0, |_expr, kind, level| {
+            if let DataExpressionKind::Variable(_) = kind {
+                ControlFlow::Break(level)
+            } else {
+                ControlFlow::Continue(Step::Into(level + 1))
+            }
+        });
+        assert_eq!(leaf, Some(depth));
+    }
+
+    #[test]
+    fn test_try_visit_stops_at_the_first_error() {
+        let term = DataExpression::from_string("f(g(a), b)").unwrap();
+
+        let mut visited = Vec::new();
+        let result: Result<Option<()>, &str> = term.copy().try_visit_with((), |expr, _kind, context| {
+            visited.push(expr.to_string());
+            if expr.to_string() == "g(a)" {
+                Err("found g(a)")
+            } else {
+                Ok(ControlFlow::Continue(Step::Into(context)))
+            }
+        });
+
+        assert_eq!(result, Err("found g(a)"));
+        assert_eq!(visited, ["f(g(a), b)", "g(a)"]);
     }
 }

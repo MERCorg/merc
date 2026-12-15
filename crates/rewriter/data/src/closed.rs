@@ -121,7 +121,11 @@ pub fn free_variables<'a, 'b, T: Term<'a, 'b>>(term: &'b T) -> Vec<DataVariable>
 
 #[cfg(test)]
 mod tests {
+    use std::convert::Infallible;
+    use std::ops::ControlFlow;
+
     use ahash::AHashSet;
+    use merc_utilities::TermTraverse;
     use merc_utilities::random_test;
     use rand::RngExt;
     use rand::rngs::StdRng;
@@ -130,6 +134,7 @@ mod tests {
     use crate::DataAbstraction;
     use crate::DataApplication;
     use crate::DataExpression;
+    use crate::DataExpressionKind;
     use crate::DataFunctionSymbol;
     use crate::DataVariable;
     use crate::DataWhereClause;
@@ -337,5 +342,74 @@ mod tests {
             assert_eq!(names.len(), free.len(), "a variable is returned twice for {term}");
             assert_eq!(names, expected, "for {term}");
         });
+    }
+
+    /// Every occurrence of a variable counts, also one that is bound inside the term.
+    #[test]
+    #[cfg_attr(miri, ignore)]
+    fn test_random_occurrences_match_the_visited_variables() {
+        random_test(1000, |rng| {
+            let (term, _) = random_term(rng, 4);
+            let mut expected = AHashSet::new();
+            let _: Option<Infallible> = term.copy().visit(|_expr, kind| {
+                if let DataExpressionKind::Variable(variable) = kind {
+                    expected.insert(variable.protect());
+                }
+                ControlFlow::Continue(())
+            });
+
+            assert_eq!(is_closed(&term), expected.is_empty(), "for {term}");
+
+            let mut collected = variables(&["w"]);
+            collect_variables(&term, &mut collected);
+            expected.insert(DataVariable::new("w"));
+            assert_eq!(collected, expected, "the variables of {term} are added to the set");
+            expected.remove(&DataVariable::new("w"));
+
+            // Earlier marks stay, and entries without a variable are not touched.
+            let candidates = NAMES.map(DataVariable::new);
+            let earlier: [bool; 4] = std::array::from_fn(|_| rng.random_bool(0.3));
+            let mut occurs = earlier;
+            mark_occurrences(&term, &candidates, &mut occurs);
+            for (index, variable) in candidates.iter().enumerate() {
+                assert_eq!(
+                    occurs[index],
+                    earlier[index] || expected.contains(variable),
+                    "for {term}"
+                );
+            }
+            assert_eq!(occurs[3], earlier[3]);
+        });
+    }
+
+    /// The term `e_50`, with `e_0 = leaf` and `e_{i+1} = f(e_i, e_i)`, is a tree of more than `2^50` nodes, so these
+    /// functions only terminate when they visit a shared subterm once.
+    #[test]
+    fn test_shared_subterms_are_visited_once() {
+        let exponential = |leaf: DataExpression| {
+            let f = DataFunctionSymbol::new("f");
+            (0..50).fold(leaf, |term, _| {
+                DataApplication::with_args(&f, &[term.copy(), term.copy()]).into()
+            })
+        };
+
+        assert!(is_closed(&exponential(parse("a"))));
+
+        let term = exponential(parse("x"));
+        let mut collected = AHashSet::new();
+        collect_variables(&term, &mut collected);
+        assert_eq!(collected, variables(&["x"]));
+        assert_eq!(free(&term), variables(&["x"]));
+
+        // The search does not stop early, since `y` does not occur.
+        let mut occurs = [false; 2];
+        mark_occurrences(&term, &["x", "y"].map(DataVariable::new), &mut occurs);
+        assert_eq!(occurs, [true, false]);
+    }
+
+    #[test]
+    #[should_panic]
+    fn test_mark_occurrences_panics_on_a_short_slice() {
+        mark_occurrences(&parse("x"), &["x", "y"].map(DataVariable::new), &mut [false; 1]);
     }
 }

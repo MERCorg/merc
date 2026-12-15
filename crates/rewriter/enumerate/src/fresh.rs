@@ -88,43 +88,37 @@ fn split_index(name: &str, prefix: &str) -> Option<u64> {
 #[cfg(test)]
 mod tests {
     use merc_data::SortExpression;
+    use merc_utilities::random_test;
+    use rand::RngExt;
 
     use super::FreshVariableGenerator;
     use super::split_index;
 
-    #[test]
-    fn test_generate_avoids_seeded_names() {
-        let mut generator = FreshVariableGenerator::new("v", ["v0".to_string(), "v1".to_string()]);
-        let fresh = generator.generate(SortExpression::nat().copy());
-        assert_eq!(fresh.name(), "v2");
+    /// The names of the next `count` variables.
+    fn names(generator: &mut FreshVariableGenerator, count: usize) -> Vec<String> {
+        (0..count)
+            .map(|_| generator.generate(SortExpression::nat().copy()).name().to_string())
+            .collect()
     }
 
     #[test]
-    fn test_reset_undoes_generated_names_but_keeps_the_seed() {
-        let mut generator = FreshVariableGenerator::new("v", ["v0".to_string()]);
-        let first = generator.generate(SortExpression::nat().copy());
-        assert_eq!(first.name(), "v1");
-
-        generator.reset();
-
-        // The seed name is still avoided, but the generated one is forgotten,
-        // so the same fresh name is produced again.
-        let second = generator.generate(SortExpression::nat().copy());
-        assert_eq!(second.name(), "v1");
-    }
-
-    #[test]
-    fn test_generate_avoids_its_own_earlier_output() {
+    fn test_generate_has_the_given_sort() {
         let mut generator = FreshVariableGenerator::new("v", std::iter::empty());
-        let first = generator.generate(SortExpression::nat().copy());
-        let second = generator.generate(SortExpression::nat().copy());
-        assert_ne!(first.name(), second.name());
+        let fresh = generator.generate(SortExpression::bool().copy());
+        assert_eq!(fresh.name(), "v0");
+        assert_eq!(fresh.sort().protect(), SortExpression::bool());
     }
 
     #[test]
-    fn test_generate_ignores_names_with_a_different_prefix() {
-        let mut generator = FreshVariableGenerator::new("v", ["w5".to_string()]);
-        assert_eq!(generator.generate(SortExpression::nat().copy()).name(), "v0");
+    fn test_generate_continues_after_the_highest_seeded_index() {
+        // Only names that `generate` could produce for the prefix count.
+        let used = ["v5", "v2", "v", "v1a", "v-1", "v07", "w8", "va9"].map(String::from);
+        let mut generator = FreshVariableGenerator::new("v", used);
+        assert_eq!(names(&mut generator, 2), ["v6", "v7"]);
+
+        // The seeded names are still avoided after a reset, the generated ones are forgotten.
+        generator.reset();
+        assert_eq!(names(&mut generator, 3), ["v6", "v7", "v8"]);
     }
 
     #[test]
@@ -136,5 +130,29 @@ mod tests {
         // "v012" would not be produced by `generate`, which always writes the
         // canonical decimal form, so it must not shadow the candidate "v12".
         assert_eq!(split_index("v012", "v"), None);
+    }
+
+    /// A generated name is never in use, also when one prefix is the start of another.
+    #[test]
+    #[cfg_attr(miri, ignore)] // Test is too slow under miri
+    fn test_random_generate_is_fresh() {
+        const PREFIXES: [&str; 4] = ["v", "v1", "va", "w"];
+
+        random_test(100, |rng| {
+            let mut used: Vec<String> = (0..rng.random_range(0..20))
+                .map(|_| {
+                    let prefix = PREFIXES[rng.random_range(0..PREFIXES.len())];
+                    format!("{prefix}{}", rng.random_range(0..20))
+                })
+                .collect();
+
+            let prefix = PREFIXES[rng.random_range(0..PREFIXES.len())];
+            let mut generator = FreshVariableGenerator::new(prefix, used.clone());
+            for name in names(&mut generator, 20) {
+                assert!(name.starts_with(prefix));
+                assert!(!used.contains(&name), "{name} is used in {used:?}");
+                used.push(name);
+            }
+        });
     }
 }

@@ -121,8 +121,39 @@ fn naive_refines(
 }
 
 /// Asserts that the trace of `counter_example` leads to a state of the implementation with a property that no state of
-/// the specification has after the same trace.
-fn assert_counter_example(impl_lts: &Lts, spec_lts: &Lts, counter_example: &CounterExample<String>) {
+/// the specification has after the same trace, and that the refinement forbids this.
+fn assert_counter_example(
+    impl_lts: &Lts,
+    spec_lts: &Lts,
+    refinement: RefinementType,
+    counter_example: &CounterExample<String>,
+) {
+    let trace = match (refinement, counter_example) {
+        (RefinementType::Trace, CounterExample::Trace(trace)) => trace,
+        (RefinementType::Trace, _) | (_, CounterExample::Trace(_)) => {
+            panic!("a strong trace only distinguishes strong traces")
+        }
+        (_, CounterExample::WeakTrace(trace))
+        | (
+            RefinementType::StableFailures | RefinementType::FailuresDivergences,
+            CounterExample::StableFailures(trace, _),
+        )
+        | (RefinementType::FailuresDivergences, CounterExample::Divergence(trace))
+        | (RefinementType::ImpossibleFutures, CounterExample::ImpossibleFutures(trace, _)) => trace,
+        _ => panic!("the counter example is not one for {refinement:?}"),
+    };
+    if refinement == RefinementType::FailuresDivergences {
+        // Anything is allowed after a divergence of the specification.
+        for length in 0..=trace.len() {
+            assert!(
+                after(spec_lts, spec_lts.initial_state_index(), &trace[..length], true)
+                    .into_iter()
+                    .all(|state| !diverges(spec_lts, state)),
+                "the specification diverges along {trace:?}"
+            );
+        }
+    }
+
     let assert_distinguishes = |trace: &[String], weak: bool, property: &dyn Fn(&Lts, StateIndex) -> bool| {
         let occurs = |lts: &Lts| {
             after(lts, lts.initial_state_index(), trace, weak)
@@ -194,7 +225,7 @@ fn test_random_refines_matches_definition() {
                         );
                         assert_eq!(counter_example.is_some(), with_counter_example && !result);
                         if let Some(counter_example) = counter_example {
-                            assert_counter_example(&implementation, &spec, &counter_example);
+                            assert_counter_example(&implementation, &spec, refinement, &counter_example);
                         }
                     }
                 }

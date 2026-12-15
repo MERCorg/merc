@@ -104,10 +104,49 @@ mod tests {
 
     use crate::LTS;
     use crate::LabelIndex;
+    use crate::LabelledTransitionSystem;
     use crate::StateIndex;
+    use crate::TransitionLabel;
     use crate::random_lts;
     use crate::reachability;
     use crate::reachable_lts;
+
+    /// Of the states 0 to 4, state 2 reaches 0 and 4, and 1 and 3 only reach state 2.
+    #[test]
+    fn test_reachable_lts() {
+        let transitions = [(1, 1, 2), (2, 1, 0), (0, 0, 4), (4, 1, 2), (3, 0, 2)]
+            .map(|(from, label, to)| (StateIndex::new(from), LabelIndex::new(label), StateIndex::new(to)));
+        let lts = LabelledTransitionSystem::new(
+            StateIndex::new(2),
+            None,
+            || transitions.iter().copied(),
+            vec![String::tau_label(), "a".to_string()],
+        );
+
+        let mut visited = Vec::new();
+        reachability(
+            &lts,
+            StateIndex::new(2),
+            |label| label.value() == 1,
+            |s| visited.push(s.value()),
+        );
+        assert_eq!(visited, [2, 0]);
+
+        let result = reachable_lts(&lts);
+        assert_eq!(result.initial_state_index(), StateIndex::new(0));
+        assert_eq!(result.num_of_states(), 3);
+        // The cycle 2 -a-> 0 -tau-> 4 -a-> 2, renumbered.
+        let labels_and_targets: Vec<_> = result
+            .iter_states()
+            .map(|s| {
+                result
+                    .outgoing_transitions(s)
+                    .map(|t| (t.label.value(), t.to.value()))
+                    .collect::<Vec<_>>()
+            })
+            .collect();
+        assert_eq!(labels_and_targets, [[(1, 1)], [(0, 2)], [(1, 0)]]);
+    }
 
     /// `reachability` visits exactly the states that are reachable by accepted transitions, each of them once.
     #[test]

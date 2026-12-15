@@ -21,10 +21,13 @@ use merc_lts::read_mcrl2_aut;
 use merc_lts::write_mcrl2_aut;
 use merc_reduction::DistinguishingFormula;
 use merc_reduction::Equivalence;
+use merc_reduction::Partition;
 use merc_reduction::compare_lts;
 use merc_reduction::diverges;
+use merc_reduction::quotient_lts_block;
 use merc_reduction::quotient_lts_naive;
 use merc_reduction::reduce_lts;
+use merc_reduction::strong_bisim_sigref;
 use merc_utilities::Timing;
 use merc_utilities::random_test;
 use rand::RngExt;
@@ -239,7 +242,8 @@ fn on_tau_cycle<L: LTS>(lts: &L, closure: &[Vec<bool>]) -> Vec<bool> {
 /// Returns `related[s][t]` iff `s` and `t` are bisimilar, as the largest symmetric relation in which every step of a
 /// state is matched by its related states.
 ///
-/// Divergence is preserved by giving every state on a tau cycle a visible self-loop.
+/// Divergence is preserved, as in explicit divergence-preserving bisimilarity, by giving every state on a tau cycle a
+/// visible self-loop.
 fn bisimilar<L: LTS>(lts: &L, kind: Kind, preserve_divergence: bool) -> Vec<Vec<bool>> {
     let n = lts.num_of_states();
     let closure = tau_closure(lts);
@@ -356,6 +360,68 @@ fn test_random_reduce_matches_definition() {
     });
 }
 
+/// All algorithms for the same equivalence give the same reduction, also for LTSs that are too large for [bisimilar].
+#[test]
+#[cfg_attr(miri, ignore)] // Test is too slow under miri
+fn test_random_reductions_agree() {
+    random_test(20, |rng| {
+        let lts = random_lts::<String, _>(rng, 100, 3);
+        let mut reductions: Vec<(Kind, bool, LabelledTransitionSystem<String>)> = Vec::new();
+        for (equivalence, kind, divergence) in EQUIVALENCES {
+            for preprocess in [false, true] {
+                let timing = Timing::new();
+                let reduced = reduce_lts(lts.clone(), equivalence, preprocess, &timing);
+                let Some((_, _, expected)) = reductions.iter().find(|(k, d, _)| (*k, *d) == (kind, divergence)) else {
+                    reductions.push((kind, divergence, reduced));
+                    continue;
+                };
+
+                assert_eq!(reduced.num_of_states(), expected.num_of_states(), "{equivalence:?}");
+                assert_eq!(
+                    reduced.num_of_transitions(),
+                    expected.num_of_transitions(),
+                    "{equivalence:?}"
+                );
+                let strong = Equivalence::StrongBisim;
+                let (equal, _) = compare_lts(strong, reduced, expected.clone(), false, false, &timing);
+                assert!(
+                    equal,
+                    "{equivalence:?} (preprocess {preprocess}) gives another reduction"
+                );
+            }
+        }
+    });
+}
+
+/// Eliminating tau loops removes the tau self-loops of the representatives, and nothing else.
+#[test]
+fn test_quotient_lts_block_eliminates_tau_loops() {
+    let transitions = [(0, 0, 0), (0, 1, 1), (1, 1, 1)]
+        .map(|(from, label, to)| (StateIndex::new(from), LabelIndex::new(label), StateIndex::new(to)));
+    let lts = LabelledTransitionSystem::new(
+        StateIndex::new(0),
+        None,
+        || transitions.iter().copied(),
+        vec![String::tau_label(), "a".to_string()],
+    );
+
+    let (lts, partition) = strong_bisim_sigref(lts, &Timing::new());
+    for (eliminate, expected) in [(false, [vec![0, 1], vec![1]]), (true, [vec![1], vec![1]])] {
+        let quotient = quotient_lts_block::<_, false>(&lts, &partition, eliminate);
+        assert_eq!(quotient.num_of_states(), 2);
+        // The labels of the block of state 0, and of that of state 1.
+        for (state, expected) in expected.into_iter().enumerate() {
+            let block = partition.block_number(StateIndex::new(state));
+            let mut labels: Vec<usize> = quotient
+                .outgoing_transitions(StateIndex::new(*block))
+                .map(|t| t.label.value())
+                .collect();
+            labels.sort();
+            assert_eq!(labels, expected);
+        }
+    }
+}
+
 /// An LTS on which the five equivalences all differ.
 #[test]
 #[cfg_attr(miri, ignore)] // Test is too slow under miri
@@ -456,6 +522,31 @@ fn test_random_counter_example_distinguishes() {
         }
     });
     assert!(num_of_formulas > 0, "some LTSs must differ");
+}
+
+#[test]
+fn test_diverges() {
+    // State 0 reaches the tau cycle of 1 and 2 by a tau transition and 3 only by a visible one. State 4 reaches the
+    // deadlock 6 along two paths.
+    let transitions = [
+        (0, 0, 1),
+        (1, 0, 2),
+        (2, 0, 1),
+        (3, 1, 0),
+        (4, 0, 5),
+        (4, 0, 6),
+        (5, 0, 6),
+    ]
+    .map(|(from, label, to)| (StateIndex::new(from), LabelIndex::new(label), StateIndex::new(to)));
+    let lts = LabelledTransitionSystem::new(
+        StateIndex::new(0),
+        None,
+        || transitions.iter().copied(),
+        vec![String::tau_label(), "a".to_string()],
+    );
+
+    let diverging: Vec<bool> = lts.iter_states().map(|s| diverges(&lts, s)).collect();
+    assert_eq!(diverging, [true, true, true, false, false, false, false]);
 }
 
 /// A state diverges iff it reaches a tau cycle with tau transitions.

@@ -207,6 +207,29 @@ mod tests {
             )],
         );
 
+        assert_round_trips(&spec);
+    }
+
+    #[test]
+    fn test_mcrl2_data_specification_alias_roundtrip() {
+        let spec = Mcrl2DataSpecification::new(
+            Vec::new(),
+            vec![SortAlias::new(BasicSort::new("D"), SortExpression::nat())],
+            Vec::new(),
+            Vec::new(),
+            Vec::new(),
+        );
+
+        assert_round_trips(&spec);
+    }
+
+    #[test]
+    fn test_mcrl2_data_specification_empty_roundtrip() {
+        assert_round_trips(&Mcrl2DataSpecification::default());
+    }
+
+    /// Asserts that `spec` is the same after writing it to a binary aterm stream and reading it back.
+    fn assert_round_trips(spec: &Mcrl2DataSpecification) {
         let mut stream: Vec<u8> = Vec::new();
         let mut writer = BinaryATermWriter::new(&mut stream).unwrap();
         spec.write(&mut writer).unwrap();
@@ -221,27 +244,5 @@ mod tests {
         assert_eq!(read.constructors, spec.constructors);
         assert_eq!(read.mappings, spec.mappings);
         assert_eq!(read.equations, spec.equations);
-    }
-
-    #[test]
-    fn test_mcrl2_data_specification_alias_roundtrip() {
-        let spec = Mcrl2DataSpecification::new(
-            Vec::new(),
-            vec![SortAlias::new(BasicSort::new("D"), SortExpression::nat())],
-            Vec::new(),
-            Vec::new(),
-            Vec::new(),
-        );
-
-        let mut stream: Vec<u8> = Vec::new();
-        let mut writer = BinaryATermWriter::new(&mut stream).unwrap();
-        spec.write(&mut writer).unwrap();
-        ATermWrite::flush(&mut writer).unwrap();
-        drop(writer);
-
-        let mut reader = BinaryATermReader::new(&stream[..]).unwrap();
-        let read = Mcrl2DataSpecification::read(&mut reader).unwrap();
-
-        assert_eq!(read.aliases, spec.aliases);
     }
 }

@@ -359,128 +359,205 @@ fn as_bool(arg: &DataExpressionRef<'_>) -> Option<bool> {
 
 #[cfg(test)]
 mod tests {
-    use crate::DataApplication;
-    use crate::DataFunctionSymbol;
-
     use super::DataExpression;
     use super::MachineWordOp;
-    use super::machine_number;
     use super::try_evaluate_machine_word;
+    use crate::DataApplication;
+    use crate::DataFunctionSymbol;
+    use crate::MachineNumber;
 
-    /// A nullary function symbol, e.g. the operand `@zero_word` or a `Bool` literal.
+    /// A nullary function symbol, e.g. a `Bool` literal or an unevaluated operand.
     fn symbol(name: &str) -> DataExpression {
         DataFunctionSymbol::new(name).into()
     }
 
-    /// A `@word` operation `op` applied to `args`.
+    /// `op` applied to `args`; a nullary operation is the bare function symbol.
     fn apply(op: MachineWordOp, args: &[DataExpression]) -> DataExpression {
-        DataApplication::with_args(&DataFunctionSymbol::new(op.name()), args).into()
+        if args.is_empty() {
+            symbol(op.name())
+        } else {
+            DataApplication::with_args(&DataFunctionSymbol::new(op.name()), args).into()
+        }
     }
 
     fn word(value: u64) -> DataExpression {
-        machine_number(value)
-    }
-
-    #[test]
-    fn test_from_name_and_name_round_trip() {
-        for op in [
-            MachineWordOp::ZeroWord,
-            MachineWordOp::AddWord,
-            MachineWordOp::DivTripleDoubleword,
-            MachineWordOp::ShiftRight,
-        ] {
-            assert_eq!(MachineWordOp::from_name(op.name()), Some(op));
-        }
-
-        assert_eq!(MachineWordOp::from_name("@cNat"), None);
-        assert_eq!(MachineWordOp::from_name("f"), None);
+        MachineNumber::new(value).into()
     }
 
     #[test]
     fn test_constants() {
-        assert_eq!(MachineWordOp::ZeroWord.evaluate([].into_iter()), Some(word(0)));
-        assert_eq!(MachineWordOp::OneWord.evaluate([].into_iter()), Some(word(1)));
-        assert_eq!(MachineWordOp::FourWord.evaluate([].into_iter()), Some(word(4)));
-        assert_eq!(MachineWordOp::MaxWord.evaluate([].into_iter()), Some(word(u64::MAX)));
+        assert_eq!(evaluate(MachineWordOp::ZeroWord, &[]), Some(word(0)));
+        assert_eq!(evaluate(MachineWordOp::OneWord, &[]), Some(word(1)));
+        assert_eq!(evaluate(MachineWordOp::TwoWord, &[]), Some(word(2)));
+        assert_eq!(evaluate(MachineWordOp::ThreeWord, &[]), Some(word(3)));
+        assert_eq!(evaluate(MachineWordOp::FourWord, &[]), Some(word(4)));
+        assert_eq!(evaluate(MachineWordOp::MaxWord, &[]), Some(word(u64::MAX)));
+    }
+
+    /// Asserts that every operation has the given result for every tuple of arguments. The results of two operations
+    /// must differ for some tuple, so that an operation that is dispatched to another one is detected.
+    fn assert_results<const N: usize>(arguments: [&[u64]; N], results: &[(MachineWordOp, [DataExpression; N])]) {
+        for (index, (op, expected)) in results.iter().enumerate() {
+            for (args, expected) in arguments.iter().zip(expected) {
+                let words: Vec<DataExpression> = args.iter().map(|value| word(*value)).collect();
+                assert_eq!(evaluate(*op, &words).as_ref(), Some(expected), "{}{args:?}", op.name());
+            }
+            for (other, other_results) in &results[..index] {
+                assert_ne!(expected, other_results, "{} and {} agree", op.name(), other.name());
+            }
+        }
     }
 
     #[test]
+    #[cfg_attr(miri, ignore)] // Test is too slow under miri
     fn test_word_valued_operations() {
-        assert_eq!(
-            try_evaluate_machine_word(&apply(MachineWordOp::AddWord, &[word(3), word(5)])),
-            Some(word(8))
+        const HALF: u64 = 1 << 63;
+
+        assert_results(
+            [&[50], &[u64::MAX], &[0]],
+            &[
+                (MachineWordOp::SuccWord, [51, 0, 1].map(word)),
+                (MachineWordOp::PredWord, [49, u64::MAX - 1, u64::MAX].map(word)),
+                (MachineWordOp::SqrtWord, [7, u32::MAX.into(), 0].map(word)),
+            ],
         );
-        assert_eq!(
-            try_evaluate_machine_word(&apply(MachineWordOp::SuccWord, &[word(41)])),
-            Some(word(42))
+        assert_results(
+            [&[17, 5], &[5, 17], &[HALF, 10]],
+            &[
+                (MachineWordOp::AddWord, [22, 22, HALF + 10].map(word)),
+                (MachineWordOp::AddWithCarryWord, [23, 23, HALF + 11].map(word)),
+                (MachineWordOp::TimesWord, [85, 85, 0].map(word)),
+                (MachineWordOp::TimesOverflowWord, [0, 0, 5].map(word)),
+                (MachineWordOp::MinusWord, [12, u64::MAX - 11, HALF - 10].map(word)),
+                (MachineWordOp::MonusWord, [12, 0, HALF - 10].map(word)),
+                (MachineWordOp::DivWord, [3, 0, 922_337_203_685_477_580].map(word)),
+                (MachineWordOp::ModWord, [2, 5, 8].map(word)),
+                (
+                    MachineWordOp::SqrtDoubleword,
+                    [17_708_603_819, 9_603_838_834, 13_043_817_825_332_782_212].map(word),
+                ),
+            ],
         );
-        assert_eq!(
-            try_evaluate_machine_word(&apply(MachineWordOp::MinusWord, &[word(5), word(2)])),
-            Some(word(3))
+        assert_results(
+            [&[1, 7, 3], &[HALF, 6, HALF + 5]],
+            &[
+                (MachineWordOp::TimesWithCarryWord, [10, HALF + 5].map(word)),
+                (MachineWordOp::TimesWithCarryOverflowWord, [0, 3].map(word)),
+                (
+                    MachineWordOp::DivDoubleword,
+                    [6_148_914_691_236_517_207, u64::MAX - 9].map(word),
+                ),
+                (MachineWordOp::ModDoubleword, [2, 56].map(word)),
+                (MachineWordOp::SqrtTripleword, [3, 18_004_938_879_873_681_843].map(word)),
+                (MachineWordOp::SqrtTriplewordOverflow, [1, 3_037_000_499].map(word)),
+            ],
         );
-        assert_eq!(
-            try_evaluate_machine_word(&apply(MachineWordOp::DivWord, &[word(17), word(5)])),
-            Some(word(3))
+        assert_results(
+            [&[1, 0, 0, 2], &[5, 6, 7, 8]],
+            &[
+                (MachineWordOp::DivDoubleDoubleword, [HALF, 0].map(word)),
+                (
+                    MachineWordOp::SqrtQuadrupleword,
+                    [0, 18_344_560_055_395_763_717].map(word),
+                ),
+                (
+                    MachineWordOp::SqrtQuadruplewordOverflow,
+                    [1 << 32, 9_603_838_834].map(word),
+                ),
+            ],
         );
-        // Wrapping semantics: @add_word(MAX, 1) == 0.
-        assert_eq!(
-            try_evaluate_machine_word(&apply(MachineWordOp::AddWord, &[word(u64::MAX), word(1)])),
-            Some(word(0))
-        );
-        // (2^64 * 1 + 0) div 2 == 2^63.
-        assert_eq!(
-            try_evaluate_machine_word(&apply(MachineWordOp::DivDoubleword, &[word(1), word(0), word(2)])),
-            Some(word(1u64 << 63))
+        assert_results(
+            [&[0, 1, 0, 0, 2]],
+            &[(MachineWordOp::DivTripleDoubleword, [HALF].map(word))],
         );
     }
 
     #[test]
+    #[cfg_attr(miri, ignore)] // Test is too slow under miri
     fn test_bool_valued_operations() {
-        assert_eq!(
-            try_evaluate_machine_word(&apply(MachineWordOp::Less, &[word(1), word(2)])),
-            Some(DataExpression::bool_literal(true))
+        const F: bool = false;
+        const T: bool = true;
+
+        assert_results(
+            [&[0], &[1], &[2], &[u64::MAX]],
+            &[
+                (
+                    MachineWordOp::EqualsZeroWord,
+                    [T, F, F, F].map(DataExpression::bool_literal),
+                ),
+                (
+                    MachineWordOp::NotEqualsZeroWord,
+                    [F, T, T, T].map(DataExpression::bool_literal),
+                ),
+                (
+                    MachineWordOp::EqualsOneWord,
+                    [F, T, F, F].map(DataExpression::bool_literal),
+                ),
+                (
+                    MachineWordOp::EqualsMaxWord,
+                    [F, F, F, T].map(DataExpression::bool_literal),
+                ),
+                (
+                    MachineWordOp::RightmostBit,
+                    [F, T, F, T].map(DataExpression::bool_literal),
+                ),
+            ],
         );
-        assert_eq!(
-            try_evaluate_machine_word(&apply(MachineWordOp::Less, &[word(2), word(1)])),
-            Some(DataExpression::bool_literal(false))
-        );
-        assert_eq!(
-            try_evaluate_machine_word(&apply(MachineWordOp::Equal, &[word(7), word(7)])),
-            Some(DataExpression::bool_literal(true))
-        );
-        assert_eq!(
-            try_evaluate_machine_word(&apply(MachineWordOp::EqualsZeroWord, &[word(0)])),
-            Some(DataExpression::bool_literal(true))
-        );
-        assert_eq!(
-            try_evaluate_machine_word(&apply(MachineWordOp::AddOverflowWord, &[word(u64::MAX), word(1)])),
-            Some(DataExpression::bool_literal(true))
+        assert_results(
+            [&[1, 2], &[2, 2], &[2, 1], &[u64::MAX, 0], &[u64::MAX, 1]],
+            &[
+                (MachineWordOp::Equal, [F, T, F, F, F].map(DataExpression::bool_literal)),
+                (
+                    MachineWordOp::NotEqual,
+                    [T, F, T, T, T].map(DataExpression::bool_literal),
+                ),
+                (MachineWordOp::Less, [T, F, F, F, F].map(DataExpression::bool_literal)),
+                (
+                    MachineWordOp::LessEqual,
+                    [T, T, F, F, F].map(DataExpression::bool_literal),
+                ),
+                (
+                    MachineWordOp::Greater,
+                    [F, F, T, T, T].map(DataExpression::bool_literal),
+                ),
+                (
+                    MachineWordOp::GreaterEqual,
+                    [F, T, T, T, T].map(DataExpression::bool_literal),
+                ),
+                (
+                    MachineWordOp::AddOverflowWord,
+                    [F, F, F, F, T].map(DataExpression::bool_literal),
+                ),
+                (
+                    MachineWordOp::AddWithCarryOverflowWord,
+                    [F, F, F, T, T].map(DataExpression::bool_literal),
+                ),
+            ],
         );
     }
 
     #[test]
     fn test_shift_right_takes_a_bool_argument() {
-        // @shift_right(false, 0b100) == 0b10.
+        // @shift_right(false, 0b101) == 0b10.
         assert_eq!(
-            try_evaluate_machine_word(&apply(MachineWordOp::ShiftRight, &[symbol("false"), word(0b100)])),
+            evaluate(
+                MachineWordOp::ShiftRight,
+                &[DataExpression::bool_literal(false), word(0b101)]
+            ),
             Some(word(0b10))
         );
         // @shift_right(true, 0) inserts the new most-significant bit.
         assert_eq!(
-            try_evaluate_machine_word(&apply(MachineWordOp::ShiftRight, &[symbol("true"), word(0)])),
+            evaluate(
+                MachineWordOp::ShiftRight,
+                &[DataExpression::bool_literal(true), word(0)]
+            ),
             Some(word(1u64 << 63))
         );
-    }
-
-    #[test]
-    fn test_bool_result_matches_lowered_representation() {
-        // The `true` literal produced by the dispatch must be structurally identical to the
-        // one the IR lowering builds (a nullary function symbol of sort Bool), so that the
-        // rewriter treats them as the same term.
-        let expected = DataExpression::bool_literal(true);
+        // The literal is recognised by name, whatever its sort.
         assert_eq!(
-            try_evaluate_machine_word(&apply(MachineWordOp::Greater, &[word(2), word(1)])),
-            Some(expected)
+            evaluate(MachineWordOp::ShiftRight, &[symbol("true"), word(0b100)]),
+            Some(word((1u64 << 63) | 0b10))
         );
     }
 
@@ -507,41 +584,136 @@ mod tests {
     #[test]
     fn test_non_concrete_arguments_are_ignored() {
         // The second argument is not a machine number, so no native reduction happens.
+        assert_eq!(evaluate(MachineWordOp::AddWord, &[word(3), symbol("x")]), None);
+        // @shift_right with a non-Bool first argument, or a non-word second argument.
+        assert_eq!(evaluate(MachineWordOp::ShiftRight, &[word(1), word(4)]), None);
         assert_eq!(
-            try_evaluate_machine_word(&apply(MachineWordOp::AddWord, &[word(3), symbol("x")])),
-            None
-        );
-        // @shift_right with a non-Bool first argument.
-        assert_eq!(
-            try_evaluate_machine_word(&apply(MachineWordOp::ShiftRight, &[word(1), word(4)])),
-            None
-        );
-    }
-
-    #[test]
-    fn test_wrong_arity_is_ignored() {
-        // @add_word declared with only one argument does not match the binary arm.
-        assert_eq!(
-            try_evaluate_machine_word(&apply(MachineWordOp::AddWord, &[word(3)])),
-            None
-        );
-    }
-
-    #[test]
-    fn test_extra_arguments_are_ignored() {
-        // @shift_right must not drop the arguments beyond its two.
-        assert_eq!(
-            try_evaluate_machine_word(&apply(
+            evaluate(
                 MachineWordOp::ShiftRight,
-                &[symbol("false"), word(0b100), word(0)]
-            )),
+                &[DataExpression::bool_literal(true), symbol("x")]
+            ),
             None
         );
+    }
 
-        // More word arguments than any operation takes must not panic.
-        assert_eq!(
-            try_evaluate_machine_word(&apply(MachineWordOp::AddWord, &vec![word(0); 6])),
-            None
-        );
+    #[test]
+    fn test_name_arity_and_from_name_agree_for_every_operation() {
+        for (op, name, arity) in OPERATIONS {
+            assert_eq!(op.name(), name);
+            assert_eq!(op.arity(), arity, "{name}");
+            assert_eq!(MachineWordOp::from_name(name), Some(op));
+        }
+
+        // `@`-prefixed symbols that are governed by rewrite rules are not operations.
+        assert_eq!(MachineWordOp::from_name("@cNat"), None);
+        assert_eq!(MachineWordOp::from_name("@cDub"), None);
+        assert_eq!(MachineWordOp::from_name("f"), None);
+        assert_eq!(MachineWordOp::from_name(""), None);
+    }
+
+    /// Every operation evaluates exactly when it gets `arity` concrete arguments.
+    #[test]
+    #[cfg_attr(miri, ignore)] // Test is too slow under miri
+    fn test_every_operation_evaluates_only_at_its_arity() {
+        for (op, name, arity) in OPERATIONS {
+            assert!(
+                evaluate(op, &arguments(op, arity, 1)).is_some(),
+                "{name} with {arity} arguments"
+            );
+            assert_eq!(
+                op.evaluate(arguments(op, arity, 1).iter().map(|arg| arg.copy())),
+                evaluate(op, &arguments(op, arity, 1))
+            );
+
+            if arity > 0 {
+                assert_eq!(
+                    evaluate(op, &arguments(op, arity - 1, 1)),
+                    None,
+                    "{name} with {} arguments",
+                    arity - 1
+                );
+            }
+            assert_eq!(
+                evaluate(op, &arguments(op, arity + 1, 1)),
+                None,
+                "{name} with {} arguments",
+                arity + 1
+            );
+        }
+    }
+
+    /// Every operation with its declared name and arity.
+    const OPERATIONS: [(MachineWordOp, &str, usize); 42] = [
+        (MachineWordOp::ZeroWord, "@zero_word", 0),
+        (MachineWordOp::OneWord, "@one_word", 0),
+        (MachineWordOp::TwoWord, "@two_word", 0),
+        (MachineWordOp::ThreeWord, "@three_word", 0),
+        (MachineWordOp::FourWord, "@four_word", 0),
+        (MachineWordOp::MaxWord, "@max_word", 0),
+        (MachineWordOp::SuccWord, "@succ_word", 1),
+        (MachineWordOp::PredWord, "@pred_word", 1),
+        (MachineWordOp::SqrtWord, "@sqrt_word", 1),
+        (MachineWordOp::EqualsZeroWord, "@equals_zero_word", 1),
+        (MachineWordOp::NotEqualsZeroWord, "@not_equals_zero_word", 1),
+        (MachineWordOp::EqualsOneWord, "@equals_one_word", 1),
+        (MachineWordOp::EqualsMaxWord, "@equals_max_word", 1),
+        (MachineWordOp::RightmostBit, "@rightmost_bit", 1),
+        (MachineWordOp::AddWord, "@add_word", 2),
+        (MachineWordOp::AddWithCarryWord, "@add_with_carry_word", 2),
+        (MachineWordOp::TimesWord, "@times_word", 2),
+        (MachineWordOp::TimesOverflowWord, "@times_overflow_word", 2),
+        (MachineWordOp::MinusWord, "@minus_word", 2),
+        (MachineWordOp::MonusWord, "@monus_word", 2),
+        (MachineWordOp::DivWord, "@div_word", 2),
+        (MachineWordOp::ModWord, "@mod_word", 2),
+        (MachineWordOp::AddOverflowWord, "@add_overflow_word", 2),
+        (
+            MachineWordOp::AddWithCarryOverflowWord,
+            "@add_with_carry_overflow_word",
+            2,
+        ),
+        (MachineWordOp::Equal, "@equal", 2),
+        (MachineWordOp::NotEqual, "@not_equal", 2),
+        (MachineWordOp::Less, "@less", 2),
+        (MachineWordOp::LessEqual, "@less_equal", 2),
+        (MachineWordOp::Greater, "@greater", 2),
+        (MachineWordOp::GreaterEqual, "@greater_equal", 2),
+        (MachineWordOp::ShiftRight, "@shift_right", 2),
+        (MachineWordOp::SqrtDoubleword, "@sqrt_doubleword", 2),
+        (MachineWordOp::TimesWithCarryWord, "@times_with_carry_word", 3),
+        (
+            MachineWordOp::TimesWithCarryOverflowWord,
+            "@times_with_carry_overflow_word",
+            3,
+        ),
+        (MachineWordOp::DivDoubleword, "@div_doubleword", 3),
+        (MachineWordOp::ModDoubleword, "@mod_doubleword", 3),
+        (MachineWordOp::SqrtTripleword, "@sqrt_tripleword", 3),
+        (MachineWordOp::SqrtTriplewordOverflow, "@sqrt_tripleword_overflow", 3),
+        (MachineWordOp::DivDoubleDoubleword, "@div_double_doubleword", 4),
+        (MachineWordOp::SqrtQuadrupleword, "@sqrt_quadrupleword", 4),
+        (
+            MachineWordOp::SqrtQuadruplewordOverflow,
+            "@sqrt_quadrupleword_overflow",
+            4,
+        ),
+        (MachineWordOp::DivTripleDoubleword, "@div_triple_doubleword", 5),
+    ];
+
+    fn evaluate(op: MachineWordOp, args: &[DataExpression]) -> Option<DataExpression> {
+        try_evaluate_machine_word(&apply(op, args))
+    }
+
+    /// Arguments of the right sort for `op`, with every word equal to `value`.
+    fn arguments(op: MachineWordOp, arity: usize, value: u64) -> Vec<DataExpression> {
+        (0..arity)
+            .map(|index| {
+                if op == MachineWordOp::ShiftRight && index == 0 {
+                    DataExpression::bool_literal(false)
+                } else {
+                    word(value)
+                }
+            })
+            .collect()
     }
 }
