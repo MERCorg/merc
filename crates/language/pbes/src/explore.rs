@@ -1,11 +1,11 @@
 use std::cell::RefCell;
 use std::collections::HashMap;
 use std::collections::HashSet;
-use std::hash::Hash;
 use std::iter;
 use std::ops::ControlFlow;
 use std::rc::Rc;
 
+use merc_collections::IndexedSet;
 use merc_data::DataExpression;
 use merc_data::DataExpressionRef;
 use merc_data::DataVariable;
@@ -23,10 +23,8 @@ use merc_explore::explore;
 use merc_sabre::InnermostRewriter;
 use merc_sabre::RewriteEngine;
 use merc_sabre::RewriteSpecification;
-use merc_sabre::utilities::EmptySubstitution;
 use merc_sabre::utilities::RewriteSubstitution;
-use merc_sabre::utilities::Shadowed;
-use merc_sabre::utilities::SliceSubstitution;
+use merc_syntax::Quantifier;
 use merc_utilities::Boolean;
 use merc_utilities::MercError;
 use merc_utilities::TermTraverse;
@@ -46,10 +44,14 @@ use merc_vpg::VertexIndex;
 use crate::FixpointSymbol;
 use crate::IndexedPbes;
 use crate::Pbes;
+use crate::PbesConnective;
+use crate::PbesEquation;
 use crate::PbesExpression;
 use crate::PbesExpressionRef;
+use crate::PbesFold;
 use crate::PbesKind;
 use crate::PropositionalVariableInstantiation;
+use crate::fold_pbes_expr;
 use crate::split_and;
 use crate::split_or;
 
@@ -79,91 +81,198 @@ pub struct PbesVertex {
     pub label: PbesVertexLabel,
 }
 
+impl PbesVertex {
+    /// The vertex of `instantiation`, whose equation has the given priority and whose instantiated
+    /// right-hand side is `psi`.
+    fn instantiation(
+        instantiation: PropositionalVariableInstantiation,
+        psi: &PbesExpression,
+        priority: Priority,
+    ) -> Self {
+        PbesVertex {
+            owner: owner(psi),
+            priority,
+            label: PbesVertexLabel::Instantiation(instantiation),
+        }
+    }
+
+    /// The vertex of the subformula `psi`, where `priority` is the lowest priority of an equation.
+    ///
+    /// Every cycle through a subformula vertex passes an instantiation, since the operands of a
+    /// subformula are strict subterms of it. So this priority is never the only highest one on a
+    /// cycle, and does not influence the winner.
+    fn subformula(psi: &PbesExpression, priority: Priority) -> Self {
+        PbesVertex {
+            owner: owner(psi),
+            priority,
+            label: PbesVertexLabel::Subformula,
+        }
+    }
+
+    /// The vertex of the constant `value`, whose only edge is a self-loop.
+    fn sink(value: bool) -> Self {
+        PbesVertex {
+            owner: if value { Player::Even } else { Player::Odd },
+            priority: Priority::new(usize::from(!value)),
+            label: PbesVertexLabel::Sink(value),
+        }
+    }
+}
+
+/// The player that chooses between the operands of `psi`: odd for a conjunction, and even for a
+/// disjunction. There is no choice for other expressions.
+fn owner(psi: &PbesExpression) -> Player {
+    if matches!(psi.kind(), PbesKind::And(..)) {
+        Player::Odd
+    } else {
+        Player::Even
+    }
+}
+
 /// Transforms the instantiated right-hand side of an instantiation before it is
 /// turned into vertices, see [PbesExplorer::new].
 pub type RhsTransform<'a> = &'a dyn Fn(&PropositionalVariableInstantiation, PbesExpression) -> PbesExpression;
 
-/// The priority of the `true` and `false` sinks, and of subformula vertices: a
-/// cycle through a subformula vertex always passes an instantiation as well.
-const SUBFORMULA_PRIORITY: usize = 0;
-
-/// Assigns every vertex value an index, so that it can be stored in a state vector.
-struct Interner<T> {
-    values: Vec<T>,
-    index_of: HashMap<T, usize>,
-}
-
-impl<T: Clone + Eq + Hash> Interner<T> {
-    fn new() -> Self {
-        Interner {
-            values: Vec::new(),
-            index_of: HashMap::new(),
-        }
-    }
-
-    fn intern(&mut self, value: T) -> usize {
-        if let Some(&index) = self.index_of.get(&value) {
-            return index;
-        }
-
-        let index = self.values.len();
-        self.values.push(value.clone());
-        self.index_of.insert(value, index);
-        index
-    }
-
-    fn get(&self, index: usize) -> &T {
-        &self.values[index]
-    }
-}
-
-/// The substitution `outer` extended with `bound`, whose bindings shadow those of `outer` for the
-/// same variables.
+/// The values of the variables that are in scope while a right-hand side is instantiated. A later
+/// binding shadows the earlier ones of the same variable.
 ///
-/// Every image must be in normal form, see [RewriteSubstitution::get].
-struct Extended<'a> {
-    bound: SliceSubstitution<'a>,
-    outer: &'a dyn RewriteSubstitution,
+/// A variable that is bound to itself is free. Every other value is closed and in normal form.
+#[derive(Default)]
+struct Environment {
+    bindings: Vec<(DataVariable, DataExpression)>,
 }
 
-impl<'a> Extended<'a> {
-    fn new(variables: &'a [DataVariable], values: &'a [DataExpression], outer: &'a dyn RewriteSubstitution) -> Self {
-        Extended {
-            bound: SliceSubstitution::new(variables, values),
-            outer,
-        }
+impl Environment {
+    /// Adds a binding for every variable.
+    fn bind<'a>(
+        &mut self,
+        variables: impl IntoIterator<Item = &'a DataVariable>,
+        values: impl IntoIterator<Item = DataExpression>,
+    ) {
+        self.bindings.extend(variables.into_iter().cloned().zip(values));
+    }
+
+    /// Adds bindings that make the variables free.
+    fn bind_free(&mut self, variables: &[DataVariable]) {
+        self.bind(variables, variables.iter().cloned().map(DataExpression::from));
     }
 }
 
-impl RewriteSubstitution for Extended<'_> {
+impl RewriteSubstitution for Environment {
     fn is_empty(&self) -> bool {
-        self.bound.is_empty() && self.outer.is_empty()
+        self.bindings.is_empty()
     }
 
     fn get<'a>(&'a self, variable: &DataVariableRef<'_>) -> Option<DataExpressionRef<'a>> {
-        self.bound.get(variable).or_else(|| self.outer.get(variable))
+        self.bindings
+            .iter()
+            .rev()
+            .find(|(bound, _)| bound.copy() == *variable)
+            .map(|(_, value)| value.copy())
     }
 
     fn for_each_binding(&self, f: &mut dyn FnMut(&DataVariableRef<'_>, &DataExpressionRef<'_>)) {
-        self.bound.for_each_binding(f);
-        self.outer.for_each_binding(f);
+        for (variable, value) in &self.bindings {
+            f(&variable.copy(), &value.copy());
+        }
     }
 }
 
-/// An equation of the explored PBES.
-struct Equation {
-    name: String,
-    parameters: Vec<DataVariable>,
-    formula: PbesExpression,
-    priority: Priority,
+/// A right-hand side in the form in which it is instantiated. Nested conjunctions and disjunctions
+/// are a single [Rhs::Chain], and the data guard of every quantifier is separated from the rest.
+enum Rhs {
+    Data(DataExpression),
+    /// The name of the propositional variable and the arguments.
+    Instantiation(String, Vec<DataExpression>),
+    Not(Rc<Rhs>),
+    Imp(Rc<Rhs>, Rc<Rhs>),
+    Chain(PbesConnective, Vec<Rc<Rhs>>),
+    /// `exists variables . guard && rest`, or `forall variables . !guard || rest`.
+    Quantifier {
+        quantifier: Quantifier,
+        variables: Vec<DataVariable>,
+        guard: DataExpression,
+        rest: Rc<Rhs>,
+    },
 }
 
-/// Instantiates a PBES into a parity game, as an [LPS] whose states are its
-/// vertices: equation `i` instantiated with values `v` is the state
-/// `[i, index(v₁), …, index(vₙ)]`, and the sinks and the subformula vertices
-/// are tagged by a first value past the equation indices. A transition is an
-/// edge of the game; the vertex information is the [PbesVertex] of
-/// [LPS::state_info].
+impl Rhs {
+    /// Compiles `formula`. The result has the sharing of `formula`, through `cache`, which can be
+    /// used for several formulas.
+    fn new(formula: &PbesExpression, cache: &mut HashMap<PbesExpression, Rc<Rhs>>) -> Rc<Rhs> {
+        fold_pbes_expr(&formula.copy(), cache, |_, node| {
+            Rc::new(match node {
+                PbesFold::True => Rhs::Data(DataExpression::bool_literal(true)),
+                PbesFold::False => Rhs::Data(DataExpression::bool_literal(false)),
+                PbesFold::Data(data) => Rhs::Data(data.protect()),
+                PbesFold::Instantiation(instantiation) => Rhs::Instantiation(
+                    instantiation.name().value().to_string(),
+                    instantiation.arguments().iter().collect(),
+                ),
+                PbesFold::Not(body) => Rhs::Not(body),
+                PbesFold::Imp(lhs, rhs) => Rhs::Imp(lhs, rhs),
+                PbesFold::And(lhs, rhs) => Rhs::chain(PbesConnective::And, &lhs, &rhs),
+                PbesFold::Or(lhs, rhs) => Rhs::chain(PbesConnective::Or, &lhs, &rhs),
+                PbesFold::Exists(variables, body) => Rhs::quantifier(Quantifier::Exists, variables.to_vec(), &body),
+                PbesFold::Forall(variables, body) => Rhs::quantifier(Quantifier::Forall, variables.to_vec(), &body),
+            })
+        })
+    }
+
+    /// The operands of the chain of `connective` at the root, which is `self` for other shapes.
+    fn operands(self: &Rc<Rhs>, connective: PbesConnective) -> Vec<Rc<Rhs>> {
+        match &**self {
+            Rhs::Chain(own, operands) if *own == connective => operands.clone(),
+            _ => vec![self.clone()],
+        }
+    }
+
+    /// Combines the chains of `lhs` and `rhs`, keeping the first occurrence of a shared operand.
+    fn chain(connective: PbesConnective, lhs: &Rc<Rhs>, rhs: &Rc<Rhs>) -> Rhs {
+        let mut seen = HashSet::new();
+        let mut operands = lhs.operands(connective);
+        operands.extend(rhs.operands(connective));
+        operands.retain(|operand| seen.insert(Rc::as_ptr(operand)));
+        Rhs::Chain(connective, operands)
+    }
+
+    /// Separates the data operands of `body` from the others.
+    fn quantifier(quantifier: Quantifier, variables: Vec<DataVariable>, body: &Rc<Rhs>) -> Rhs {
+        let connective = match quantifier {
+            Quantifier::Exists => PbesConnective::And,
+            Quantifier::Forall => PbesConnective::Or,
+        };
+        let mut data = Vec::new();
+        let mut rest = Vec::new();
+        for operand in body.operands(connective) {
+            match &*operand {
+                Rhs::Data(expression) => data.push(expression.clone()),
+                _ => rest.push(operand),
+            }
+        }
+        Rhs::Quantifier {
+            quantifier,
+            variables,
+            guard: match quantifier {
+                Quantifier::Exists => optimized_conjunction(data),
+                Quantifier::Forall => optimized_not(optimized_disjunction(data)),
+            },
+            rest: Rc::new(Rhs::Chain(connective, rest)),
+        }
+    }
+}
+
+/// Instantiates a PBES into a parity game, as an [LPS] whose states are its vertices and whose
+/// transitions are its edges. [LPS::state_info] gives the [PbesVertex] of a state.
+///
+/// The first value of a state is the index of the [PbesSummand] that expands it, which is the index
+/// of the equation for an instantiation. The other values depend on the kind of vertex:
+///
+/// | Vertex | State |
+/// |---|---|
+/// | `X(v₁, …, vₙ)` | `[equation of X, index of v₁, …, index of vₙ]` |
+/// | `true` or `false` | `[summand]` |
+/// | nested `&&` or `\|\|` | `[summand, index of the subformula]` |
 ///
 /// The right-hand side of an instantiation is instantiated with the innermost rewriter, and its
 /// quantifiers are eliminated by enumerating the solutions of their data guard: the data conjuncts
@@ -178,38 +287,110 @@ struct Equation {
 ///
 /// The other preconditions are checked by [PbesExplorer::new].
 ///
-/// Interned values are shared through `&self`, so the explorer is not `Sync`
-/// and only supports sequential exploration.
+/// The indices are shared through `&self`, so the explorer is not `Sync` and only supports
+/// sequential exploration.
 pub struct PbesExplorer<'a> {
-    equations: Vec<Equation>,
-    index_of: HashMap<String, usize>,
+    /// The equations in order, followed by [SummandKind::Sink] for `true` and for `false`, and
+    /// [SummandKind::Subformula].
+    summands: Vec<PbesSummand>,
     initial_state: Vec<usize>,
     rewrite_specification: RewriteSpecification,
     plans: Rc<EnumerationPlans>,
     transform: Option<RhsTransform<'a>>,
-    values: RefCell<Interner<DataExpression>>,
-    subformulas: RefCell<Interner<PbesExpression>>,
-    summands: [PbesSummand; 1],
+    states: Rc<States>,
+    /// The lowest priority of an equation.
+    lowest_priority: Priority,
+}
+
+/// Translates closed expressions to the states of [PbesExplorer].
+struct States {
+    /// The index and the number of parameters of the equation of every propositional variable.
+    equations: HashMap<String, (usize, usize)>,
+    values: RefCell<IndexedSet<DataExpression>>,
+    subformulas: RefCell<IndexedSet<PbesExpression>>,
+}
+
+impl States {
+    /// Writes the state of the vertex for the closed expression `expr`, which is the instantiated
+    /// right-hand side of an equation or an operand of it, to `state`.
+    fn write(&self, expr: &PbesExpressionRef<'_>, state: &mut Vec<usize>) -> Result<(), MercError> {
+        state.clear();
+        match expr.kind() {
+            PbesKind::True => state.push(self.equations.len()),
+            PbesKind::False => state.push(self.equations.len() + 1),
+            PbesKind::And(..) | PbesKind::Or(..) => {
+                let (index, _) = self.subformulas.borrow_mut().insert(expr.protect());
+                state.extend([self.equations.len() + 2, *index]);
+            }
+            PbesKind::Instantiation(instantiation) => {
+                let name = instantiation.name();
+                let &(equation, parameters) = self
+                    .equations
+                    .get(name.value())
+                    .ok_or_else(|| format!("The propositional variable {name} has no equation"))?;
+                let mut values = self.values.borrow_mut();
+                state.push(equation);
+                state.extend(instantiation.arguments().iter().map(|value| *values.insert(value).0));
+                if state.len() != parameters + 1 {
+                    return Err(
+                        format!("The instantiation {expr} does not match the parameters of its equation").into(),
+                    );
+                }
+            }
+            PbesKind::Data(_) | PbesKind::Not(_) | PbesKind::Imp(..) | PbesKind::Forall(..) | PbesKind::Exists(..) => {
+                return Err(format!("The expression {expr} is not an instantiated right-hand side").into());
+            }
+        }
+        Ok(())
+    }
 }
 
 /// The per-thread context of a [PbesExplorer].
 pub struct PbesContext {
+    /// Rewrites the data expressions, and decides the quantifiers inside them.
     rewriter: InnermostRewriter<Enumerator>,
     /// Enumerates the solutions of the guards of PBES quantifiers, separately from the
     /// enumerator of the data quantifiers inside the rewriter.
     enumerator: Enumerator,
+    /// The buffers of `enumerator`.
     frame: EnumeratorFrame,
-    vertex: Option<PbesVertex>,
-    successors: Vec<Vec<usize>>,
-    error: Option<MercError>,
+    /// The variables in scope, empty between two states.
+    environment: Environment,
+    /// What [LPS::prepare] computed for the current state: its vertex, and the expression whose
+    /// operands are its successors.
+    prepared: Option<Result<(PbesVertex, PbesExpression), MercError>>,
+    /// The translation of expressions to states, shared with the explorer.
+    states: Rc<States>,
+    /// The buffer in which a successor is reported.
+    successor: Vec<usize>,
 }
 
-/// The single summand of a [PbesExplorer], which reports the successors that
-/// [LPS::prepare] computed.
+/// A summand of a [PbesExplorer]: there is one for every equation and every other kind of vertex, and
+/// exactly one applies to every state.
 ///
-/// It reads the whole state, so the explorer must not be wrapped in a
+/// A summand reads the whole state, so the explorer must not be wrapped in a
 /// [merc_explore::CacheLPS].
-pub struct PbesSummand;
+pub struct PbesSummand {
+    kind: SummandKind,
+}
+
+/// The vertices that a [PbesSummand] expands.
+enum SummandKind {
+    /// The instantiations of an equation.
+    Equation(Equation),
+    /// The vertex of a constant.
+    Sink(bool),
+    /// The nested conjunctions and disjunctions.
+    Subformula,
+}
+
+/// An equation of the explored PBES.
+struct Equation {
+    name: String,
+    parameters: Vec<DataVariable>,
+    rhs: Rc<Rhs>,
+    priority: Priority,
+}
 
 impl<'a> PbesExplorer<'a> {
     /// Creates the explorer for `pbes`. When `transform` is given, the
@@ -225,8 +406,7 @@ impl<'a> PbesExplorer<'a> {
     /// - two equations define the same propositional variable, or an instantiation does not match an
     ///   equation (see [IndexedPbes::new]);
     /// - an instantiation occurs under a `!` or on the left of a `=>`, even if the solution is
-    ///   well defined since it occurs under an even number of them;
-    /// - the initial instantiation cannot be instantiated.
+    ///   well defined since it occurs under an even number of them.
     pub fn new(pbes: &Pbes, transform: Option<RhsTransform<'a>>) -> Result<Self, MercError> {
         if let Some(variable) = pbes.global_variables.first() {
             return Err(format!("The global variable {variable} must be instantiated before the exploration").into());
@@ -234,318 +414,231 @@ impl<'a> PbesExplorer<'a> {
         let pbes = &IndexedPbes::new(pbes.clone())?.into_pbes();
         check_normalised(pbes)?;
 
-        let is_mu: Vec<bool> = pbes
-            .equations
-            .iter()
-            .map(|equation| equation.symbol == FixpointSymbol::Mu)
-            .collect();
-        let priorities = compute_priorities(&is_mu);
-
-        let equations: Vec<Equation> = pbes
+        let mut cache = HashMap::new();
+        let priorities = compute_priorities(&pbes.equations);
+        let lowest_priority = Priority::new(priorities.iter().copied().min().unwrap_or(0));
+        let states = States {
+            equations: pbes
+                .equations
+                .iter()
+                .enumerate()
+                .map(|(index, equation)| {
+                    let name = equation.variable.name().value().to_string();
+                    (name, (index, equation.variable.parameters().iter().count()))
+                })
+                .collect(),
+            values: RefCell::new(IndexedSet::new()),
+            subformulas: RefCell::new(IndexedSet::new()),
+        };
+        let summands = pbes
             .equations
             .iter()
             .zip(priorities)
-            .map(|(equation, priority)| Equation {
-                name: equation.variable.name().value().to_string(),
-                parameters: equation.variable.parameters().iter().collect(),
-                formula: equation.formula.clone(),
-                priority: Priority::new(priority),
+            .map(|(equation, priority)| {
+                SummandKind::Equation(Equation {
+                    name: equation.variable.name().value().to_string(),
+                    parameters: equation.variable.parameters().iter().collect(),
+                    rhs: Rhs::new(&equation.formula, &mut cache),
+                    priority: Priority::new(priority),
+                })
             })
-            .collect();
-        let index_of = equations
-            .iter()
-            .enumerate()
-            .map(|(index, equation)| (equation.name.clone(), index))
+            .chain([
+                SummandKind::Sink(true),
+                SummandKind::Sink(false),
+                SummandKind::Subformula,
+            ])
+            .map(|kind| PbesSummand { kind })
             .collect();
 
-        let mut explorer = PbesExplorer {
-            equations,
-            index_of,
-            initial_state: Vec::new(),
-            rewrite_specification: RewriteSpecification::from_data_specification(&pbes.data_specification),
+        let rewrite_specification = RewriteSpecification::from_data_specification(&pbes.data_specification);
+        let mut rewriter = InnermostRewriter::new(&rewrite_specification);
+        let arguments: Vec<DataExpression> = pbes
+            .initial_state
+            .arguments()
+            .iter()
+            .map(|argument| rewriter.rewrite(&argument))
+            .collect();
+        let initial = PropositionalVariableInstantiation::new(pbes.initial_state.name().value(), &arguments);
+        let mut initial_state = Vec::new();
+        states.write(&PbesExpression::from(initial).copy(), &mut initial_state)?;
+
+        Ok(PbesExplorer {
+            summands,
+            initial_state,
+            rewrite_specification,
             plans: Rc::new(EnumerationPlans::build(&pbes.data_specification)),
             transform,
-            values: RefCell::new(Interner::new()),
-            subformulas: RefCell::new(Interner::new()),
-            summands: [PbesSummand],
-        };
-
-        let mut context = explorer.create_context();
-        let initial: PbesExpression = pbes.initial_state.clone().into();
-        let initial = explorer.instantiate(
-            &initial.copy(),
-            &Extended::new(&[], &[], &EmptySubstitution),
-            &mut context,
-        )?;
-        explorer.initial_state = explorer.target(&initial)?;
-        Ok(explorer)
-    }
-
-    /// The number of equations, which is also the tag of the `true` sink.
-    fn true_sink(&self) -> usize {
-        self.equations.len()
-    }
-
-    fn false_sink(&self) -> usize {
-        self.equations.len() + 1
-    }
-
-    fn subformula(&self) -> usize {
-        self.equations.len() + 2
-    }
-
-    /// Computes the vertex information and the successors of `state`.
-    fn expand(&self, context: &mut PbesContext, state: &[usize]) -> Result<PbesVertex, MercError> {
-        let tag = state[0];
-        if tag < self.equations.len() {
-            let equation = &self.equations[tag];
-            let values = self.values.borrow();
-            let arguments: Vec<DataExpression> = state[1..].iter().map(|&index| values.get(index).clone()).collect();
-            drop(values);
-            let instantiation = PropositionalVariableInstantiation::new(&equation.name, &arguments);
-
-            let sigma = Extended::new(&equation.parameters, &arguments, &EmptySubstitution);
-            let mut psi = self.instantiate(&equation.formula.copy(), &sigma, context)?;
-            if let Some(transform) = self.transform {
-                psi = transform(&instantiation, psi);
-            }
-
-            self.successors(&psi, context)?;
-            let owner = if matches!(psi.kind(), PbesKind::And(..) | PbesKind::False) {
-                Player::Odd
-            } else {
-                Player::Even
-            };
-            Ok(PbesVertex {
-                owner,
-                priority: equation.priority,
-                label: PbesVertexLabel::Instantiation(instantiation),
-            })
-        } else if tag == self.true_sink() || tag == self.false_sink() {
-            let value = tag == self.true_sink();
-            context.successors.push(state.to_vec());
-            Ok(PbesVertex {
-                owner: if value { Player::Even } else { Player::Odd },
-                priority: Priority::new(usize::from(!value)),
-                label: PbesVertexLabel::Sink(value),
-            })
-        } else {
-            debug_assert_eq!(tag, self.subformula(), "unexpected state tag {tag}");
-            let expr = self.subformulas.borrow().get(state[1]).clone();
-            self.successors(&expr, context)?;
-            Ok(PbesVertex {
-                owner: if matches!(expr.kind(), PbesKind::And(..)) {
-                    Player::Odd
-                } else {
-                    Player::Even
-                },
-                priority: Priority::new(SUBFORMULA_PRIORITY),
-                label: PbesVertexLabel::Subformula,
-            })
-        }
-    }
-
-    /// Stores the states of the operands of the instantiated right-hand side
-    /// `psi` as the successors in `context`. Chains of the same operator are
-    /// flattened, so only a change of operator introduces a subformula vertex.
-    fn successors(&self, psi: &PbesExpression, context: &mut PbesContext) -> Result<(), MercError> {
-        let operands = match psi.kind() {
-            PbesKind::And(..) => split_and(&psi.copy()),
-            PbesKind::Or(..) => split_or(&psi.copy()),
-            _ => vec![psi.copy()],
-        };
-        for operand in operands {
-            let target = self.target(&operand.protect())?;
-            context.successors.push(target);
-        }
-        Ok(())
-    }
-
-    /// The state of the vertex that stands for the closed expression `expr`.
-    fn target(&self, expr: &PbesExpression) -> Result<Vec<usize>, MercError> {
-        match expr.kind() {
-            PbesKind::True => Ok(vec![self.true_sink()]),
-            PbesKind::False => Ok(vec![self.false_sink()]),
-            PbesKind::Instantiation(instantiation) => {
-                let name = instantiation.name();
-                let &equation = self
-                    .index_of
-                    .get(name.value())
-                    .ok_or_else(|| format!("The propositional variable {name} has no equation"))?;
-                let mut values = self.values.borrow_mut();
-                let mut state = vec![equation];
-                state.extend(instantiation.arguments().iter().map(|argument| values.intern(argument)));
-                if state.len() != self.equations[equation].parameters.len() + 1 {
-                    return Err(
-                        format!("The instantiation {expr} does not match the parameters of its equation").into(),
-                    );
-                }
-                Ok(state)
-            }
-            PbesKind::And(..) | PbesKind::Or(..) => Ok(vec![
-                self.subformula(),
-                self.subformulas.borrow_mut().intern(expr.clone()),
-            ]),
-            PbesKind::Data(data) => Err(format!("The data expression {data} does not rewrite to true or false").into()),
-            PbesKind::Not(_) | PbesKind::Imp(..) => {
-                unreachable!("the operand of a negation is closed data, so it is replaced by a constant")
-            }
-            PbesKind::Forall(..) | PbesKind::Exists(..) => {
-                unreachable!("instantiation eliminates every quantifier")
-            }
-        }
-    }
-
-    /// Replaces the free data variables of `expr` according to `sigma`, rewrites
-    /// its data expressions to normal form, and eliminates its quantifiers.
-    fn instantiate(
-        &self,
-        expr: &PbesExpressionRef<'_>,
-        sigma: &Extended<'_>,
-        context: &mut PbesContext,
-    ) -> Result<PbesExpression, MercError> {
-        Ok(match expr.kind() {
-            PbesKind::True => PbesExpression::true_constant(),
-            PbesKind::False => PbesExpression::false_constant(),
-            PbesKind::Data(data) => {
-                let result = context.rewriter.rewrite_with(&data.protect(), sigma);
-                if result.is_true() {
-                    PbesExpression::true_constant()
-                } else if result.is_false() {
-                    PbesExpression::false_constant()
-                } else {
-                    return Err(
-                        format!("The data expression {data} rewrites to {result}, which is not true or false").into(),
-                    );
-                }
-            }
-            PbesKind::Instantiation(instantiation) => {
-                let arguments: Vec<DataExpression> = instantiation
-                    .arguments()
-                    .iter()
-                    .map(|argument| context.rewriter.rewrite_with(&argument, sigma))
-                    .collect();
-                PropositionalVariableInstantiation::new(instantiation.name().value(), &arguments).into()
-            }
-            PbesKind::Not(body) => optimized_not(self.instantiate(&body, sigma, context)?),
-            PbesKind::Imp(lhs, rhs) => optimized_implies(
-                self.instantiate(&lhs, sigma, context)?,
-                self.instantiate(&rhs, sigma, context)?,
-            ),
-            PbesKind::And(..) => {
-                let mut result = PbesExpression::true_constant();
-                for operand in split_and(expr) {
-                    let operand = self.instantiate(&operand, sigma, context)?;
-                    if operand.is_false() {
-                        return Ok(operand);
-                    }
-                    result = optimized_and(result, operand);
-                }
-                result
-            }
-            PbesKind::Or(..) => {
-                let mut result = PbesExpression::false_constant();
-                for operand in split_or(expr) {
-                    let operand = self.instantiate(&operand, sigma, context)?;
-                    if operand.is_true() {
-                        return Ok(operand);
-                    }
-                    result = optimized_or(result, operand);
-                }
-                result
-            }
-            PbesKind::Exists(variables, body) => {
-                self.instantiate_quantifier(true, &variables.to_vec(), &body, sigma, context)?
-            }
-            PbesKind::Forall(variables, body) => {
-                self.instantiate_quantifier(false, &variables.to_vec(), &body, sigma, context)?
-            }
+            states: Rc::new(states),
+            lowest_priority,
         })
     }
 
-    /// Eliminates `exists variables . body` (or `forall` when `is_exists` is false) by
-    /// enumerating the solutions of its data guard, and instantiating the rest of the body
-    /// for each of them.
-    fn instantiate_quantifier(
-        &self,
-        is_exists: bool,
-        variables: &[DataVariable],
-        body: &PbesExpressionRef<'_>,
-        sigma: &Extended<'_>,
-        context: &mut PbesContext,
-    ) -> Result<PbesExpression, MercError> {
-        // Split the body into the data guard and the rest: `exists v . guard && rest`, and
-        // `forall v . !guard || rest`.
-        let operands = if is_exists { split_and(body) } else { split_or(body) };
-        let mut data = Vec::new();
-        let mut rest = Vec::new();
-        for operand in operands {
-            match operand.kind() {
-                PbesKind::Data(expr) => data.push(expr.protect()),
-                PbesKind::True => data.push(DataExpression::bool_literal(true)),
-                PbesKind::False => data.push(DataExpression::bool_literal(false)),
-                _ => rest.push(operand.protect()),
+    /// Computes the vertex of `state`, and the expression whose operands are its successors.
+    fn expand(&self, context: &mut PbesContext, state: &[usize]) -> Result<(PbesVertex, PbesExpression), MercError> {
+        match &self.summands[state[0]].kind {
+            SummandKind::Equation(equation) => {
+                let arguments: Vec<DataExpression> = {
+                    let values = self.states.values.borrow();
+                    state[1..]
+                        .iter()
+                        .map(|&index| {
+                            values
+                                .get_by_index(index)
+                                .expect("a state has indices of values")
+                                .clone()
+                        })
+                        .collect()
+                };
+                let instantiation = PropositionalVariableInstantiation::new(&equation.name, &arguments);
+
+                context.environment.bindings.clear();
+                context.environment.bind(&equation.parameters, arguments);
+                let mut psi = instantiate(&equation.rhs, context)?;
+                if let Some(transform) = self.transform {
+                    psi = transform(&instantiation, psi);
+                }
+                Ok((PbesVertex::instantiation(instantiation, &psi, equation.priority), psi))
+            }
+            SummandKind::Sink(value) => Ok((PbesVertex::sink(*value), constant(*value))),
+            SummandKind::Subformula => {
+                let subformulas = self.states.subformulas.borrow();
+                let psi = subformulas
+                    .get_by_index(state[1])
+                    .expect("a state has the index of a subformula")
+                    .clone();
+                Ok((PbesVertex::subformula(&psi, self.lowest_priority), psi))
             }
         }
-        let (guard, rest) = if is_exists {
-            (optimized_conjunction(data), optimized_conjunction(rest))
-        } else {
-            (optimized_not(optimized_disjunction(data)), optimized_disjunction(rest))
-        };
+    }
+}
 
-        // The quantified variables are not free in the guard, so they shadow those of `sigma`.
-        let guard = context.rewriter.rewrite_with(&guard, &Shadowed::new(sigma, variables));
-        if guard.is_false() {
-            // No value satisfies the guard.
-            return Ok(if is_exists {
-                PbesExpression::false_constant()
+/// The constant `value`.
+fn constant(value: bool) -> PbesExpression {
+    if value {
+        PbesExpression::true_constant()
+    } else {
+        PbesExpression::false_constant()
+    }
+}
+
+/// Replaces the variables of `rhs` by their values in the environment, rewrites its data
+/// expressions to normal form, and eliminates its quantifiers.
+///
+/// The environment is the same afterwards, unless an error is returned.
+fn instantiate(rhs: &Rhs, context: &mut PbesContext) -> Result<PbesExpression, MercError> {
+    match rhs {
+        Rhs::Data(data) => {
+            let result = context.rewriter.rewrite_with(data, &context.environment);
+            if result.is_true() || result.is_false() {
+                Ok(result.into())
             } else {
-                PbesExpression::true_constant()
-            });
+                Err(format!("The data expression {data} rewrites to {result}, which is not true or false").into())
+            }
         }
-
-        let mut solutions: Vec<Vec<DataExpression>> = Vec::new();
-        let outcome = context.enumerator.enumerate_normalized(
-            &mut context.frame,
-            &mut context.rewriter,
+        Rhs::Instantiation(name, arguments) => {
+            let arguments: Vec<DataExpression> = arguments
+                .iter()
+                .map(|argument| context.rewriter.rewrite_with(argument, &context.environment))
+                .collect();
+            Ok(PropositionalVariableInstantiation::new(name, &arguments).into())
+        }
+        Rhs::Not(body) => Ok(optimized_not(instantiate(body, context)?)),
+        Rhs::Imp(lhs, rhs) => Ok(optimized_implies(
+            instantiate(lhs, context)?,
+            instantiate(rhs, context)?,
+        )),
+        Rhs::Chain(connective, operands) => {
+            let mut result = constant(*connective == PbesConnective::And);
+            for operand in operands {
+                let operand = instantiate(operand, context)?;
+                if combine(*connective, &mut result, operand).is_break() {
+                    break;
+                }
+            }
+            Ok(result)
+        }
+        Rhs::Quantifier {
+            quantifier,
             variables,
             guard,
-            |_, solution| {
-                solutions.push(solution.values().to_vec());
-                ControlFlow::<()>::Continue(())
-            },
-        );
-        match outcome {
-            Outcome::Exhausted => {}
-            Outcome::Stopped(()) => unreachable!("the consumer never stops the enumeration"),
-            Outcome::LimitReached => unreachable!("enumerate is never bounded by limits"),
-            Outcome::Undecided(expr) => {
-                return Err(format!("The guard of a quantifier rewrites to {expr}, which is not true or false").into());
-            }
-            Outcome::NotEnumerable(variable, reason) => {
-                return Err(format!("Cannot enumerate the values of {variable}: {reason:?}").into());
-            }
-        }
-
-        // `exists` is the disjunction over the solutions, `forall` the conjunction.
-        let mut result = if is_exists {
-            PbesExpression::false_constant()
-        } else {
-            PbesExpression::true_constant()
-        };
-        for values in solutions {
-            let instance = self.instantiate(&rest.copy(), &Extended::new(variables, &values, sigma), context)?;
-            result = if is_exists {
-                optimized_or(result, instance)
-            } else {
-                optimized_and(result, instance)
+            rest,
+        } => {
+            // `exists` is the disjunction over the solutions of the guard, `forall` the conjunction.
+            let connective = match quantifier {
+                Quantifier::Exists => PbesConnective::Or,
+                Quantifier::Forall => PbesConnective::And,
             };
-            // A true disjunct decides `exists`, a false conjunct decides `forall`.
-            if (is_exists && result.is_true()) || (!is_exists && result.is_false()) {
-                break;
+            let mut result = constant(connective == PbesConnective::And);
+            let scope = context.environment.bindings.len();
+            for values in solutions(variables, guard, context)? {
+                context.environment.bind(variables, values);
+                let instance = instantiate(rest, context)?;
+                context.environment.bindings.truncate(scope);
+                if combine(connective, &mut result, instance).is_break() {
+                    break;
+                }
             }
+            Ok(result)
         }
-        Ok(result)
+    }
+}
+
+/// Adds `operand` to the conjunction or disjunction `result`. Breaks when that decides it, so that
+/// the other operands do not matter.
+fn combine(connective: PbesConnective, result: &mut PbesExpression, operand: PbesExpression) -> ControlFlow<()> {
+    let previous = std::mem::replace(result, PbesExpression::true_constant());
+    let is_decided;
+    (*result, is_decided) = match connective {
+        PbesConnective::And => {
+            let combined = optimized_and(previous, operand);
+            let is_decided = combined.is_false();
+            (combined, is_decided)
+        }
+        PbesConnective::Or => {
+            let combined = optimized_or(previous, operand);
+            let is_decided = combined.is_true();
+            (combined, is_decided)
+        }
+    };
+    if is_decided {
+        ControlFlow::Break(())
+    } else {
+        ControlFlow::Continue(())
+    }
+}
+
+/// The values of `variables` for which `guard` is true in the environment.
+fn solutions(
+    variables: &[DataVariable],
+    guard: &DataExpression,
+    context: &mut PbesContext,
+) -> Result<Vec<Vec<DataExpression>>, MercError> {
+    let scope = context.environment.bindings.len();
+    context.environment.bind_free(variables);
+    let guard = context.rewriter.rewrite_with(guard, &context.environment);
+    context.environment.bindings.truncate(scope);
+
+    let mut solutions = Vec::new();
+    let outcome = context.enumerator.enumerate_normalized(
+        &mut context.frame,
+        &mut context.rewriter,
+        variables,
+        guard,
+        |_, solution| {
+            solutions.push(solution.values().to_vec());
+            ControlFlow::<()>::Continue(())
+        },
+    );
+    match outcome {
+        Outcome::Exhausted => Ok(solutions),
+        Outcome::Stopped(()) => unreachable!("the consumer never stops the enumeration"),
+        Outcome::LimitReached => unreachable!("enumerate is never bounded by limits"),
+        Outcome::Undecided(expr) => {
+            Err(format!("The guard of a quantifier rewrites to {expr}, which is not true or false").into())
+        }
+        Outcome::NotEnumerable(variable, reason) => {
+            Err(format!("Cannot enumerate the values of {variable}: {reason:?}").into())
+        }
     }
 }
 
@@ -567,45 +660,38 @@ impl LPS for PbesExplorer<'_> {
 
     fn create_context(&self) -> PbesContext {
         let used = || {
-            self.equations
-                .iter()
-                .flat_map(|equation| equation.parameters.iter().map(|parameter| parameter.name().to_string()))
+            self.summands.iter().flat_map(|summand| match &summand.kind {
+                SummandKind::Equation(equation) => equation.parameters.as_slice(),
+                SummandKind::Sink(_) | SummandKind::Subformula => &[],
+            })
         };
+        let names = || used().map(|parameter| parameter.name().to_string());
         PbesContext {
             rewriter: InnermostRewriter::with_enumerator(
                 &self.rewrite_specification,
-                Enumerator::new(self.plans.clone(), FreshVariableGenerator::new("@d", used())),
+                Enumerator::new(self.plans.clone(), FreshVariableGenerator::new("@d", names())),
             ),
-            enumerator: Enumerator::new(self.plans.clone(), FreshVariableGenerator::new("@p", used())),
+            enumerator: Enumerator::new(self.plans.clone(), FreshVariableGenerator::new("@p", names())),
             frame: EnumeratorFrame::default(),
-            vertex: None,
-            successors: Vec::new(),
-            error: None,
+            environment: Environment::default(),
+            prepared: None,
+            states: self.states.clone(),
+            successor: Vec::new(),
         }
     }
 
     fn prepare<'a>(&'a self, context: &mut PbesContext, state: &'a [usize]) -> impl Iterator<Item = usize> + 'a {
-        context.successors.clear();
-        match self.expand(context, state) {
-            Ok(vertex) => context.vertex = Some(vertex),
-            Err(error) => {
-                // Reported by the summand, since `prepare` cannot fail.
-                context.error = Some(error);
-                context.vertex = Some(PbesVertex {
-                    owner: Player::Even,
-                    priority: Priority::new(SUBFORMULA_PRIORITY),
-                    label: PbesVertexLabel::Subformula,
-                });
-            }
-        }
-        iter::once(0)
+        // An error is returned by the summand, since `prepare` cannot fail.
+        context.prepared = Some(self.expand(context, state));
+        iter::once(state[0])
     }
 
     fn state_info(&self, _state: &[usize], context: &PbesContext) -> PbesVertex {
-        context
-            .vertex
-            .clone()
-            .expect("prepare must be called before state_info")
+        match context.prepared.as_ref().expect("prepare is called before state_info") {
+            Ok((vertex, _)) => vertex.clone(),
+            // The exploration fails when it enumerates the summand, so this vertex is not used.
+            Err(_) => PbesVertex::sink(false),
+        }
     }
 }
 
@@ -614,16 +700,21 @@ impl Summand for PbesSummand {
     type Label = ();
     type Context = PbesContext;
 
+    /// Reports the operands of the expression that [LPS::prepare] computed. Chains of the same
+    /// operator are flattened, so only a change of operator introduces a subformula vertex.
     fn enumerate<F>(&self, context: &mut PbesContext, _state: &[usize], mut report: F) -> Result<(), MercError>
     where
         F: FnMut(&(), &[usize]) -> Result<(), MercError>,
     {
-        if let Some(error) = context.error.take() {
-            return Err(error);
-        }
-
-        for successor in &context.successors {
-            report(&(), successor)?;
+        let (_, psi) = context.prepared.take().expect("prepare is called before enumerate")?;
+        let operands = match psi.kind() {
+            PbesKind::And(..) => split_and(&psi.copy()),
+            PbesKind::Or(..) => split_or(&psi.copy()),
+            _ => vec![psi.copy()],
+        };
+        for operand in operands {
+            context.states.write(&operand, &mut context.successor)?;
+            report(&(), &context.successor)?;
         }
         Ok(())
     }
@@ -670,11 +761,11 @@ fn check_normalised(pbes: &Pbes) -> Result<(), MercError> {
 /// Assigns every equation a priority from its alternation depth, so that the
 /// first equation has the highest priority, a `nu` equation an even and a `mu`
 /// equation an odd one, as in `merc-pbes`.
-fn compute_priorities(is_mu: &[bool]) -> Vec<usize> {
-    let mut depths = Vec::with_capacity(is_mu.len());
+fn compute_priorities(equations: &[PbesEquation]) -> Vec<usize> {
+    let mut depths = Vec::with_capacity(equations.len());
     let mut depth: usize = 0;
-    for (index, &mu) in is_mu.iter().enumerate() {
-        if index > 0 && mu != is_mu[index - 1] {
+    for (index, equation) in equations.iter().enumerate() {
+        if index > 0 && equation.symbol != equations[index - 1].symbol {
             depth += 1;
         }
         depths.push(depth);
@@ -682,7 +773,11 @@ fn compute_priorities(is_mu: &[bool]) -> Vec<usize> {
 
     // The outermost equation gets the highest priority, shifted by one if its parity does not
     // match its fixpoint symbol.
-    let shift = usize::from(is_mu.first().is_some_and(|&mu| mu == depth.is_multiple_of(2)));
+    let shift = usize::from(
+        equations
+            .first()
+            .is_some_and(|equation| (equation.symbol == FixpointSymbol::Mu) == depth.is_multiple_of(2)),
+    );
     depths.iter().map(|&depth_of| depth - depth_of + shift).collect()
 }
 
@@ -742,16 +837,33 @@ pub fn explore_pbes(
 
 #[cfg(test)]
 mod tests {
+    use crate::FixpointSymbol;
+    use crate::PbesEquation;
+    use crate::PbesExpression;
+    use crate::PropositionalVariable;
+
     use super::compute_priorities;
 
     #[test]
     fn test_compute_priorities() {
-        // nu X; mu Y; mu Z; nu W
-        assert_eq!(compute_priorities(&[false, true, true, false]), [2, 1, 1, 0]);
-        // mu X; nu Y
-        assert_eq!(compute_priorities(&[true, false]), [1, 0]);
-        // mu X
-        assert_eq!(compute_priorities(&[true]), [1]);
-        assert!(compute_priorities(&[]).is_empty());
+        let priorities = |symbols: &[FixpointSymbol]| {
+            let equations: Vec<PbesEquation> = symbols
+                .iter()
+                .map(|&symbol| {
+                    PbesEquation::new(
+                        symbol,
+                        PropositionalVariable::new("X", &[]),
+                        PbesExpression::true_constant(),
+                    )
+                })
+                .collect();
+            compute_priorities(&equations)
+        };
+
+        let (mu, nu) = (FixpointSymbol::Mu, FixpointSymbol::Nu);
+        assert_eq!(priorities(&[nu, mu, mu, nu]), [2, 1, 1, 0]);
+        assert_eq!(priorities(&[mu, nu]), [1, 0]);
+        assert_eq!(priorities(&[mu]), [1]);
+        assert!(priorities(&[]).is_empty());
     }
 }
