@@ -21,5 +21,11 @@ criterion.workspace = true
 name = "benchmarks_vpg"
 harness = false
 
+# A separate target, because criterion runs the setup of every group of a target even when a
+# filter skips its measurements.
+[[bench]]
+name = "solve_benchmarks"
+harness = false
+
 [lints]
 workspace = true

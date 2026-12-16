@@ -6,6 +6,7 @@ use rand::rngs::StdRng;
 
 use benchmarks_vpg::AttractorCase;
 use benchmarks_vpg::generate_attractor_case;
+use benchmarks_vpg::generate_local_attractor_case;
 use benchmarks_vpg::silent_attractor_progress;
 use merc_symbolic::LDD_CACHE_CAPACITY;
 use merc_symbolic::LDD_NODE_CAPACITY;
@@ -16,8 +17,8 @@ use merc_symbolic::ldd_len;
 /// games.
 const SEED: u64 = 0xa771_1eaf_5ac7_0125;
 
-/// Times both attractor variants on `case`, reporting the resulting attractor set's cardinality
-/// and diagram node count once (untimed, since both variants converge to the same set — see the
+/// Times the attractor variants on `case`, reporting the resulting attractor set's cardinality
+/// and diagram node count once (untimed, since all variants converge to the same set — see the
 /// module doc comment) before the timed comparison.
 fn bench_attractor(
     group: &mut criterion::BenchmarkGroup<'_, criterion::measurement::WallTime>,
@@ -30,7 +31,7 @@ fn bench_attractor(
 
     let (z, _) = case
         .game
-        .attractor(case.alpha, &case.u, v, &vplayer, None, None, &progress)
+        .attractor_frontier(case.alpha, &case.u, v, &vplayer, None, &progress)
         .unwrap();
     let mut len_cache = LddLenCache::default();
     eprintln!(
@@ -43,7 +44,23 @@ fn bench_attractor(
     group.bench_function(BenchmarkId::new("todo", parameter), |b| {
         b.iter(|| {
             case.game
-                .attractor(case.alpha, &case.u, v, &vplayer, None, None, &progress)
+                .attractor_frontier(case.alpha, &case.u, v, &vplayer, None, &progress)
+                .unwrap()
+        });
+    });
+
+    group.bench_function(BenchmarkId::new("chaining", parameter), |b| {
+        b.iter(|| {
+            case.game
+                .attractor_chaining(case.alpha, &case.u, v, &vplayer, None, &progress)
+                .unwrap()
+        });
+    });
+
+    group.bench_function(BenchmarkId::new("saturation", parameter), |b| {
+        b.iter(|| {
+            case.game
+                .attractor_saturation(case.alpha, &case.u, v, &vplayer, None, &progress)
                 .unwrap()
         });
     });
@@ -51,7 +68,7 @@ fn bench_attractor(
     group.bench_function(BenchmarkId::new("naive", parameter), |b| {
         b.iter(|| {
             case.game
-                .attractor_naive(case.alpha, &case.u, v, &vplayer, None, None, &progress)
+                .attractor_naive(case.alpha, &case.u, v, &vplayer, None, &progress)
                 .unwrap()
         });
     });
@@ -166,6 +183,21 @@ pub fn bench_attractor_vs_num_groups(c: &mut Criterion) {
         )
         .unwrap();
         bench_attractor(&mut group, num_groups, &case);
+    }
+
+    group.finish();
+}
+
+/// Sweeps the number of positions of [`benchmarks_vpg::generate_local_attractor_case`], whose groups
+/// are local, which is where saturation differs from a fixed point over the whole set.
+pub fn bench_attractor_local_groups(c: &mut Criterion) {
+    let mut rng = StdRng::seed_from_u64(SEED);
+    let mut group = c.benchmark_group("attractor_local_groups");
+
+    for width in [4, 6, 8] {
+        let manager = oxidd::ldd::new_manager(LDD_NODE_CAPACITY, LDD_CACHE_CAPACITY, 1);
+        let case = generate_local_attractor_case(&manager, &mut rng, width, 4).unwrap();
+        bench_attractor(&mut group, width, &case);
     }
 
     group.finish();

@@ -11,6 +11,7 @@ criterion_group!(
         attractor_benchmarks::bench_attractor_vs_out_degree,
         attractor_benchmarks::bench_attractor_vs_num_priorities,
         attractor_benchmarks::bench_attractor_vs_num_groups,
+        attractor_benchmarks::bench_attractor_local_groups,
         attractor_benchmarks::bench_attractor_vs_threads,
         attractor_benchmarks::bench_attractor_vs_capacity,
 );
