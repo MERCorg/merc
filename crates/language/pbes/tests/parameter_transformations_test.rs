@@ -925,6 +925,35 @@ fn test_random_instantiated_global_variable_keeps_the_solution() {
     });
 }
 
+/// In `X0(a) = val(a) && (exists b . X0(b)) && X0(c)` with the global variables `a`, `b` and `c`, only
+/// `c` is free: the parameter and the quantified variable shadow the other two.
+#[test]
+#[cfg_attr(miri, ignore)] // Too slow under miri.
+fn test_parameter_shadows_global_variable() {
+    let (a, b, c) = (variable(0), variable(1), variable(2));
+    let x = |argument: DataExpression| instantiation("X0", &[argument]);
+    let formula = |c: DataExpression| {
+        let quantified = PbesExpression::exists(std::slice::from_ref(&b), &x(b.clone().into()));
+        let data = PbesExpression::from(DataExpression::from(a.clone()));
+        PbesExpression::and(&PbesExpression::and(&data, &quantified), &x(c))
+    };
+    let value = DataExpression::bool_literal(true);
+    let mut input = pbes(
+        vec![equation(
+            FixpointSymbol::Nu,
+            "X0",
+            std::slice::from_ref(&a),
+            formula(c.clone().into()),
+        )],
+        std::slice::from_ref(&value),
+    );
+    input.global_variables = vec![a.clone(), b.clone(), c.clone()];
+
+    let mut system = IndexedPbes::new(input).expect("The PBES is well formed");
+    instantiate_global_variables(&mut system, |_| Some(value.clone())).expect("Bool has a value");
+    assert_eq!(system.into_pbes().equations[0].formula, formula(value));
+}
+
 /// `X0(b, c) = X1(b) && (X1(c) && X0(c, b))` and `X1(d) = val(d)`: the closure sees every parameter
 /// once, in order, however often its equation is instantiated, and the parameters that it rejects
 /// disappear from the declarations and from all instantiations.
