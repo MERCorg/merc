@@ -1,5 +1,6 @@
 use std::cell::RefCell;
 use std::collections::HashMap;
+use std::collections::HashSet;
 use std::hash::Hash;
 use std::iter;
 use std::ops::ControlFlow;
@@ -9,7 +10,6 @@ use merc_data::DataExpression;
 use merc_data::DataExpressionRef;
 use merc_data::DataVariable;
 use merc_data::DataVariableRef;
-use merc_data::RepresentativeGenerator;
 use merc_enumerate::EnumerationPlans;
 use merc_enumerate::Enumerator;
 use merc_enumerate::EnumeratorFrame;
@@ -23,12 +23,13 @@ use merc_explore::explore;
 use merc_sabre::InnermostRewriter;
 use merc_sabre::RewriteEngine;
 use merc_sabre::RewriteSpecification;
+use merc_sabre::utilities::EmptySubstitution;
 use merc_sabre::utilities::RewriteSubstitution;
 use merc_sabre::utilities::Shadowed;
 use merc_sabre::utilities::SliceSubstitution;
-use merc_sabre::utilities::VecSubstitution;
 use merc_utilities::Boolean;
 use merc_utilities::MercError;
+use merc_utilities::TermTraverse;
 use merc_utilities::Timing;
 use merc_utilities::optimized_and;
 use merc_utilities::optimized_conjunction;
@@ -43,14 +44,12 @@ use merc_vpg::Priority;
 use merc_vpg::VertexIndex;
 
 use crate::FixpointSymbol;
+use crate::IndexedPbes;
 use crate::Pbes;
 use crate::PbesExpression;
 use crate::PbesExpressionRef;
 use crate::PbesKind;
 use crate::PropositionalVariableInstantiation;
-use crate::one_point_rule_rewrite;
-use crate::quantifiers_inside;
-use crate::simplify_pbes;
 use crate::split_and;
 use crate::split_or;
 
@@ -166,19 +165,18 @@ struct Equation {
 /// edge of the game; the vertex information is the [PbesVertex] of
 /// [LPS::state_info].
 ///
-/// Every global variable is instantiated with a representative of its sort. The
-/// right-hand side of an instantiation is instantiated with the innermost
-/// rewriter, and its quantifiers are eliminated by enumerating the solutions of
-/// their data guard: the data conjuncts of the body of an `exists`, or the
-/// negated data disjuncts of the body of a `forall`. The quantified variables
-/// that the guard fixes to a single value are eliminated beforehand, see
-/// [one_point_rule_rewrite], and the others are put in the order of
-/// [EnumerationPlans::order_for_enumeration].
+/// The right-hand side of an instantiation is instantiated with the innermost rewriter, and its
+/// quantifiers are eliminated by enumerating the solutions of their data guard: the data conjuncts
+/// of the body of an `exists`, or the negated data disjuncts of the body of a `forall`. The
+/// variables are enumerated in the order in which the quantifier lists them.
 ///
 /// # Preconditions
 ///
-/// Every guard that is reached has finitely many solutions; otherwise the
-/// exploration does not terminate.
+/// - The data specification is complete, see [Pbes::complete_data_specification].
+/// - Every guard that is reached has finitely many solutions; otherwise the exploration does not
+///   terminate. Nothing is done to restrict the guards: apply [preprocess](crate::preprocess) first.
+///
+/// The other preconditions are checked by [PbesExplorer::new].
 ///
 /// Interned values are shared through `&self`, so the explorer is not `Sync`
 /// and only supports sequential exploration.
@@ -186,8 +184,6 @@ pub struct PbesExplorer<'a> {
     equations: Vec<Equation>,
     index_of: HashMap<String, usize>,
     initial_state: Vec<usize>,
-    /// Every global variable and the representative of its sort, in normal form.
-    globals: VecSubstitution,
     rewrite_specification: RewriteSpecification,
     plans: Rc<EnumerationPlans>,
     transform: Option<RhsTransform<'a>>,
@@ -221,21 +217,23 @@ impl<'a> PbesExplorer<'a> {
     /// before it is turned into vertices; at that point it is closed and has no
     /// quantifiers.
     ///
-    /// The PBES must be normalised: no `!` or `=>` may remain at the PBES level
-    /// after instantiation.
-    ///
     /// # Errors
     ///
-    /// Fails when the sort of a global variable has no representative, or when
-    /// the initial instantiation cannot be instantiated.
+    /// Fails when:
+    ///
+    /// - `pbes` has global variables;
+    /// - two equations define the same propositional variable, or an instantiation does not match an
+    ///   equation (see [IndexedPbes::new]);
+    /// - an instantiation occurs under a `!` or on the left of a `=>`, even if the solution is
+    ///   well defined since it occurs under an even number of them;
+    /// - the initial instantiation cannot be instantiated.
     pub fn new(pbes: &Pbes, transform: Option<RhsTransform<'a>>) -> Result<Self, MercError> {
-        // Simplifying the quantifiers removes the variables that do not occur in their bodies, and
-        // moves the operands that do not use them out of the quantifiers. This keeps every
-        // enumeration in [PbesExplorer::instantiate_quantifier] to the variables that it needs; an
-        // unused variable over an infinite sort would otherwise be enumerated forever.
-        let pbes = quantifiers_inside(&simplify_pbes(pbes));
-        let rewrite_specification = RewriteSpecification::from_data_specification(&pbes.data_specification);
-        let pbes = &one_point_rule_rewrite(&pbes, &mut InnermostRewriter::new(&rewrite_specification));
+        if let Some(variable) = pbes.global_variables.first() {
+            return Err(format!("The global variable {variable} must be instantiated before the exploration").into());
+        }
+        let pbes = &IndexedPbes::new(pbes.clone())?.into_pbes();
+        check_normalised(pbes)?;
+
         let is_mu: Vec<bool> = pbes
             .equations
             .iter()
@@ -264,8 +262,7 @@ impl<'a> PbesExplorer<'a> {
             equations,
             index_of,
             initial_state: Vec::new(),
-            globals: VecSubstitution::default(),
-            rewrite_specification,
+            rewrite_specification: RewriteSpecification::from_data_specification(&pbes.data_specification),
             plans: Rc::new(EnumerationPlans::build(&pbes.data_specification)),
             transform,
             values: RefCell::new(Interner::new()),
@@ -274,20 +271,10 @@ impl<'a> PbesExplorer<'a> {
         };
 
         let mut context = explorer.create_context();
-        let mut generator = RepresentativeGenerator::new(&pbes.data_specification);
-        for variable in &pbes.global_variables {
-            let value = generator.representative(&variable.sort().protect()).ok_or_else(|| {
-                format!("Cannot instantiate the global variable {variable}: its sort has no representative")
-            })?;
-            explorer
-                .globals
-                .push(variable.clone(), context.rewriter.rewrite(&value));
-        }
-
         let initial: PbesExpression = pbes.initial_state.clone().into();
         let initial = explorer.instantiate(
             &initial.copy(),
-            &Extended::new(&[], &[], &explorer.globals),
+            &Extended::new(&[], &[], &EmptySubstitution),
             &mut context,
         )?;
         explorer.initial_state = explorer.target(&initial)?;
@@ -317,8 +304,7 @@ impl<'a> PbesExplorer<'a> {
             drop(values);
             let instantiation = PropositionalVariableInstantiation::new(&equation.name, &arguments);
 
-            // The parameters shadow the global variables of the same name.
-            let sigma = Extended::new(&equation.parameters, &arguments, &self.globals);
+            let sigma = Extended::new(&equation.parameters, &arguments, &EmptySubstitution);
             let mut psi = self.instantiate(&equation.formula.copy(), &sigma, context)?;
             if let Some(transform) = self.transform {
                 psi = transform(&instantiation, psi);
@@ -401,10 +387,9 @@ impl<'a> PbesExplorer<'a> {
                 self.subformulas.borrow_mut().intern(expr.clone()),
             ]),
             PbesKind::Data(data) => Err(format!("The data expression {data} does not rewrite to true or false").into()),
-            PbesKind::Not(_) | PbesKind::Imp(..) => Err(format!(
-                "The expression {expr} is not normalised: negation and implication are not supported"
-            )
-            .into()),
+            PbesKind::Not(_) | PbesKind::Imp(..) => {
+                unreachable!("the operand of a negation is closed data, so it is replaced by a constant")
+            }
             PbesKind::Forall(..) | PbesKind::Exists(..) => {
                 unreachable!("instantiation eliminates every quantifier")
             }
@@ -519,13 +504,11 @@ impl<'a> PbesExplorer<'a> {
             });
         }
 
-        let mut variables = variables.to_vec();
-        self.plans.order_for_enumeration(&mut variables);
         let mut solutions: Vec<Vec<DataExpression>> = Vec::new();
         let outcome = context.enumerator.enumerate_normalized(
             &mut context.frame,
             &mut context.rewriter,
-            &variables,
+            variables,
             guard,
             |_, solution| {
                 solutions.push(solution.values().to_vec());
@@ -551,7 +534,7 @@ impl<'a> PbesExplorer<'a> {
             PbesExpression::true_constant()
         };
         for values in solutions {
-            let instance = self.instantiate(&rest.copy(), &Extended::new(&variables, &values, sigma), context)?;
+            let instance = self.instantiate(&rest.copy(), &Extended::new(variables, &values, sigma), context)?;
             result = if is_exists {
                 optimized_or(result, instance)
             } else {
@@ -652,6 +635,36 @@ impl Summand for PbesSummand {
     fn effect(&self) -> StateEffect<'_> {
         StateEffect::Opaque
     }
+}
+
+/// Checks that no instantiation of `pbes` occurs under a `!` or on the left of a `=>`.
+fn check_normalised(pbes: &Pbes) -> Result<(), MercError> {
+    let mut visited = HashSet::new();
+    let mut visited_negated = HashSet::new();
+    for equation in &pbes.equations {
+        let negated = equation.formula.copy().visit_distinct(&mut visited, |_, kind| {
+            let operand = match kind {
+                PbesKind::Not(body) => body,
+                PbesKind::Imp(lhs, _) => lhs,
+                _ => return ControlFlow::Continue(()),
+            };
+            let found = operand
+                .clone()
+                .visit_distinct(&mut visited_negated, |_, kind| match kind {
+                    PbesKind::Instantiation(instantiation) => ControlFlow::Break(instantiation.to_string()),
+                    _ => ControlFlow::Continue(()),
+                });
+            found.map_or(ControlFlow::Continue(()), ControlFlow::Break)
+        });
+        if let Some(instantiation) = negated {
+            return Err(format!(
+                "The equation of {} is not normalised: {instantiation} occurs under a negation or on the left of an implication",
+                equation.variable.name()
+            )
+            .into());
+        }
+    }
+    Ok(())
 }
 
 /// Assigns every equation a priority from its alternation depth, so that the

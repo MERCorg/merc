@@ -15,9 +15,12 @@ use merc_pbes::PbesVertexLabel;
 use merc_pbes::PropositionalVariable;
 use merc_pbes::PropositionalVariableInstantiation;
 use merc_pbes::explore_pbes;
+use merc_pbes::preprocess;
 use merc_syntax::Quantifier;
+use merc_syntax::SourceMap;
 use merc_syntax::UntypedDataSpecification;
 use merc_typecheck::DataSpecification;
+use merc_typecheck::NumberEncoding;
 use merc_utilities::MercError;
 use merc_utilities::Timing;
 use merc_utilities::optimized_conjunction;
@@ -25,8 +28,14 @@ use merc_vpg::PG;
 use merc_vpg::Player;
 use merc_vpg::solve_zielonka;
 
+/// Preprocesses and explores `pbes`.
 fn explore(pbes: &Pbes) -> Result<PbesGame, MercError> {
-    explore_pbes(pbes, None, ExplorationStrategy::Bfs, &Timing::new())
+    explore_pbes(
+        &preprocess(pbes.clone())?,
+        None,
+        ExplorationStrategy::Bfs,
+        &Timing::new(),
+    )
 }
 
 /// The winner of the initial vertex of `game`.
@@ -39,10 +48,28 @@ fn solve(game: &PbesGame) -> Player {
     }
 }
 
-/// Lowers the data specification `source`.
+/// The user defined part of the data specification `source`, which has no constructors: this is what
+/// a `.pbes` file stores.
 fn data_specification(source: &str) -> Mcrl2DataSpecification {
     let untyped = UntypedDataSpecification::parse(source).unwrap();
-    lower_data_specification(&DataSpecification::from_untyped(untyped).unwrap())
+    let maps = untyped.map_declarations.len();
+    let equations = untyped
+        .equation_declarations
+        .iter()
+        .map(|group| group.equations.len())
+        .sum();
+    let typed =
+        DataSpecification::from_untyped_with(untyped, NumberEncoding::MachineWord, &mut SourceMap::new()).unwrap();
+
+    // Lowering places the declarations of the user before the system defined ones.
+    let complete = lower_data_specification(&typed);
+    Mcrl2DataSpecification::new(
+        complete.sorts().to_vec(),
+        complete.aliases().to_vec(),
+        Vec::new(),
+        complete.mappings()[..maps].to_vec(),
+        complete.equations()[..equations].to_vec(),
+    )
 }
 
 /// A data specification that defines the data parts of [example] as maps.
@@ -344,4 +371,102 @@ fn test_one_point_rule_with_dependent_value() {
         assert_eq!(instantiations(&left).len(), 4, "X, and Y for 0, 1 and 2");
         assert_eq!(instantiations(&left), instantiations(&right), "for {quantifier:?}");
     }
+}
+
+/// `mu X = exists n: Nat . exists m: Nat . bounded(n, m) && Y(n, m)`, with `bounded(n, m) = n + m < 3`:
+/// only the combination of both variables is bounded, so the quantifiers have to be merged to
+/// enumerate them. `Y(n, m) = is_two(n)` holds for `n = 2` and `m = 0`.
+#[test]
+#[cfg_attr(miri, ignore)] // Rewriting is too slow under miri
+fn test_nested_quantifiers_are_enumerated_together() {
+    let data = data_specification(
+        "
+        map bounded: Nat # Nat -> Bool;
+            is_two: Nat -> Bool;
+        var n, m: Nat;
+        eqn bounded(n, m) = n + m < 3;
+            is_two(n) = n == 2;
+    ",
+    );
+    let variables = [nat("n"), nat("m")];
+    let values = variables.clone().map(DataExpression::from);
+    let body = PbesExpression::and(&apply(&data, "bounded", &values).into(), &instantiation("Y", &values));
+    let x = PbesExpression::exists(&variables[..1], &PbesExpression::exists(&variables[1..], &body));
+    let is_two = apply(&data, "is_two", &values[..1]);
+    let pbes = Pbes::new(
+        data,
+        Vec::new(),
+        vec![
+            PbesEquation::new(FixpointSymbol::Mu, PropositionalVariable::new("X", &[]), x),
+            PbesEquation::new(
+                FixpointSymbol::Nu,
+                PropositionalVariable::new("Y", &variables),
+                is_two.into(),
+            ),
+        ],
+        PropositionalVariableInstantiation::new("X", &[]),
+    );
+
+    let game = explore(&pbes).unwrap();
+    assert_eq!(solve(&game), Player::Even);
+    assert_eq!(
+        instantiations(&game).len(),
+        7,
+        "X, and Y for the six pairs with a sum below 3"
+    );
+}
+
+/// The explorer rejects a PBES with global variables, with equations and instantiations that do
+/// not match, or with an instantiation that occurs negated.
+#[test]
+#[cfg_attr(miri, ignore)] // Building the rewriter is too slow under miri
+fn test_unsupported_pbes_is_rejected() {
+    let x = instantiation("X", &[]);
+    let value = DataExpression::bool_literal(true);
+    let data: PbesExpression = value.clone().into();
+    let equation = |formula: &PbesExpression| {
+        PbesEquation::new(
+            FixpointSymbol::Nu,
+            PropositionalVariable::new("X", &[]),
+            formula.clone(),
+        )
+    };
+    let pbes = |global_variables: Vec<DataVariable>, equations: Vec<PbesEquation>| {
+        Pbes::new(
+            Mcrl2DataSpecification::default(),
+            global_variables,
+            equations,
+            PropositionalVariableInstantiation::new("X", &[]),
+        )
+    };
+
+    for (pbes, expected) in [
+        (pbes(vec![nat("g")], vec![equation(&x)]), "global variable"),
+        (pbes(Vec::new(), vec![equation(&x), equation(&x)]), "two equations"),
+        (
+            pbes(Vec::new(), vec![equation(&instantiation("Y", &[]))]),
+            "no equation",
+        ),
+        (
+            pbes(Vec::new(), vec![equation(&instantiation("X", &[value]))]),
+            "0 parameters",
+        ),
+        (
+            pbes(Vec::new(), vec![equation(&PbesExpression::not(&x))]),
+            "not normalised",
+        ),
+        (
+            pbes(Vec::new(), vec![equation(&PbesExpression::imp(&x, &data))]),
+            "not normalised",
+        ),
+    ] {
+        let error = explore_pbes(&pbes, None, ExplorationStrategy::Bfs, &Timing::new())
+            .err()
+            .unwrap_or_else(|| panic!("{pbes} is accepted"))
+            .to_string();
+        assert!(error.contains(expected), "{error:?} for {pbes}");
+    }
+
+    let allowed = equation(&PbesExpression::imp(&PbesExpression::not(&data), &x));
+    explore(&pbes(Vec::new(), vec![allowed])).expect("an instantiation on the right of an implication is allowed");
 }
