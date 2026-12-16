@@ -24,6 +24,7 @@ use std::process::Command;
 use std::rc::Rc;
 
 use merc_data::DataApplication;
+use merc_data::DataEquation;
 use merc_data::DataExpression;
 use merc_data::DataFunctionSymbol;
 use merc_data::DataVariable;
@@ -38,6 +39,7 @@ use merc_equations::eliminate_constant_parameters;
 use merc_equations::instantiate_global_variables;
 use merc_equations::remove_unused_global_variables;
 use merc_equations::remove_unused_parameters;
+use merc_explore::ExplorationStrategy;
 use merc_io::temp_dir;
 use merc_io::traced_command;
 use merc_pbes::FixpointSymbol;
@@ -50,6 +52,7 @@ use merc_pbes::PbesKind;
 use merc_pbes::PbesWellTypedError;
 use merc_pbes::PropositionalVariable;
 use merc_pbes::PropositionalVariableInstantiation;
+use merc_pbes::explore_pbes;
 use merc_pbes::fold_pbes_expr;
 use merc_pbes::is_simple_expression;
 use merc_pbes::is_srf;
@@ -67,7 +70,11 @@ use merc_sabre::RewriteEngine;
 use merc_sabre::RewriteSpecification;
 use merc_sabre::utilities::VecSubstitution;
 use merc_utilities::TermTraverse;
+use merc_utilities::Timing;
 use merc_utilities::random_test;
+use merc_vpg::PG;
+use merc_vpg::Player;
+use merc_vpg::solve_zielonka;
 use rand::Rng;
 use rand::RngExt;
 use rand::seq::IndexedRandom;
@@ -309,22 +316,28 @@ impl Instances {
     }
 }
 
-/// A rewriter for the Boolean operations that [random_data] uses. Completing the data
-/// specification and building the rewriter dominates the time of a test, so it is done once.
-fn bool_rewriter() -> InnermostRewriter {
+/// The complete data specification for the Boolean operations that [random_data] uses.
+fn bool_data_specification() -> Mcrl2DataSpecification {
     let a = DataExpression::from(variable(0));
     let operations = DataExpression::equal(
         &SortExpression::bool(),
         &DataExpression::and(&a, &DataExpression::negation(&a)),
         &DataExpression::or(&a, &a),
     );
-    let data = pbes(
+    pbes(
         vec![equation(FixpointSymbol::Nu, "X0", &[variable(0)], operations.into())],
         &[DataExpression::bool_literal(true)],
     )
     .complete_data_specification()
-    .expect("The data specification of Booleans is complete");
-    InnermostRewriter::new(&RewriteSpecification::from_data_specification(&data))
+    .expect("The data specification of Booleans is complete")
+}
+
+/// A rewriter for [bool_data_specification]. Completing the data specification and building the
+/// rewriter dominates the time of a test, so it is done once.
+fn bool_rewriter() -> InnermostRewriter {
+    InnermostRewriter::new(&RewriteSpecification::from_data_specification(
+        &bool_data_specification(),
+    ))
 }
 
 /// The solution of the initial instantiation of `pbes`, which [random_pbes] generates or a
@@ -550,6 +563,54 @@ fn test_random_quantifier_transformations_keep_the_solution() {
     });
 }
 
+/// The winner of the parity game of a PBES is its solution, with and without the transformations
+/// that [preprocess](merc_pbes::preprocess) applies to the quantifiers.
+#[test]
+#[cfg_attr(miri, ignore)] // Too slow under miri.
+fn test_random_exploration_agrees_with_the_solution() {
+    let mut rewriter = bool_rewriter();
+
+    // The explorer builds its own rewriter, so only keep the equations over Booleans.
+    let complete = bool_data_specification();
+    let bool_sort = SortExpression::bool();
+    let is_bool = |equation: &DataEquation| {
+        equation
+            .variables()
+            .iter()
+            .all(|variable| variable.sort() == bool_sort.copy())
+    };
+    let data_specification = Mcrl2DataSpecification::new(
+        Vec::new(),
+        Vec::new(),
+        complete.constructors().to_vec(),
+        complete.mappings().to_vec(),
+        complete
+            .equations()
+            .iter()
+            .filter(|equation| is_bool(equation))
+            .cloned()
+            .collect(),
+    );
+
+    random_test(200, |rng| {
+        let mut input = random_pbes(rng, false);
+        input.data_specification = data_specification.clone();
+        let expected = solution(&input, &mut rewriter);
+        let inside = quantifiers_inside(&simplify_pbes(&input));
+        let transformed = order_quantified_variables(&one_point_rule_rewrite(&inside, &mut rewriter));
+        for pbes in [&input, &transformed] {
+            let game = explore_pbes(pbes, None, ExplorationStrategy::Bfs, &Timing::new())
+                .unwrap_or_else(|error| panic!("{error}, for\n{pbes}"));
+            let (winning, _) = solve_zielonka(&game, false);
+            assert_eq!(
+                winning[Player::Even.to_index()][*game.initial_vertex()],
+                expected,
+                "the game of\n{pbes}\nhas another solution than\n{input}"
+            );
+        }
+    });
+}
+
 /// `exists a, b . a == b && X0(b, a)` and `forall a, b . !(a == b) || X0(b, a)` both become a
 /// quantifier over one variable, and with the conjunct or disjunct that fixes `b` as well, none
 /// is left.
@@ -579,6 +640,29 @@ fn test_one_point_rule_eliminates_variables() {
             assert_eq!(quantified_variables(&result), remaining, "for {input}\ninto {result}");
         }
     }
+}
+
+/// `exists a . a == b && X0(a) && (forall a . X0(a))` becomes `X0(b) && (forall a . X0(a))`: the
+/// value of the outer `a` is not used for the inner one.
+#[test]
+#[cfg_attr(miri, ignore)] // Too slow under miri.
+fn test_one_point_rule_respects_shadowing() {
+    let (a, b) = (variable(0), variable(1));
+    let x = |variable: &DataVariable| instantiation("X0", &[variable.clone().into()]);
+    let inner = PbesExpression::forall(std::slice::from_ref(&a), &x(&a));
+    let guard = DataExpression::equal(&SortExpression::bool(), &a.clone().into(), &b.clone().into());
+    let body = PbesExpression::and(&PbesExpression::and(&guard.into(), &x(&a)), &inner);
+    let input = pbes(
+        vec![equation(
+            FixpointSymbol::Nu,
+            "X0",
+            std::slice::from_ref(&b),
+            PbesExpression::exists(std::slice::from_ref(&a), &body),
+        )],
+        &[DataExpression::bool_literal(true)],
+    );
+    let result = one_point_rule_rewrite(&input, &mut bool_rewriter());
+    assert_eq!(result.equations[0].formula, PbesExpression::and(&x(&b), &inner));
 }
 
 /// `exists a . a == b && (forall b . X0(a, b))`: replacing `a` by `b` would capture it, so the

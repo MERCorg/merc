@@ -64,6 +64,7 @@ pub use transformations::one_point_rule_rewrite;
 pub use transformations::order_quantified_variables;
 pub use transformations::pbes_to_pre_srf;
 pub use transformations::pbes_to_srf;
+pub use transformations::preprocess;
 pub use transformations::quantifiers_inside;
 pub use transformations::replace_instantiations;
 pub use transformations::simplify;
