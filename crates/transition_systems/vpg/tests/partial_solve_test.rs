@@ -5,13 +5,16 @@ use merc_io::DumpFiles;
 use merc_symbolic::LddBackend;
 use merc_utilities::random_test;
 
+use merc_vpg::AttractorAlgorithm;
 use merc_vpg::AttractorProgress;
 use merc_vpg::ExtendedParityGame;
+use merc_vpg::LayeredStrategy;
 use merc_vpg::PG;
 use merc_vpg::ParityGameBuilder;
 use merc_vpg::Player;
 use merc_vpg::Priority;
 use merc_vpg::RecursionProgress;
+use merc_vpg::SymbolicParityGame;
 use merc_vpg::SymbolicSolution;
 use merc_vpg::VertexIndex;
 use merc_vpg::detect_fatal_attractors;
@@ -22,7 +25,9 @@ use merc_vpg::detect_solitair_cycles;
 use merc_vpg::detect_solitair_cycles_within_safe_vertices;
 use merc_vpg::encode_parity_game;
 use merc_vpg::partial_solve;
+use merc_vpg::random_local_parity_game;
 use merc_vpg::random_parity_game;
+use merc_vpg::solve_symbolic_zielonka;
 use merc_vpg::solve_zielonka;
 use merc_vpg::write_pg;
 
@@ -35,6 +40,26 @@ fn silent_attractor_progress() -> AttractorProgress {
 /// See [`silent_attractor_progress`].
 fn silent_recursion_progress() -> RecursionProgress {
     RecursionProgress::new(|_| {}, 3600)
+}
+
+/// Returns one of the attractor algorithms, uniformly.
+fn random_algorithm(rng: &mut impl RngExt) -> AttractorAlgorithm {
+    [
+        AttractorAlgorithm::Frontier,
+        AttractorAlgorithm::Chaining,
+        AttractorAlgorithm::Saturation,
+    ][rng.random_range(0..3)]
+}
+
+/// Returns the union of the singletons of `singletons`, each kept with probability `p`.
+fn random_subset<B: LddBackend>(manager: &B, singletons: &[B::Ldd], rng: &mut impl RngExt, p: f64) -> B::Ldd {
+    let mut subset = manager.empty_set();
+    for singleton in singletons {
+        if rng.random_bool(p) {
+            subset = manager.union(&subset, singleton).unwrap();
+        }
+    }
+    subset
 }
 
 /// Cross-checks [`partial_solve`] against the explicit [`solve_zielonka`] for *soundness* on
@@ -139,7 +164,7 @@ fn check_cycle_detectors_are_sound<B: LddBackend>(manager: &B) {
         let forced_safe =
             detect_forced_cycles(&epg, &incomplete, fresh_solution(), &silent_attractor_progress()).unwrap();
         let fatal_safe =
-            detect_fatal_attractors(&epg, &incomplete, &empty, &empty, &silent_attractor_progress()).unwrap();
+            detect_fatal_attractors(&epg, &incomplete, fresh_solution(), &silent_attractor_progress()).unwrap();
 
         // "within_safe_vertices" mode: restricts the search up front to `safe_vertices`.
         let solitair_restricted = detect_solitair_cycles_within_safe_vertices(
@@ -159,8 +184,7 @@ fn check_cycle_detectors_are_sound<B: LddBackend>(manager: &B) {
         let fatal_restricted = detect_fatal_attractors_within_safe_vertices(
             &epg,
             &incomplete,
-            &empty,
-            &empty,
+            fresh_solution(),
             &silent_attractor_progress(),
         )
         .unwrap();
@@ -184,7 +208,7 @@ fn check_cycle_detectors_are_sound<B: LddBackend>(manager: &B) {
                     assert_eq!(winner, expected_winner(*v), "forced: vertex {v}, mode={label}");
                 }
                 for player in [Player::Even, Player::Odd] {
-                    if manager.contains(&fatal[player.to_index()], &cubes[*v]) {
+                    if manager.contains(&fatal.winning[player.to_index()], &cubes[*v]) {
                         assert_eq!(player, expected_winner(*v), "fatal: vertex {v}, mode={label}");
                     }
                 }
@@ -254,12 +278,11 @@ fn check_partial_solving_is_sound_with_incomplete_vertices<B: LddBackend>(manage
         )
         .unwrap();
         let fatal_safe =
-            detect_fatal_attractors(&epg, &incomplete, &empty, &empty, &silent_attractor_progress()).unwrap();
+            detect_fatal_attractors(&epg, &incomplete, fresh_solution(), &silent_attractor_progress()).unwrap();
         let fatal_restricted = detect_fatal_attractors_within_safe_vertices(
             &epg,
             &incomplete,
-            &empty,
-            &empty,
+            fresh_solution(),
             &silent_attractor_progress(),
         )
         .unwrap();
@@ -274,7 +297,7 @@ fn check_partial_solving_is_sound_with_incomplete_vertices<B: LddBackend>(manage
             "detect_forced_cycles: Safe and Restricted must agree exactly"
         );
         assert!(
-            fatal_safe == fatal_restricted,
+            fatal_safe.winning == fatal_restricted.winning,
             "detect_fatal_attractors: Safe and Restricted must agree exactly"
         );
 
@@ -291,7 +314,7 @@ fn check_partial_solving_is_sound_with_incomplete_vertices<B: LddBackend>(manage
                 assert_eq!(winner, expected_winner(*v), "detect_forced_cycles: vertex {v}");
             }
             for player in [Player::Even, Player::Odd] {
-                if manager.contains(&fatal_safe[player.to_index()], &cubes[*v]) {
+                if manager.contains(&fatal_safe.winning[player.to_index()], &cubes[*v]) {
                     assert_eq!(player, expected_winner(*v), "detect_fatal_attractors: vertex {v}");
                 }
             }
@@ -299,14 +322,11 @@ fn check_partial_solving_is_sound_with_incomplete_vertices<B: LddBackend>(manage
     });
 }
 
-/// Exercises the strategy-computation code paths of [`partial_solve`], [`detect_solitair_cycles`]
-/// and [`detect_forced_cycles`] (`compute_strategy = true`; [`detect_fatal_attractors`] never
-/// computes one), which no other test in this crate reaches — every
-/// `expect("compute_strategy is set")` in `partial_solve.rs`'s strategy bookkeeping is otherwise
-/// dead code as far as the test suite is concerned. Only checks that computing a strategy doesn't
-/// panic and that whatever comes back is accepted by [`merc_vpg::SymbolicParityGame::apply_strategy`];
-/// a full certificate would need `verify_symbolic_strategy`, which requires the *whole* game to be
-/// resolved, not just whatever these accelerators manage to resolve on a random game.
+/// Exercises the strategy-computation code paths of [`partial_solve`], [`detect_solitair_cycles`],
+/// [`detect_forced_cycles`] and [`detect_fatal_attractors`] (`compute_strategy = true`). Checks that
+/// the moves of each player's strategy have pairwise disjoint sources inside that player's winning
+/// set, each with an edge into its targets, and that the strategy wins that whole set: restricted to
+/// it, the player still wins every vertex of the set.
 fn check_partial_solving_computes_a_valid_strategy<B: LddBackend>(manager: &B) {
     random_test(100, |rng| {
         let game = random_parity_game(rng, true, 60, 5, 3);
@@ -321,32 +341,90 @@ fn check_partial_solving_computes_a_valid_strategy<B: LddBackend>(manager: &B) {
 
         let fresh_solution = || SymbolicSolution {
             winning: [empty.clone(), empty.clone()],
-            strategy: [Some(empty.clone()), Some(empty.clone())],
+            strategy: [Some(LayeredStrategy::new()), Some(LayeredStrategy::new())],
         };
 
-        let epg = ExtendedParityGame::new(symbolic, initial, empty_sinks);
+        let algorithm = random_algorithm(rng);
+        let epg = ExtendedParityGame::new(symbolic.with_attractor_algorithm(algorithm), initial, empty_sinks);
 
         let solutions = [
-            partial_solve(
-                &epg,
-                &incomplete,
-                fresh_solution(),
-                &silent_recursion_progress(),
-                &silent_attractor_progress(),
-            )
-            .unwrap(),
-            detect_solitair_cycles(&epg, &incomplete, fresh_solution(), &silent_attractor_progress()).unwrap(),
-            detect_forced_cycles(&epg, &incomplete, fresh_solution(), &silent_attractor_progress()).unwrap(),
+            (
+                "partial_solve",
+                partial_solve(
+                    &epg,
+                    &incomplete,
+                    fresh_solution(),
+                    &silent_recursion_progress(),
+                    &silent_attractor_progress(),
+                )
+                .unwrap(),
+            ),
+            (
+                "detect_solitair_cycles",
+                detect_solitair_cycles(&epg, &incomplete, fresh_solution(), &silent_attractor_progress()).unwrap(),
+            ),
+            (
+                "detect_forced_cycles",
+                detect_forced_cycles(&epg, &incomplete, fresh_solution(), &silent_attractor_progress()).unwrap(),
+            ),
+            (
+                "detect_fatal_attractors",
+                detect_fatal_attractors(&epg, &incomplete, fresh_solution(), &silent_attractor_progress()).unwrap(),
+            ),
+            (
+                "detect_fatal_attractors_within_safe_vertices",
+                detect_fatal_attractors_within_safe_vertices(
+                    &epg,
+                    &incomplete,
+                    fresh_solution(),
+                    &silent_attractor_progress(),
+                )
+                .unwrap(),
+            ),
         ];
 
-        for solution in solutions {
+        for (solver, solution) in solutions {
             for player in [Player::Even, Player::Odd] {
+                let owned = epg.game.vertices_owned_by(player);
                 let strategy = solution.strategy[player.to_index()]
                     .as_ref()
                     .expect("compute_strategy is set");
-                epg.game
-                    .apply_strategy(player, strategy)
-                    .expect("a partial solver's own strategy must be a valid input to apply_strategy");
+
+                assert!(
+                    strategy.has_disjoint_sources(manager, owned).unwrap(),
+                    "the sources of the moves of {player} must be pairwise disjoint ({solver})"
+                );
+                let covered = strategy.sources(manager, owned).unwrap();
+                assert!(
+                    manager.is_empty(
+                        &manager
+                            .difference(&covered, &solution.winning[player.to_index()])
+                            .unwrap()
+                    ),
+                    "the moves of {player} must start in its winning set ({solver})"
+                );
+
+                // Every source must have at least one edge into its allowed targets, and restricted
+                // to the strategy the player must still win its whole winning set.
+                let restricted = epg.game.apply_strategy(player, strategy).unwrap();
+                assert!(
+                    restricted.predecessors(&covered, restricted.vertices()).unwrap() == covered,
+                    "every source of a move of {player} must have an edge into its targets ({solver})"
+                );
+                let sinks = restricted.sinks(restricted.vertices(), restricted.vertices()).unwrap();
+                let restricted_epg = ExtendedParityGame::new(restricted, epg.initial_vertex.clone(), sinks);
+                let (_, restricted_solution) = solve_symbolic_zielonka(&restricted_epg, false).unwrap();
+                assert!(
+                    manager.is_empty(
+                        &manager
+                            .difference(
+                                &solution.winning[player.to_index()],
+                                &restricted_solution.winning[player.to_index()]
+                            )
+                            .unwrap()
+                    ),
+                    "the strategy of {player} must win its whole winning set ({solver})"
+                );
             }
         }
     });
@@ -499,9 +577,14 @@ fn check_detect_fatal_attractors_finds_the_fixture_cycle<B: LddBackend>(manager:
     let initial = manager.singleton(&cubes[0]).unwrap();
     let epg = ExtendedParityGame::new(symbolic, initial, empty_sinks);
 
+    let partial_solution = SymbolicSolution {
+        winning: [empty.clone(), empty],
+        strategy: [None, None],
+    };
     let winning =
-        detect_fatal_attractors_within_safe_vertices(&epg, &incomplete, &empty, &empty, &silent_attractor_progress())
-            .unwrap();
+        detect_fatal_attractors_within_safe_vertices(&epg, &incomplete, partial_solution, &silent_attractor_progress())
+            .unwrap()
+            .winning;
 
     for v in [0usize, 1] {
         assert!(
@@ -511,7 +594,145 @@ fn check_detect_fatal_attractors_finds_the_fixture_cycle<B: LddBackend>(manager:
     }
 }
 
+/// Asserts the documented postconditions of a [`SymbolicSolution`] strategy for `player`: sources
+/// pairwise disjoint and inside the winning set, every vertex of the player in its winning set is
+/// a source unless it is a deadlock, and restricted to the strategy the player still wins its
+/// whole winning set.
+fn assert_strategy_certifies<B: LddBackend>(
+    manager: &B,
+    game: &SymbolicParityGame<B>,
+    initial: &B::Ldd,
+    solution: &SymbolicSolution<B>,
+    player: Player,
+    label: &str,
+) {
+    let i = player.to_index();
+    let owned = game.vertices_owned_by(player);
+    let strategy = solution.strategy[i].as_ref().expect("compute_strategy is set");
+
+    assert!(
+        strategy.has_disjoint_sources(manager, owned).unwrap(),
+        "{label}: the sources of the moves of {player} must be pairwise disjoint"
+    );
+    let covered = strategy.sources(manager, owned).unwrap();
+    assert!(
+        manager.is_empty(&manager.difference(&covered, &solution.winning[i]).unwrap()),
+        "{label}: the moves of {player} must start in its winning set"
+    );
+
+    let sinks = game.sinks(game.vertices(), game.vertices()).unwrap();
+    let uncovered = manager
+        .difference(&manager.intersection(&solution.winning[i], owned).unwrap(), &covered)
+        .unwrap();
+    assert!(
+        manager.is_empty(&manager.difference(&uncovered, &sinks).unwrap()),
+        "{label}: every vertex of {player} in its winning set must be a source of a move, unless it is a deadlock"
+    );
+
+    let restricted = game.apply_strategy(player, strategy).unwrap();
+    let restricted_sinks = restricted.sinks(restricted.vertices(), restricted.vertices()).unwrap();
+    let restricted_epg = ExtendedParityGame::new(restricted, initial.clone(), restricted_sinks);
+    let (_, restricted_solution) = solve_symbolic_zielonka(&restricted_epg, false).unwrap();
+    assert!(
+        manager.is_empty(
+            &manager
+                .difference(&solution.winning[i], &restricted_solution.winning[i])
+                .unwrap()
+        ),
+        "{label}: the strategy of {player} must win its whole winning set"
+    );
+}
+
+/// The solvers are used incrementally (as `merc-pbes` does while exploring): each detector gets the
+/// solution of the previous one, with a random set of vertices treated as not yet explored. The
+/// accumulated solution must be sound against the explicit solver, and its strategies must still
+/// satisfy the postconditions of [`SymbolicSolution`] and win the claimed sets.
+fn check_chained_partial_solvers_keep_a_certified_strategy<B: LddBackend>(manager: &B) {
+    random_test(60, |rng| {
+        let game = random_parity_game(rng, true, 40, 5, 3);
+        let (expected, _) = solve_zielonka(&game, false);
+        let radix = rng.random_range(2..=5);
+        let num_groups = rng.random_range(1..=3);
+        let (symbolic, all_vertices, cubes) = encode_parity_game(manager, &game, rng, radix, num_groups, true).unwrap();
+        let sinks = symbolic.sinks(&all_vertices, &all_vertices).unwrap();
+        // Pick an initial vertex that is not the first so that the early exit fires less often.
+        let initial = manager.singleton(&cubes[rng.random_range(0..cubes.len())]).unwrap();
+        let singletons: Vec<B::Ldd> = cubes.iter().map(|cube| manager.singleton(cube).unwrap()).collect();
+
+        let epg = ExtendedParityGame::new(symbolic.with_attractor_algorithm(random_algorithm(rng)), initial, sinks);
+
+        let mut solution = SymbolicSolution {
+            winning: [manager.empty_set(), manager.empty_set()],
+            strategy: [Some(LayeredStrategy::new()), Some(LayeredStrategy::new())],
+        };
+
+        let progress = silent_attractor_progress();
+        for step in 0..rng.random_range(1..=6) {
+            let incomplete = random_subset(manager, &singletons, rng, 0.2);
+            solution = match rng.random_range(0..7) {
+                0 => detect_solitair_cycles(&epg, &incomplete, solution, &progress).unwrap(),
+                1 => detect_solitair_cycles_within_safe_vertices(&epg, &incomplete, solution, &progress).unwrap(),
+                2 => detect_forced_cycles(&epg, &incomplete, solution, &progress).unwrap(),
+                3 => detect_forced_cycles_within_safe_vertices(&epg, &incomplete, solution, &progress).unwrap(),
+                4 => detect_fatal_attractors(&epg, &incomplete, solution, &progress).unwrap(),
+                5 => detect_fatal_attractors_within_safe_vertices(&epg, &incomplete, solution, &progress).unwrap(),
+                _ => partial_solve(&epg, &incomplete, solution, &silent_recursion_progress(), &progress).unwrap(),
+            };
+
+            for v in game.iter_vertices() {
+                if let Some(winner) = solution.winner(manager, &singletons[*v]) {
+                    let expected_winner = if expected[Player::Even.to_index()][*v] {
+                        Player::Even
+                    } else {
+                        Player::Odd
+                    };
+                    assert_eq!(winner, expected_winner, "step {step}: vertex {v}");
+                }
+            }
+        }
+
+        for player in [Player::Even, Player::Odd] {
+            assert_strategy_certifies(
+                manager,
+                &epg.game,
+                &epg.initial_vertex,
+                &solution,
+                player,
+                "chained partial solvers",
+            );
+        }
+    });
+}
+
+/// [`solve_symbolic_zielonka`] on games with deadlocks, and on local games, with every attractor
+/// algorithm: the strategies satisfy the postconditions of [`SymbolicSolution`].
+fn check_zielonka_strategy_covers_the_winning_vertices<B: LddBackend>(manager: &B) {
+    random_test(60, |rng| {
+        let (symbolic, all_vertices) = if rng.random_bool(0.5) {
+            let game = random_parity_game(rng, false, 40, 5, 3);
+            let radix = rng.random_range(2..=5);
+            let num_groups = rng.random_range(1..=3);
+            let (symbolic, all_vertices, _) = encode_parity_game(manager, &game, rng, radix, num_groups, true).unwrap();
+            (symbolic, all_vertices)
+        } else {
+            let width = rng.random_range(2..=4);
+            let domain = rng.random_range(2..=4);
+            random_local_parity_game(manager, rng, width, domain, 4, true).unwrap()
+        };
+        let sinks = symbolic.sinks(&all_vertices, &all_vertices).unwrap();
+        let initial = manager.singleton(&manager.vectors(&all_vertices)[0]).unwrap();
+        let epg = ExtendedParityGame::new(symbolic.with_attractor_algorithm(random_algorithm(rng)), initial, sinks);
+
+        let (_, solution) = solve_symbolic_zielonka(&epg, false).unwrap();
+        for player in [Player::Even, Player::Odd] {
+            assert_strategy_certifies(manager, &epg.game, &epg.initial_vertex, &solution, player, "zielonka");
+        }
+    });
+}
+
 merc_symbolic::backend_tests!(
+    test_chained_partial_solvers_keep_a_certified_strategy => check_chained_partial_solvers_keep_a_certified_strategy,
+    test_zielonka_strategy_covers_the_winning_vertices => check_zielonka_strategy_covers_the_winning_vertices,
     test_partial_solve_is_sound => check_partial_solve_is_sound,
     test_cycle_detectors_are_sound => check_cycle_detectors_are_sound,
     test_partial_solving_is_sound_with_incomplete_vertices => check_partial_solving_is_sound_with_incomplete_vertices,
