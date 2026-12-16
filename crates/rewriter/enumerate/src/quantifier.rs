@@ -8,19 +8,26 @@ use merc_sabre::Enumerator as SabreEnumerator;
 use merc_sabre::Rewriter;
 
 use crate::Enumerator;
+use crate::EnumeratorContext;
 use crate::EnumeratorFrame;
 use crate::QuantifierKind;
 use crate::WitnessOutcome;
 
 /// Decides quantifiers through [`Enumerator::find_witness`].
 ///
-/// Every rewrite fed to this enumerator must be in the same context, since
-/// the fresh variable generator is shared by all of them.
+/// A search for a nested quantifier must use the context of the outer one, since their fresh
+/// variables must differ.
 impl SabreEnumerator for Enumerator {
+    type Context = EnumeratorContext;
     type Frame = EnumeratorFrame;
+
+    fn create_context(&self) -> EnumeratorContext {
+        Enumerator::create_context(self)
+    }
 
     fn decide<R: Rewriter>(
         &self,
+        context: &EnumeratorContext,
         frame: &mut EnumeratorFrame,
         rewriter: &mut R,
         binder: BinderType,
@@ -54,7 +61,7 @@ impl SabreEnumerator for Enumerator {
             return Some(DataAbstraction::new(binder, &vars, body.clone()).into());
         }
 
-        let search = self.find_witness_normalized(frame, rewriter, &searched, body.clone(), kind);
+        let search = self.find_witness_normalized(context, frame, rewriter, &searched, body.clone(), kind);
         match search.outcome {
             // These two decisions hold for every value of `others`: the leaf that is a witness
             // is the literal `true` (or `false` for `forall`), and so is every branch of a search

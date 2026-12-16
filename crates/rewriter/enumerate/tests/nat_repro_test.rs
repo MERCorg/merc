@@ -1,5 +1,4 @@
 use std::ops::ControlFlow;
-use std::rc::Rc;
 
 use ahash::AHashSet;
 use merc_data::DataApplication;
@@ -17,6 +16,7 @@ use merc_syntax::SourceMap;
 use merc_syntax::UntypedDataSpecification;
 use merc_typecheck::DataSpecification;
 use merc_typecheck::NumberEncoding;
+use merc_unsafety::NoCloneArc;
 
 /// Regression test for a bug where `Enumerator::enumerate` found zero
 /// solutions for a real, machine-word-encoded `Nat` sort.
@@ -35,7 +35,7 @@ fn enumerate_finds_every_solution_for_real_machine_word_nat() {
 
     let rewrite_spec = RewriteSpecification::from_data_specification(&spec);
     let mut rewriter = InnermostRewriter::new(&rewrite_spec);
-    let plans = Rc::new(EnumerationPlans::build(&spec));
+    let plans = NoCloneArc::new(EnumerationPlans::build(&spec));
 
     let goal_symbol = spec
         .mappings()
@@ -60,6 +60,7 @@ fn enumerate_finds_every_solution_for_real_machine_word_nat() {
     let enumerator = Enumerator::new(plans, generator);
     let mut solutions = Vec::new();
     let outcome = enumerator.enumerate(
+        &enumerator.create_context(),
         &mut EnumeratorFrame::default(),
         &mut rewriter,
         &[m_var],

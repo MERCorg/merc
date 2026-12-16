@@ -12,6 +12,7 @@ use merc_data::SortExpressionRef;
 /// caller-supplied names reduces to seeding an index one past the highest
 /// suffix already in use for `prefix`: every later candidate is then larger
 /// than anything seeded, so generation needs no per-candidate lookup.
+#[derive(Clone)]
 pub struct FreshVariableGenerator {
     /// The prefix shared by every generated name.
     prefix: String,

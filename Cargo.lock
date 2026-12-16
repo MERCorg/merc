@@ -200,6 +200,7 @@ dependencies = [
  "merc_sabre",
  "merc_syntax",
  "merc_typecheck",
+ "merc_unsafety",
  "merc_utilities",
 ]
 
@@ -1355,6 +1356,7 @@ dependencies = [
  "merc_sabre",
  "merc_syntax",
  "merc_typecheck",
+ "merc_unsafety",
  "merc_utilities",
  "rand",
  "test-log",
@@ -1536,6 +1538,7 @@ dependencies = [
  "merc_sabre",
  "merc_syntax",
  "merc_typecheck",
+ "merc_unsafety",
  "merc_utilities",
  "merc_vpg",
  "rand",

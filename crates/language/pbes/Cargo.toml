@@ -28,6 +28,7 @@ merc_macros.workspace = true
 merc_sabre.workspace = true
 merc_syntax.workspace = true
 merc_typecheck = { workspace = true, features = ["internal"] }
+merc_unsafety.workspace = true
 merc_utilities.workspace = true
 merc_vpg.workspace = true
 
