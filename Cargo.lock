@@ -1650,6 +1650,7 @@ version = "4.0.0"
 dependencies = [
  "ahash",
  "bitvec",
+ "clap",
  "env_logger",
  "html-escape",
  "itertools 0.15.0",

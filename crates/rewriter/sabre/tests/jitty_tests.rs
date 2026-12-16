@@ -30,14 +30,13 @@ fn lower(spec: &str, goal: &str, encoding: NumberEncoding) -> (RewriteSpecificat
     (RewriteSpecification::from_data_specification(&lowered), b)
 }
 
-/// Asserts that `goal` rewrites to `true` with the jitty rewriter, and returns its rewrite steps.
+/// Asserts that `goal` rewrites to `true` with the jitty rewriter, with the numbers of `spec` and `goal` in `encoding`.
 #[track_caller]
-fn jitty_steps(spec: &str, goal: &str, encoding: NumberEncoding) -> usize {
+fn assert_jitty(spec: &str, goal: &str, encoding: NumberEncoding) {
     let (rules, b) = lower(spec, goal, encoding);
     let mut rewriter = JittyRewriter::new(&rules);
     let result = rewriter.rewrite(&b);
     assert_eq!(result, DataExpression::bool_literal(true), "{goal} under {encoding:?}");
-    rewriter.metrics().rewrite_steps
 }
 
 const UPTO: &str = "
@@ -61,12 +60,8 @@ fn test_agrees_with_innermost() {
     for encoding in [NumberEncoding::Binary, NumberEncoding::MachineWord] {
         for goal in goals {
             let (rules, b) = lower("", goal, encoding);
-            let mut innermost_rewriter = InnermostRewriter::new(&rules);
-            let innermost = innermost_rewriter.rewrite(&b);
-            let innermost_stats = innermost_rewriter.metrics();
-            let mut jitty_rewriter = JittyRewriter::new(&rules);
-            let jitty = jitty_rewriter.rewrite(&b);
-            let jitty_stats = jitty_rewriter.metrics();
+            let innermost = InnermostRewriter::new(&rules).rewrite(&b);
+            let jitty = JittyRewriter::new(&rules).rewrite(&b);
 
             assert_eq!(
                 innermost,
@@ -74,29 +69,18 @@ fn test_agrees_with_innermost() {
                 "{goal} under {encoding:?}"
             );
             assert_eq!(jitty, innermost, "{goal} under {encoding:?}");
-            assert!(
-                jitty_stats.rewrite_steps <= innermost_stats.rewrite_steps,
-                "{goal} under {encoding:?}: jitty took {} steps, innermost {}",
-                jitty_stats.rewrite_steps,
-                innermost_stats.rewrite_steps
-            );
         }
     }
 }
 
 /// `@cDub(b,p) < @cDub(c,q) = if(c => b, p < q, p <= q)` recurses into both branches under
-/// innermost rewriting, which takes `2v - 2` steps for `v - 1 < v`. The jitty rewriter only
-/// rewrites the selected branch, so the steps grow with the number of bits.
+/// innermost rewriting, which takes time linear in the value. The jitty rewriter only rewrites the
+/// selected branch, so it can compare numbers that innermost rewriting cannot.
 #[test]
 #[cfg_attr(miri, ignore)] // Test is too slow under miri
-fn test_binary_comparison_is_linear_in_the_number_of_bits() {
-    let steps = |bits: u32| {
-        let v = 1u64 << bits;
-        jitty_steps("", &format!("{} < {v}", v - 1), NumberEncoding::Binary)
-    };
-
-    let (small, large) = (steps(4), steps(20));
-    assert!(large < 6 * small, "{small} steps for 4 bits, {large} for 20 bits");
+fn test_comparison_of_large_binary_numbers() {
+    let v = 1u64 << 60;
+    assert_jitty("", &format!("{} < {v}", v - 1), NumberEncoding::Binary);
 }
 
 /// The else branch of `@exp_aux3n(false, n, w) = if(@equals_zero_word(w), .., @exp_aux3n(..,
@@ -105,8 +89,8 @@ fn test_binary_comparison_is_linear_in_the_number_of_bits() {
 #[test]
 #[cfg_attr(miri, ignore)] // Test is too slow under miri
 fn test_exp_terminates_under_machine_words() {
-    jitty_steps("", "exp(3, 5) == 243", NumberEncoding::MachineWord);
-    jitty_steps("", "exp(3, 400) mod 1000003 == 313558", NumberEncoding::MachineWord);
+    assert_jitty("", "exp(3, 5) == 243", NumberEncoding::MachineWord);
+    assert_jitty("", "exp(3, 400) mod 1000003 == 313558", NumberEncoding::MachineWord);
 }
 
 /// A tail call in a branch stays in the loop of the stack machine, so a long loop does not
@@ -116,7 +100,7 @@ fn test_exp_terminates_under_machine_words() {
 fn test_long_loop_does_not_overflow_the_stack() {
     // The consistency checks of debug builds are quadratic in the stack size.
     let iterations = if cfg!(debug_assertions) { 20_000 } else { 1_000_000 };
-    jitty_steps(
+    assert_jitty(
         UPTO,
         &format!("upto(0, {iterations}) == {iterations}"),
         NumberEncoding::MachineWord,

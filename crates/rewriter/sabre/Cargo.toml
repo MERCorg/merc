@@ -18,6 +18,8 @@ workspace = true
 [features]
 # Counts what the rewriters do, see `RewriteMetrics`.
 metrics = []
+# Derives the `clap::ValueEnum` trait.
+clap = ["dep:clap"]
 
 [dependencies]
 merc_aterm.workspace = true

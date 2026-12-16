@@ -900,7 +900,7 @@ fn free_variables_occur_in_rhs(rule: &Rule) -> bool {
 /// The automaton indexes every function symbol with one arity. A symbol that occurs with two, such
 /// as `@false_` of the set equations both as a constant and applied, cannot be indexed, so terms
 /// with it are then left as they are, rather than the construction failing.
-fn remove_rules_with_conflicting_arities(spec: &RewriteSpecification, rules: &mut Vec<Rule>) {
+pub(crate) fn remove_rules_with_conflicting_arities(spec: &RewriteSpecification, rules: &mut Vec<Rule>) {
     let mut arities: HashMap<DataFunctionSymbol, HashSet<usize>> = HashMap::default();
     for rule in rules.iter() {
         rule_symbols(rule, &mut |symbol, arity| {

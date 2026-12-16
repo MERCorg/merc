@@ -351,18 +351,25 @@ impl SabreRewriter {
                 drop(read_terms);
 
                 // Apply the delayed rewrite rule if the conditions hold
-                if check_equivalence_classes(&matched, &annotation.equivalence_classes)
-                    && SabreRewriter::conditions_hold(
-                        tp,
-                        automaton,
-                        builder,
-                        term_stack,
-                        condition_cache,
-                        annotation,
-                        &matched,
-                        metrics,
-                    )
-                {
+                if let Some(matched) = SabreRewriter::equivalence_classes_hold(
+                    tp,
+                    automaton,
+                    builder,
+                    term_stack,
+                    condition_cache,
+                    annotation,
+                    matched,
+                    metrics,
+                ) && SabreRewriter::conditions_hold(
+                    tp,
+                    automaton,
+                    builder,
+                    term_stack,
+                    condition_cache,
+                    annotation,
+                    &matched,
+                    metrics,
+                ) {
                     SabreRewriter::apply_rewrite_rule(
                         tp,
                         automaton,
@@ -451,7 +458,7 @@ impl SabreRewriter {
         condition_cache: &mut ConditionCache,
         annotation: &AnnouncementSabre,
         mut matched: DataExpression,
-        stats: &mut RewritingStatistics,
+        metrics: &mut RewriteMetrics,
     ) -> Option<DataExpression> {
         if check_equivalence_classes(&matched, &annotation.equivalence_classes) {
             return Some(matched);
@@ -472,7 +479,7 @@ impl SabreRewriter {
                     term_stack,
                     condition_cache,
                     &subterm,
-                    stats,
+                    metrics,
                 );
 
                 match &normal_form {
