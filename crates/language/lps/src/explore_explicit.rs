@@ -53,9 +53,9 @@ use merc_lts::MCRL2TimedMultiAction;
 use merc_lts::PerStateDedup;
 use merc_lts::TransitionLabel;
 use merc_sabre::DataRewriter;
-use merc_sabre::RewriteEngine;
 use merc_sabre::RewriteSpecification;
 use merc_sabre::Rewriter;
+use merc_sabre::RewriterKind;
 use merc_sabre::utilities::SliceSubstitution;
 use merc_sabre::utilities::VecSubstitution;
 use merc_unsafety::ConcurrentIndexedSet;
@@ -447,7 +447,7 @@ type ValueTable = ProtectedSend<ConcurrentIndexedSet<ATermRef<'static>>>;
 /// mutable state.
 pub struct ExplicitLinearProcessSpecification {
     lps: TransformedLps,
-    rewriter: Rewriter,
+    rewriter: RewriterKind,
     summands: Vec<ExplicitSummand>,
     values: Arc<ValueTable>,
     initial_state: Vec<usize>,

@@ -1,5 +1,5 @@
 use merc_data::is_bool_literal;
-use merc_sabre::RewriteEngine;
+use merc_sabre::Rewriter;
 use merc_sabre::utilities::VecSubstitution;
 
 use crate::LinearProcessSpecification;
@@ -22,7 +22,7 @@ use crate::LinearProcessSpecification;
 /// # Postconditions
 ///
 /// The result is strongly bisimilar to `lps`.
-pub fn eliminate_constant_parameters<R: RewriteEngine>(
+pub fn eliminate_constant_parameters<R: Rewriter>(
     mut lps: LinearProcessSpecification,
     rewriter: &mut R,
 ) -> (LinearProcessSpecification, VecSubstitution) {

@@ -9,5 +9,5 @@ crate owns that single mechanism, which is needed both to eliminate `exists`/
 while generating LPS successors.
 
 Enumeration always proceeds over a sort's *constructors*, normalising each
-candidate with a `merc_sabre::RewriteEngine` rather than ever descending into
+candidate with a `merc_sabre::Rewriter` rather than ever descending into
 a native machine-word representation.

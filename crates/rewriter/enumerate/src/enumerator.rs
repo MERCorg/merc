@@ -12,7 +12,7 @@ use merc_data::DataExpression;
 use merc_data::DataExpressionRef;
 use merc_data::DataVariable;
 use merc_data::DataVariableRef;
-use merc_sabre::RewriteEngine;
+use merc_sabre::Rewriter;
 
 use crate::binding::BindingArena;
 use crate::binding::BindingChain;
@@ -138,7 +138,7 @@ pub struct Enumerator {
     plans: Rc<EnumerationPlans>,
     limits: EnumerationLimits,
     /// Finite sorts' materialised element list. Tied to the rewriter that
-    /// produced them, so it must not outlive a change of `RewriteEngine`.
+    /// produced them, so it must not outlive a change of `Rewriter`.
     finite_elements: RefCell<HashMap<EnumerationPlanId, Rc<[DataExpression]>>>,
     /// Shared by all nested frames.
     generator: RefCell<FreshVariableGenerator>,
@@ -219,7 +219,7 @@ impl Enumerator {
     /// comment for why. Intended for `sum`-variable successor generation,
     /// where every solution is wanted and a truncated result would be an
     /// unsound state space.
-    pub fn enumerate<R: RewriteEngine, F, B>(
+    pub fn enumerate<R: Rewriter, F, B>(
         &self,
         frame: &mut EnumeratorFrame,
         rewriter: &mut R,
@@ -236,7 +236,7 @@ impl Enumerator {
 
     /// Same as [`Self::enumerate`], but for a `body` the caller has already
     /// rewritten to normal form.
-    pub fn enumerate_normalized<R: RewriteEngine, F, B>(
+    pub fn enumerate_normalized<R: Rewriter, F, B>(
         &self,
         frame: &mut EnumeratorFrame,
         rewriter: &mut R,
@@ -264,7 +264,7 @@ impl Enumerator {
     ///
     /// The one-point rule is not applied, since it is a preprocessing step for the caller, see
     /// [`crate::simplify_one_point`].
-    pub fn find_witness<R: RewriteEngine>(
+    pub fn find_witness<R: Rewriter>(
         &self,
         frame: &mut EnumeratorFrame,
         rewriter: &mut R,
@@ -281,7 +281,7 @@ impl Enumerator {
     ///
     /// Also returns what a quantifier can be simplified to when the search reaches no
     /// decision, see [`WitnessSearch`].
-    pub(crate) fn find_witness_normalized<R: RewriteEngine>(
+    pub(crate) fn find_witness_normalized<R: Rewriter>(
         &self,
         frame: &mut EnumeratorFrame,
         rewriter: &mut R,
@@ -346,7 +346,7 @@ impl Enumerator {
     ///
     /// Returns an owned handle, and holds no borrow of the cache while
     /// rewriting, since the caller rewrites under each element in turn.
-    fn finite_elements<R: RewriteEngine>(&self, rewriter: &mut R, sort_id: EnumerationPlanId) -> Rc<[DataExpression]> {
+    fn finite_elements<R: Rewriter>(&self, rewriter: &mut R, sort_id: EnumerationPlanId) -> Rc<[DataExpression]> {
         if let Some(elements) = self.finite_elements.borrow().get(&sort_id) {
             return elements.clone();
         }
@@ -359,7 +359,7 @@ impl Enumerator {
             .clone()
     }
 
-    fn materialize_finite_elements<R: RewriteEngine>(
+    fn materialize_finite_elements<R: Rewriter>(
         &self,
         rewriter: &mut R,
         sort_id: EnumerationPlanId,
@@ -408,7 +408,7 @@ impl Enumerator {
     /// only when `apply_limits` is set. The body of every undecided leaf is
     /// pushed to `residuals`, when given.
     #[allow(clippy::too_many_arguments)]
-    fn drive<R: RewriteEngine, F, B>(
+    fn drive<R: Rewriter, F, B>(
         &self,
         frame: &mut EnumeratorFrame,
         rewriter: &mut R,
@@ -602,7 +602,7 @@ impl Enumerator {
 ///
 /// Only the newest binding is needed: every earlier one was substituted away
 /// in a prior step, so `body` no longer mentions those variables.
-fn rewrite_bound<R: RewriteEngine>(
+fn rewrite_bound<R: Rewriter>(
     rewriter: &mut R,
     body: &DataExpression,
     variable: &DataVariableRef<'_>,

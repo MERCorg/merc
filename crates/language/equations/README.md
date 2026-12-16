@@ -31,11 +31,11 @@ The transformations are generic over the system, and change it in place.
 use merc_equations::ParameterisedSystem;
 use merc_equations::eliminate_constant_parameters;
 use merc_equations::remove_unused_parameters;
-use merc_sabre::RewriteEngine;
+use merc_sabre::Rewriter;
 
 /// Removes the constant parameters of `system`, and then the ones that do not
 /// influence its behaviour or solution.
-fn simplify<S: ParameterisedSystem, R: RewriteEngine>(system: &mut S, rewriter: &mut R) {
+fn simplify<S: ParameterisedSystem, R: Rewriter>(system: &mut S, rewriter: &mut R) {
     let constants = eliminate_constant_parameters(system, rewriter);
     let unused = remove_unused_parameters(system);
     for (equation, (constants, unused)) in constants.iter().zip(&unused).enumerate() {

@@ -4,7 +4,7 @@ use merc_equations::replace_constants_by_variables;
 use merc_equations::restore_constants;
 use merc_sabre::DataRewriter;
 use merc_sabre::RewriteSpecification;
-use merc_sabre::Rewriter;
+use merc_sabre::RewriterKind;
 use merc_sabre::utilities::VecSubstitution;
 use merc_utilities::MercError;
 
@@ -20,7 +20,7 @@ use crate::transformations::simplify;
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct PrepareOptions {
     /// The rewrite engine that evaluates the data expressions, also during the exploration.
-    pub rewriter: Rewriter,
+    pub rewriter: RewriterKind,
 
     /// Whether to apply the transformations that only make the exploration faster.
     ///
@@ -34,7 +34,7 @@ impl Default for PrepareOptions {
     /// Applies all transformations, with the default rewrite engine.
     fn default() -> Self {
         PrepareOptions {
-            rewriter: Rewriter::default(),
+            rewriter: RewriterKind::default(),
             prepare: true,
         }
     }

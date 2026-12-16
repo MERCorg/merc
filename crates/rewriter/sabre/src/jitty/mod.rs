@@ -4,9 +4,9 @@ use merc_data::DataExpression;
 
 use crate::Enumerator;
 use crate::NoQuantifierEnumerator;
-use crate::RewriteEngine;
 use crate::RewriteMetrics;
 use crate::RewriteSpecification;
+use crate::Rewriter;
 use crate::matching::condition_cache::DEFAULT_MAX_ENTRIES;
 use crate::rewrite_machine::RewriteMachine;
 use crate::rewrite_machine::TermStacks;
@@ -31,7 +31,7 @@ pub struct JittyRewriter<E: Enumerator = NoQuantifierEnumerator> {
     machine: RewriteMachine<E, Strategies>,
 }
 
-impl<E: Enumerator> RewriteEngine for JittyRewriter<E> {
+impl<E: Enumerator> Rewriter for JittyRewriter<E> {
     fn rewrite(&mut self, t: &DataExpression) -> DataExpression {
         self.machine.rewrite_under(t, &EmptySubstitution)
     }

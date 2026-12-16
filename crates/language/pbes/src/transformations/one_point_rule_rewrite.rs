@@ -8,7 +8,7 @@ use merc_data::DataVariable;
 use merc_data::collect_variables;
 use merc_enumerate::QuantifierKind;
 use merc_enumerate::simplify_one_point;
-use merc_sabre::RewriteEngine;
+use merc_sabre::Rewriter;
 use merc_sabre::utilities::Shadowed;
 use merc_sabre::utilities::VecSubstitution;
 use merc_syntax::Quantifier;
@@ -50,7 +50,7 @@ use crate::transformations::simplify::occurring;
 ///
 /// The result has the same solution as `pbes`. A quantifier of which no variable is eliminated
 /// keeps its variables and its data operands.
-pub fn one_point_rule_rewrite<R: RewriteEngine>(pbes: &Pbes, rewriter: &mut R) -> Pbes {
+pub fn one_point_rule_rewrite<R: Rewriter>(pbes: &Pbes, rewriter: &mut R) -> Pbes {
     debug_assert_eq!(pbes.check_well_typed(), Ok(()), "the PBES is not well typed");
     let mut eliminated = 0;
     let mut cache = HashMap::new();
@@ -80,7 +80,7 @@ pub fn one_point_rule_rewrite<R: RewriteEngine>(pbes: &Pbes, rewriter: &mut R) -
 
 /// Applies the one-point rule to `quantifier variables . body`, and adds the number of variables
 /// that it eliminates to `count`. Returns `None` when there are none.
-fn eliminate<R: RewriteEngine>(
+fn eliminate<R: Rewriter>(
     quantifier: Quantifier,
     variables: &[DataVariable],
     body: &PbesExpression,

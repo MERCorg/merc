@@ -18,8 +18,8 @@ use super::Scheduler;
 use super::Stacks;
 
 use crate::Enumerator;
-use crate::RewriteEngine;
 use crate::RewriteMetrics;
+use crate::Rewriter;
 use crate::Rule;
 use crate::binder::BinderRewriter;
 use crate::binder::BinderState;
@@ -254,7 +254,7 @@ impl<S: Scheduler> MachineView<'_, '_, '_, S> {
 ///
 /// The fields are borrowed separately, rather than through `&mut RewriteMachine`, so that a nested
 /// rewrite (a condition, or a quantifier's candidate body) can reuse the same stack while the
-/// automaton is borrowed. It is also the [RewriteEngine] through which a binder is rewritten
+/// automaton is borrowed. It is also the [Rewriter] through which a binder is rewritten
 /// (see [rewrite_binder]), with the same stack, automaton and enumerator.
 ///
 /// A nested quantifier is therefore first tried while rewriting the outer body, with the outer
@@ -673,7 +673,7 @@ fn walk_redex<'a, S: Scheduler>(
     )
 }
 
-impl<E: Enumerator, S: Scheduler> RewriteEngine for RewriteContext<'_, E, S> {
+impl<E: Enumerator, S: Scheduler> Rewriter for RewriteContext<'_, E, S> {
     fn rewrite(&mut self, t: &DataExpression) -> DataExpression {
         self.rewrite_with(t, &EmptySubstitution)
     }

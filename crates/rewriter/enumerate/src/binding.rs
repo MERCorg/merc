@@ -17,7 +17,7 @@ use merc_data::DataExpressionRef;
 use merc_data::DataFunctionSymbolRef;
 use merc_data::DataVariable;
 use merc_data::DataVariableRef;
-use merc_sabre::RewriteEngine;
+use merc_sabre::Rewriter;
 use merc_sabre::utilities::RewriteSubstitution;
 
 use crate::arena_list::ArenaList;
@@ -144,7 +144,7 @@ impl BindingArena {
     /// # Panics
     ///
     /// Panics if a variable in `vars` is not bound along `chain`.
-    pub(crate) fn resolve<R: RewriteEngine>(
+    pub(crate) fn resolve<R: Rewriter>(
         guard: &mut BindingGuard<'_, '_>,
         rewriter: &mut R,
         arguments: &mut Vec<DataExpression>,

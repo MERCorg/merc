@@ -1,4 +1,4 @@
-//! Tests for rewriting under a substitution, see [merc_sabre::RewriteEngine::rewrite_with].
+//! Tests for rewriting under a substitution, see [merc_sabre::Rewriter::rewrite_with].
 
 use ahash::AHashSet;
 use ahash::HashMap;
@@ -10,8 +10,8 @@ use merc_data::collect_variables;
 use merc_sabre::Condition;
 use merc_sabre::InnermostRewriter;
 use merc_sabre::NaiveRewriter;
-use merc_sabre::RewriteEngine;
 use merc_sabre::RewriteSpecification;
+use merc_sabre::Rewriter;
 use merc_sabre::Rule;
 use merc_sabre::SabreRewriter;
 use merc_sabre::test_utility::create_rewrite_rule;

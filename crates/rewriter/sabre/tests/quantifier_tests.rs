@@ -12,8 +12,8 @@ use merc_data::DataExpression;
 use merc_data::DataVariable;
 use merc_data::is_data_binder;
 use merc_sabre::InnermostRewriter;
-use merc_sabre::RewriteEngine;
 use merc_sabre::RewriteSpecification;
+use merc_sabre::Rewriter;
 use merc_sabre::test_utility::create_rewrite_rule;
 use merc_sabre::utilities::apply_substitution;
 

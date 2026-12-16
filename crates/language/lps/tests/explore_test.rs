@@ -42,7 +42,7 @@ use merc_lps::LpsMultiActionLabel;
 use merc_lps::LpsWellTypedError;
 use merc_lps::MultiAction;
 use merc_lps::PrepareOptions;
-use merc_lps::Rewriter;
+use merc_lps::RewriterKind;
 use merc_lps::TransformedLps;
 use merc_lps::explore_lps_explicit;
 use merc_lps::explore_lps_explicit_parallel;
@@ -141,7 +141,7 @@ fn unprepared() -> PrepareOptions {
 fn rewriter(lps: &LinearProcessSpecification) -> DataRewriter {
     let data_specification = complete_data_specification(lps).unwrap();
     DataRewriter::new(
-        Rewriter::default(),
+        RewriterKind::default(),
         &RewriteSpecification::from_data_specification(&data_specification),
     )
 }

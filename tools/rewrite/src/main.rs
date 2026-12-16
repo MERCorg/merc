@@ -19,7 +19,7 @@ use merc_pbes::PbesSpecification;
 use merc_pres::PresSpecification;
 use merc_process::ProcessSpecification;
 use merc_rec_tests::load_rec_from_file;
-use merc_rewrite::Rewriter;
+use merc_rewrite::RewriterKind;
 use merc_rewrite::rewrite_rec;
 use merc_rewrite::rewrite_terms;
 use merc_sabre::RewriteSpecification;
@@ -115,7 +115,7 @@ impl SpecFormat {
 
 #[derive(clap::Args, Debug)]
 struct RewriteArgs {
-    rewriter: Rewriter,
+    rewriter: RewriterKind,
 
     /// The specification that contains the rewrite rules: a REC file, or an
     /// mCRL2 specification (`.mcrl2`, `.dataspec`, `.pbes`, `.pres`, `.mcf`).

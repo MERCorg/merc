@@ -5,7 +5,7 @@ use merc_data::DataExpression;
 use merc_data::DataVariable;
 use merc_data::mark_occurrences;
 use merc_sabre::Enumerator as SabreEnumerator;
-use merc_sabre::RewriteEngine;
+use merc_sabre::Rewriter;
 
 use crate::Enumerator;
 use crate::EnumeratorFrame;
@@ -19,7 +19,7 @@ use crate::WitnessOutcome;
 impl SabreEnumerator for Enumerator {
     type Frame = EnumeratorFrame;
 
-    fn decide<R: RewriteEngine>(
+    fn decide<R: Rewriter>(
         &self,
         frame: &mut EnumeratorFrame,
         rewriter: &mut R,

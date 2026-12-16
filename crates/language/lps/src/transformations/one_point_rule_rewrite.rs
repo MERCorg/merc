@@ -3,7 +3,7 @@ use merc_data::is_bool_literal;
 use merc_enumerate::QuantifierKind;
 use merc_enumerate::simplify_one_point;
 use merc_sabre::DataRewriter;
-use merc_sabre::RewriteEngine;
+use merc_sabre::Rewriter;
 use merc_sabre::utilities::VecSubstitution;
 
 use crate::ActionSummand;

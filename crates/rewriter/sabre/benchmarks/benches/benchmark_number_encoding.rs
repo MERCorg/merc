@@ -9,8 +9,8 @@ use merc_data::DataExpression;
 use merc_lowering::lower_data_specification;
 use merc_sabre::InnermostRewriter;
 use merc_sabre::JittyRewriter;
-use merc_sabre::RewriteEngine;
 use merc_sabre::RewriteSpecification;
+use merc_sabre::Rewriter;
 use merc_syntax::SourceMap;
 use merc_syntax::UntypedDataSpecification;
 use merc_typecheck::DataSpecification;
@@ -113,7 +113,7 @@ fn criterion_benchmark_number_encoding(c: &mut Criterion) {
 }
 
 /// Times rewriting `b` to `true` with a fresh rewriter made by `new_rewriter` per iteration.
-fn bench_rewriter<R: RewriteEngine>(bencher: &mut Bencher<'_>, b: &DataExpression, new_rewriter: impl Fn() -> R) {
+fn bench_rewriter<R: Rewriter>(bencher: &mut Bencher<'_>, b: &DataExpression, new_rewriter: impl Fn() -> R) {
     assert_eq!(new_rewriter().rewrite(b), DataExpression::bool_literal(true), "{b}");
     bencher.iter_batched(
         new_rewriter,
