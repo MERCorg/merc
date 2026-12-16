@@ -26,7 +26,7 @@ pub fn oxidd_bdd_backend() -> OxiddBddBackend {
 /// share one instance, so the tests share its table; keep it small.
 #[cfg(feature = "sylvan")]
 pub fn sylvan_backend() -> crate::SylvanBackend {
-    crate::SylvanBackend::new(&merc_sylvan::SylvanConfig {
+    crate::SylvanBackend::new(&sylvan_rs::SylvanConfig {
         workers: 2,
         memory_cap: 256 << 20,
         ..Default::default()

@@ -155,8 +155,8 @@ mod cli {
 
         /// The configuration of Sylvan given by these arguments.
         #[cfg(feature = "sylvan")]
-        fn sylvan_config(&self) -> merc_sylvan::SylvanConfig {
-            merc_sylvan::SylvanConfig {
+        fn sylvan_config(&self) -> sylvan_rs::SylvanConfig {
+            sylvan_rs::SylvanConfig {
                 workers: self.threads.max(1),
                 memory_cap: (self.memory_gib.max(0.0) * GIB) as usize,
                 ..Default::default()

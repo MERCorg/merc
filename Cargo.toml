@@ -18,7 +18,6 @@ members = [
     "crates/core/number",
     "crates/core/sharedmutex",
     "crates/core/sharedmutex/benchmarks",
-    "crates/core/sylvan",
     "crates/core/tools",
     "crates/core/unsafety",
     "crates/core/unsafety/benchmarks",
@@ -94,8 +93,9 @@ itertools = "0.15"
 log = { version = "0.4", features = ["kv"] }
 num = "0.4"
 oxidd = { version = "0.13", features = ["multi-threading"] }
-# Bindings to the Sylvan decision diagram library, used by the optional `sylvan` backend.
-sylvan-sys = { git = "https://github.com/MERCorg/sylvan-sys", rev = "50e30c733977c038237f65bbecca72c0aca275fc" }
+# Safe interface to the Sylvan decision diagram library, used by the optional `sylvan` backend. Building it requires
+# libclang, so it must remain an optional dependency.
+sylvan-rs = { git = "https://github.com/MERCorg/sylvan-sys", rev = "7f238da1e93a2115f580a1ed4ed96c12eb81dcd8" }
 oxidd-dump = "0.8"
 oxidd-core = "0.13"
 oxidd-reorder = "0.8"
@@ -165,7 +165,6 @@ merc_collections = { version = "3.0", path = "crates/core/collections" }
 merc_io = { version = "3.0", path = "crates/core/io" }
 merc_number = { version = "3.0", path = "crates/core/number" }
 merc_sharedmutex = { version = "3.0", path = "crates/core/sharedmutex" }
-merc_sylvan = { version = "3.0", path = "crates/core/sylvan" }
 merc_tools = { version = "3.0", path = "crates/core/tools" }
 merc_unsafety = { version = "3.0", path = "crates/core/unsafety" }
 merc_utilities = { version = "4.0", path = "crates/core/utilities" }

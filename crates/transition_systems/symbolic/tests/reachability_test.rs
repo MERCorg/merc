@@ -278,7 +278,7 @@ fn test_constrained_predecessor_saturation_is_the_least_fixpoint_oxidd() {
 #[cfg_attr(miri, ignore)]
 fn test_constrained_predecessor_saturation_is_the_least_fixpoint_sylvan() {
     check_constrained_predecessor_saturation_is_the_least_fixpoint(&merc_symbolic::SylvanBackend::new(
-        &merc_sylvan::SylvanConfig {
+        &sylvan_rs::SylvanConfig {
             workers: 2,
             memory_cap: 256 << 20,
             ..Default::default()

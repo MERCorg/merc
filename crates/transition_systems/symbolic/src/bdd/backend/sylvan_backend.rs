@@ -1,9 +1,9 @@
 use std::ops::Range;
 
-use merc_sylvan::Bdd;
-use merc_sylvan::MAX_BDD_VARS;
 use oxidd::LevelNo;
 use oxidd::VarNo;
+use sylvan_rs::Bdd;
+use sylvan_rs::MAX_BDD_VARS;
 
 use merc_utilities::MercError;
 

@@ -1189,14 +1189,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "merc_sylvan"
-version = "3.0.0"
-dependencies = [
- "log",
- "sylvan-sys",
-]
-
-[[package]]
 name = "merc_symbolic"
 version = "3.0.0"
 dependencies = [
@@ -1212,7 +1204,6 @@ dependencies = [
  "merc_io",
  "merc_lts",
  "merc_number",
- "merc_sylvan",
  "merc_unsafety",
  "merc_utilities",
  "oxidd",
@@ -1226,6 +1217,7 @@ dependencies = [
  "rayon",
  "rustc-hash 2.1.4",
  "streaming-iterator",
+ "sylvan-rs",
  "which",
 ]
 
@@ -2159,9 +2151,18 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "7da8b5736845d9f2fcb837ea5d9e2628564b3b043a70948a3f0b778838c5fb4f"
 
 [[package]]
+name = "sylvan-rs"
+version = "0.1.0"
+source = "git+https://github.com/MERCorg/sylvan-sys?rev=7f238da1e93a2115f580a1ed4ed96c12eb81dcd8#7f238da1e93a2115f580a1ed4ed96c12eb81dcd8"
+dependencies = [
+ "log",
+ "sylvan-sys",
+]
+
+[[package]]
 name = "sylvan-sys"
 version = "2.0.0"
-source = "git+https://github.com/MERCorg/sylvan-sys?rev=50e30c733977c038237f65bbecca72c0aca275fc#50e30c733977c038237f65bbecca72c0aca275fc"
+source = "git+https://github.com/MERCorg/sylvan-sys?rev=7f238da1e93a2115f580a1ed4ed96c12eb81dcd8#7f238da1e93a2115f580a1ed4ed96c12eb81dcd8"
 dependencies = [
  "bindgen",
  "cargo-emit",

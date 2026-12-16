@@ -88,7 +88,7 @@ pub fn bench_saturation_backends(c: &mut Criterion) {
             });
             #[cfg(feature = "sylvan")]
             bench_backend(c, input, "sylvan", threads, || {
-                merc_symbolic::SylvanBackend::new(&merc_sylvan::SylvanConfig {
+                merc_symbolic::SylvanBackend::new(&sylvan_rs::SylvanConfig {
                     workers: threads as u32,
                     memory_cap: 1 << 30,
                     ..Default::default()

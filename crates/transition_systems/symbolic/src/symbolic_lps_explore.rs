@@ -806,7 +806,7 @@ mod tests {
     fn test_sylvan_backend_explores_the_same_states() {
         use crate::LddOps;
 
-        let backend = crate::SylvanBackend::new(&merc_sylvan::SylvanConfig {
+        let backend = crate::SylvanBackend::new(&sylvan_rs::SylvanConfig {
             workers: 2,
             memory_cap: 256 << 20,
             ..Default::default()

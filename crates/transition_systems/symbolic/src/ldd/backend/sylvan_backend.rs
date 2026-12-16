@@ -1,8 +1,8 @@
-use merc_sylvan::Ldd;
-use merc_sylvan::Sylvan;
-use merc_sylvan::SylvanConfig;
 use merc_utilities::MercError;
 use rustc_hash::FxHashSet;
+use sylvan_rs::Ldd;
+use sylvan_rs::Sylvan;
+use sylvan_rs::SylvanConfig;
 
 use crate::ForkJoinPool;
 use crate::SatCount;
@@ -18,7 +18,7 @@ use super::SaturationEpoch;
 use super::SaturationEvent;
 use super::Value;
 
-/// The [`LddBackend`] that uses the multi-core library Sylvan, through the safe interface of `merc_sylvan`.
+/// The [`LddBackend`] that uses the multi-core library Sylvan, through the safe interface of `sylvan_rs`.
 ///
 /// Sylvan keeps one global node table, so every [`SylvanBackend`] in a process shares the sets.
 ///
@@ -168,7 +168,7 @@ impl LddOps for SylvanBackend {
     ) -> Result<Ldd, MercError> {
         let events: Vec<_> = events
             .iter()
-            .map(|event| merc_sylvan::SaturationEvent {
+            .map(|event| sylvan_rs::SaturationEvent {
                 meta: &event.meta,
                 top: event.top,
             })
@@ -186,7 +186,7 @@ impl LddOps for SylvanBackend {
     ) -> Result<Ldd, MercError> {
         let events: Vec<_> = events
             .iter()
-            .map(|event| merc_sylvan::PredecessorEvent {
+            .map(|event| sylvan_rs::PredecessorEvent {
                 meta: &event.meta,
                 relation: &event.relation,
                 top: event.top,

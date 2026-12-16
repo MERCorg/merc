@@ -8,11 +8,11 @@ autobenches = false
 
 [features]
 # Also benchmark saturation on the Sylvan backend.
-sylvan = ["merc_symbolic/sylvan", "dep:merc_sylvan"]
+sylvan = ["merc_symbolic/sylvan", "dep:sylvan-rs"]
 
 [dependencies]
 merc_symbolic.workspace = true
-merc_sylvan = { workspace = true, optional = true }
+sylvan-rs = { workspace = true, optional = true }
 merc_utilities.workspace = true
 oxidd.workspace = true
 

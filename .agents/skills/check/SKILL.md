@@ -8,26 +8,29 @@ description: Run the merc validation suite (tests, formatting, clippy, docs, car
 Run each step in every affected workspace (see `AGENTS.md`): a change under `crates/` can break
 `tools/mcrl2` or `tools/gui`. For a change to one crate, run its tests first with `-p <crate>`.
 
+CI enables the optional `sylvan` feature, which needs `libclang`, in the root and `tools/mcrl2`
+workspaces. Leave out `--features sylvan` in `tools/gui`, and for a crate that does not have it.
+
 ```bash
 # Tests, as CI runs them (fall back to `cargo test -- --include-ignored` without nextest)
-cargo nextest run --no-fail-fast -- --include-ignored
+cargo nextest run --features sylvan --no-fail-fast -- --include-ignored
 
 # Release mode: disables debug_assertions and overflow checks. Needed when a change touches
 # arithmetic, assertions or deep recursion.
-RUST_MIN_STACK=104857600 cargo nextest run --release --no-fail-fast -- --include-ignored
+RUST_MIN_STACK=104857600 cargo nextest run --features sylvan --release --no-fail-fast -- --include-ignored
 
 # Formatting needs nightly: stable rustfmt silently ignores `imports_granularity = "Item"`
 cargo +nightly fmt --all -- --check
 
 # CI fails on warnings; fix them instead of adding #[allow]
-cargo clippy --all-targets
+cargo clippy --features sylvan --all-targets
 
 # When doc comments or public APIs changed
-cargo test --doc
-RUSTDOCFLAGS="-D warnings" cargo doc --no-deps
+cargo test --doc --features sylvan
+RUSTDOCFLAGS="-D warnings" cargo doc --no-deps --features sylvan
 
 # When a Cargo.toml changed
-cargo deny check
+cargo deny --all-features check
 ```
 
 Debug a failure with `RUST_BACKTRACE=full RUST_LOG=debug`.
