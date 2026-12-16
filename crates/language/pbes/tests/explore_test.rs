@@ -15,6 +15,7 @@ use merc_pbes::PbesVertexLabel;
 use merc_pbes::PropositionalVariable;
 use merc_pbes::PropositionalVariableInstantiation;
 use merc_pbes::explore_pbes;
+use merc_syntax::Quantifier;
 use merc_syntax::UntypedDataSpecification;
 use merc_typecheck::DataSpecification;
 use merc_utilities::MercError;
@@ -285,4 +286,62 @@ fn test_one_point_rule() {
     let game = explore(&pbes).unwrap();
     assert_eq!(solve(&game), Player::Even);
     assert_eq!(instantiations(&game), ["X", "Y(d)"]);
+}
+
+/// `mu X = exists n, m: Nat . equal(n, m) && Y(m)` and the dual
+/// `mu X = forall n, m: Nat . !equal(n, m) || Y(m)`, with `nu Y(m: Nat) = is_two(m) && Y(m)`.
+///
+/// The guard fixes one of the variables to the other, so the value of the variable that the
+/// one-point rule eliminates mentions the one that is enumerated. Which one is eliminated depends
+/// on the order of the equation, and must not influence the result: `Y(m)` is instantiated for 0, 1
+/// and 2, and only holds for 2.
+#[test]
+#[cfg_attr(miri, ignore)] // Rewriting is too slow under miri
+fn test_one_point_rule_with_dependent_value() {
+    let explore_with = |equation: &str, quantifier: Quantifier| {
+        let data = data_specification(&format!(
+            "
+            map equal: Nat # Nat -> Bool;
+                is_two: Nat -> Bool;
+            var n, m: Nat;
+            eqn equal(n, m) = {equation};
+                is_two(m) = m == 2;
+        "
+        ));
+        let (n, m) = (nat("n"), nat("m"));
+        let y = instantiation("Y", &[m.clone().into()]);
+        let guard = apply(&data, "equal", &[n.clone().into(), m.clone().into()]);
+        let variables = [n, m.clone()];
+        let x = match quantifier {
+            Quantifier::Exists => PbesExpression::exists(&variables, &PbesExpression::and(&guard.into(), &y)),
+            Quantifier::Forall => PbesExpression::forall(
+                &variables,
+                &PbesExpression::or(&DataExpression::negation(&guard).into(), &y),
+            ),
+        };
+        let is_two = apply(&data, "is_two", &[m.clone().into()]);
+        let pbes = Pbes::new(
+            data,
+            Vec::new(),
+            vec![
+                PbesEquation::new(FixpointSymbol::Mu, PropositionalVariable::new("X", &[]), x),
+                PbesEquation::new(
+                    FixpointSymbol::Nu,
+                    PropositionalVariable::new("Y", &[m]),
+                    PbesExpression::and(&is_two.into(), &y),
+                ),
+            ],
+            PropositionalVariableInstantiation::new("X", &[]),
+        );
+        explore(&pbes).unwrap_or_else(|error| panic!("for {equation} and {quantifier:?}: {error}"))
+    };
+
+    for (quantifier, expected) in [(Quantifier::Exists, Player::Even), (Quantifier::Forall, Player::Odd)] {
+        let left = explore_with("n == m && m < 3", quantifier);
+        let right = explore_with("m == n && n < 3", quantifier);
+        assert_eq!(solve(&left), expected, "for {quantifier:?}");
+        assert_eq!(solve(&right), expected, "for {quantifier:?}");
+        assert_eq!(instantiations(&left).len(), 4, "X, and Y for 0, 1 and 2");
+        assert_eq!(instantiations(&left), instantiations(&right), "for {quantifier:?}");
+    }
 }

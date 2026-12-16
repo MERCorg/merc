@@ -178,7 +178,7 @@ fn quantify(is_exists: bool, variables: &[DataVariable], body: PbesExpression) -
 
 /// The `variables` that occur in `expr`, in their original order. See [simplify] for
 /// what counts as an occurrence.
-fn occurring(variables: &[DataVariable], expr: &PbesExpression) -> Vec<DataVariable> {
+pub(super) fn occurring(variables: &[DataVariable], expr: &PbesExpression) -> Vec<DataVariable> {
     let mut occurring = AHashSet::new();
     // Occurrences under a nested quantifier that binds the same variable count as well, which is
     // conservative; see [simplify].

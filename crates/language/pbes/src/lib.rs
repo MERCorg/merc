@@ -60,6 +60,7 @@ pub use transformations::SrfSummand;
 pub use transformations::is_conjunctive;
 pub use transformations::is_simple_expression;
 pub use transformations::is_srf;
+pub use transformations::one_point_rule_rewrite;
 pub use transformations::pbes_to_pre_srf;
 pub use transformations::pbes_to_srf;
 pub use transformations::replace_instantiations;
