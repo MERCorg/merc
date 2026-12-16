@@ -510,7 +510,10 @@ impl DataSpecification {
     /// already-resolved specification's declared sort names.
     ///
     /// Requires `sort` to contain no anonymous `struct` (see `merc_process`).
-    #[cfg_attr(not(feature = "internal"), allow(dead_code))]
+    #[cfg_attr(
+        not(feature = "internal"),
+        expect(dead_code, reason = "only the `internal` API uses it")
+    )]
     pub(crate) fn resolve_declared_sort(
         &mut self,
         sort: &SortExpression,
@@ -523,7 +526,10 @@ impl DataSpecification {
     /// Splits into simultaneous borrows of the query context and the resolved specification, for
     /// a caller (process-level checking, see `merc_process`) that needs to run inference
     /// against a variable scope of its own rather than one of `self`'s own equations.
-    #[cfg_attr(not(feature = "internal"), allow(dead_code))]
+    #[cfg_attr(
+        not(feature = "internal"),
+        expect(dead_code, reason = "only the `internal` API uses it")
+    )]
     pub(crate) fn context_and_specs_mut(&mut self) -> (&mut TypeCheckContext, &UntypedDataSpecification) {
         (&mut self.context, &self.spec)
     }
@@ -536,7 +542,10 @@ impl DataSpecification {
     /// expression (an action argument, a condition, …), or a caller-supplied expression to
     /// [`Self::typecheck_expression`] — so a binder over a user-declared sort name resolves
     /// correctly.
-    #[cfg_attr(not(feature = "internal"), allow(dead_code))]
+    #[cfg_attr(
+        not(feature = "internal"),
+        expect(dead_code, reason = "only the `internal` API uses it")
+    )]
     pub(crate) fn resolve_expression_binder_sorts(&mut self, expr: &mut DataExpr) -> Result<(), WellTypedError> {
         apply_sorts_in_data_expr(
             expr,
@@ -705,7 +714,10 @@ impl TypedExpression {
     }
 
     /// The inferred sorts and name resolutions of the expression, indexed by `ExprId`.
-    #[cfg_attr(not(feature = "internal"), allow(dead_code))]
+    #[cfg_attr(
+        not(feature = "internal"),
+        expect(dead_code, reason = "only the `internal` API uses it")
+    )]
     pub(crate) fn typing(&self) -> &EquationTyping {
         &self.typing
     }
@@ -745,37 +757,7 @@ mod tests {
         assert!(Arc::ptr_eq(&first, &again));
     }
 
-    #[test]
-    #[cfg_attr(miri, ignore)] // Test is too slow under miri
-    fn test_struct_constant_and_unrelated_projection_sharing_a_name_is_rejected() {
-        // `a` is both struct A's nullary constant and an unrelated struct's projection — a
-        // constructor-vs-mapping overload of one name. `==` is polymorphic over any single sort,
-        // so once the projection's `a: APos -> A` is pooled in with A's own `a: -> A`, struct A's
-        // own generated, unconstrained reflexivity equation `a == a = true` has two
-        // self-consistent readings with nothing to prefer one over the other. A per-struct
-        // signature scoping fix existed for this (see
-        // `docs/typecheck-struct-system-unification-plan.md`'s "Bug 1"/"Bug 2"), but was removed:
-        // it special-cased compiler-generated equations rather than fixing name resolution in
-        // general (see `signature/system_resolution.rs`'s
-        // `test_struct_nullary_constant_colliding_with_unrelated_struct_function_is_rejected`).
-        // This is now a known, accepted regression.
-        let result = DataSpecification::from_untyped(
-            UntypedDataSpecification::parse(
-                "sort A = struct a?is_a; \
-                 sort APos = struct ca(a: A)?is_ca | cpos(p: Pos)?is_cpos; \
-                 map f: A -> Bool;",
-            )
-            .unwrap(),
-        );
-        assert!(
-            result.is_err(),
-            "expected struct A's own reflexivity equation to be rejected as ambiguous now that \
-             struct equations pool with the full signature unfiltered"
-        );
-    }
-
-    /// Tests that `to_typed_string` correctly annotates every sub-expression
-    /// with its resolved sort.
+    /// `to_typed_string` annotates every subexpression with its resolved sort.
     #[test]
     #[cfg_attr(miri, ignore)] // Test is too slow under miri
     fn test_to_typed_string_annotates_every_subexpression() {

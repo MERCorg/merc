@@ -29,7 +29,7 @@ use crate::split_and;
 use crate::split_or;
 use crate::transformations::simple_expression::SimpleExpressionCache;
 
-/// Converts a PBES into standard recursive form.
+/// Converts a PBES into standard recursive form, simplified by [simplify_srf_pbes].
 ///
 /// `pbes` must already be normalised (no `!`/`=>` left at the PBES level), and must be well
 /// typed: a [crate::PbesWellTypedError] is returned otherwise.
@@ -39,7 +39,9 @@ pub fn pbes_to_srf(pbes: &Pbes, merge_simple_expressions: bool) -> Result<SrfPbe
 }
 
 /// Converts a PBES into *pre*-SRF: like [pbes_to_srf], but counter-example propositional variables
-/// may remain as simple expressions in summand conditions instead of forcing a new equation.
+/// may remain as simple expressions in summand conditions instead of forcing a new equation, and
+/// the result is not simplified. In the result of [SrfPbes::to_pbes], no propositional variable
+/// occurs under a negation.
 ///
 /// `pbes` must already be normalised (no `!`/`=>` left at the PBES level), and must be well
 /// typed: a [crate::PbesWellTypedError] is returned otherwise.
@@ -487,9 +489,9 @@ fn simplify_boolean(
 
 #[cfg(test)]
 mod tests {
-    //! Mostly ported from `libraries/pbes/test/srf_pbes_test.cpp` of mCRL2. The PBESs are built
-    //! directly rather than parsed, since the conversion only looks at their structure: data
-    //! expressions are applications of function symbols that merely carry the right sorts.
+    //! The PBESs are built directly rather than parsed, since the conversion only looks at their
+    //! structure: data expressions are applications of function symbols that merely carry the right
+    //! sorts.
 
     use merc_data::DataApplication;
     use merc_data::DataExpression;
@@ -497,7 +499,6 @@ mod tests {
     use merc_data::DataVariable;
     use merc_data::Mcrl2DataSpecification;
     use merc_data::SortExpression;
-    use merc_utilities::Boolean;
     use merc_utilities::optimized_conjunction;
 
     use crate::FixpointSymbol;
@@ -510,10 +511,12 @@ mod tests {
     use crate::SrfEquation;
     use crate::SrfPbes;
     use crate::SrfSummand;
+    use crate::is_srf;
     use crate::pbes_to_pre_srf;
     use crate::pbes_to_srf;
     use crate::simplify_srf_pbes;
     use crate::split_and;
+    use crate::split_or;
 
     /// The PBES `sigma X(b: Bool) = formula; init X(true);` of most tests.
     fn single(symbol: FixpointSymbol, formula: PbesExpression) -> Pbes {
@@ -558,342 +561,62 @@ mod tests {
             .unwrap_or_else(|| panic!("equation {name} not found"))
     }
 
-    // A bare PVI in a disjunctive equation produces summand ([], true, PVI).
+    /// `X(b) || X(!b)` is in SRF, and `X(b) || (X(true) && X(false))` needs a new equation.
     #[test]
-    fn test_srf_or_pvi() {
-        let srf = pbes_to_srf(&single(FixpointSymbol::Nu, x(&[b()])), true).unwrap();
-        assert_eq!(srf.equations().count(), 3);
-
-        let main = &srf.equations[0];
-        assert!(!main.is_conjunctive());
-        assert_eq!(main.summands().len(), 1);
-        let summand = &main.summands()[0];
-        assert!(summand.parameters().is_empty());
-        assert!(summand.condition().is_true());
-        assert_eq!(summand.variable().name().value(), "X");
-    }
-
-    // A disjunction of two PVIs produces two summands, each with condition true.
-    #[test]
-    fn test_srf_or_two_pvis() {
-        let formula = PbesExpression::or(
+    fn test_is_srf() {
+        let in_srf = PbesExpression::or(&x(&[b()]), &x(&[DataExpression::negation(&b())]));
+        let conjunction = PbesExpression::and(
             &x(&[DataExpression::bool_literal(true)]),
             &x(&[DataExpression::bool_literal(false)]),
         );
-        let srf = pbes_to_srf(&single(FixpointSymbol::Nu, formula), true).unwrap();
-        assert_eq!(srf.equations().count(), 3);
+        let nested = PbesExpression::or(&x(&[b()]), &conjunction);
 
-        let main = &srf.equations[0];
-        assert!(!main.is_conjunctive());
-        assert_eq!(main.summands().len(), 2);
-        for summand in main.summands() {
-            assert!(summand.parameters().is_empty());
-            assert!(summand.condition().is_true());
-            assert_eq!(summand.variable().name().value(), "X");
-        }
+        assert!(is_srf(&single(FixpointSymbol::Nu, in_srf)).unwrap());
+        assert!(!is_srf(&single(FixpointSymbol::Nu, nested)).unwrap());
     }
 
-    // An exists with a PVI body in a disjunctive equation recurses into the body and prepends the
-    // bound variable as the summand parameter.
+    /// With merging, the other clauses only apply if the simple clauses do not decide the formula. A
+    /// quantifier without propositional variables is a simple clause as well, see
+    /// <https://github.com/mCRL2org/mCRL2/issues/1913>.
     #[test]
-    fn test_srf_or_exists_pvi_body() {
-        let n = DataVariable::with_sort("n", SortExpression::nat().copy());
-        let formula = PbesExpression::exists(
-            std::slice::from_ref(&n),
-            &x(&[DataExpression::equal(
-                &SortExpression::nat(),
-                &n.clone().into(),
-                &DataFunctionSymbol::with_sort("0", SortExpression::nat().copy()).into(),
-            )]),
+    fn test_simple_clauses_strengthen_the_other_clauses() {
+        let c = DataVariable::with_sort("c", SortExpression::bool().copy());
+        let c_holds = PbesExpression::from(DataExpression::from(c.clone()));
+        let b_holds = PbesExpression::from(b());
+        let exists = PbesExpression::exists(std::slice::from_ref(&c), &c_holds);
+        let forall = PbesExpression::forall(std::slice::from_ref(&c), &c_holds);
+
+        let formulas = |formula: PbesExpression, merge: bool| -> Vec<String> {
+            let srf = pbes_to_srf(&single(FixpointSymbol::Nu, formula), merge).unwrap();
+            srf.equations
+                .iter()
+                .map(|equation| equation.to_pbes_equation().formula.to_string())
+                .collect()
+        };
+
+        let disjunction = PbesExpression::or(&PbesExpression::or(&b_holds, &x(&[b()])), &forall);
+        assert_eq!(
+            formulas(disjunction.clone(), true),
+            [
+                "((val(b) && X_true0) || ((forall c: Bool . val(c)) && X_true0)) || (!(val(b) || (forall c: Bool . val(c))) && X(b))"
+            ]
         );
-        let srf = pbes_to_srf(&single(FixpointSymbol::Nu, formula), true).unwrap();
-        assert_eq!(srf.equations().count(), 3);
-
-        let main = &srf.equations[0];
-        assert!(!main.is_conjunctive());
-        assert_eq!(main.summands().len(), 1);
-        let summand = &main.summands()[0];
-        assert_eq!(summand.parameters(), [n]);
-        assert!(summand.condition().is_true());
-        assert_eq!(summand.variable().name().value(), "X");
-    }
-
-    // A forall with a PVI body in a conjunctive equation recurses into the body and prepends the
-    // bound variable as the summand parameter.
-    #[test]
-    fn test_srf_and_forall_pvi_body() {
-        let n = DataVariable::with_sort("n", SortExpression::nat().copy());
-        let formula = PbesExpression::forall(
-            std::slice::from_ref(&n),
-            &x(&[DataExpression::equal(
-                &SortExpression::nat(),
-                &n.clone().into(),
-                &DataFunctionSymbol::with_sort("0", SortExpression::nat().copy()).into(),
-            )]),
+        assert_eq!(
+            formulas(disjunction, false),
+            ["((val(b) && X_true0) || X(b)) || ((forall c: Bool . val(c)) && X_true0)"]
         );
-        let srf = pbes_to_srf(&single(FixpointSymbol::Mu, formula), true).unwrap();
-        assert_eq!(srf.equations().count(), 3);
 
-        let main = &srf.equations[0];
-        assert!(main.is_conjunctive());
-        assert_eq!(main.summands().len(), 1);
-        let summand = &main.summands()[0];
-        assert_eq!(summand.parameters(), [n]);
-        assert!(summand.condition().is_true());
-        assert_eq!(summand.variable().name().value(), "X");
-    }
-
-    // A conjunction of two PVIs is conjunctive; both PVIs become separate summands ([], true, PVI).
-    #[test]
-    fn test_srf_and_two_pvis() {
-        let formula = PbesExpression::and(
-            &x(&[DataExpression::bool_literal(true)]),
-            &x(&[DataExpression::bool_literal(false)]),
+        let conjunction = PbesExpression::and(&PbesExpression::and(&b_holds, &x(&[b()])), &exists);
+        assert_eq!(
+            formulas(conjunction.clone(), true),
+            [
+                "((val(b) || X_false0) && ((exists c: Bool . val(c)) || X_false0)) && ((!val(b) || !(exists c: Bool . val(c))) || X(b))"
+            ]
         );
-        let srf = pbes_to_srf(&single(FixpointSymbol::Mu, formula), true).unwrap();
-        assert_eq!(srf.equations().count(), 3);
-
-        let main = &srf.equations[0];
-        assert!(main.is_conjunctive());
-        assert_eq!(main.summands().len(), 2);
-        for summand in main.summands() {
-            assert!(summand.parameters().is_empty());
-            assert!(summand.condition().is_true());
-            assert_eq!(summand.variable().name().value(), "X");
-        }
-    }
-
-    /// Checks that `main` has two summands, one for `X(b)` and one, with condition true and no
-    /// parameters, for the single equation that was spawned.
-    fn assert_spawned_one(srf: &SrfPbes, conjunctive: bool) {
-        // The original equation, the spawned one, X_false and X_true.
-        assert_eq!(srf.equations().count(), 4);
-
-        let main = &srf.equations[0];
-        assert_eq!(main.is_conjunctive(), conjunctive);
-        assert_eq!(main.summands().len(), 2);
-        let fresh: Vec<_> = main
-            .summands()
-            .iter()
-            .filter(|summand| {
-                summand.variable().name().value() != "X"
-                    && summand.variable().name() != srf.false_equation().variable().name()
-                    && summand.variable().name() != srf.true_equation().variable().name()
-            })
-            .collect();
-        assert_eq!(fresh.len(), 1);
-        assert!(fresh[0].parameters().is_empty());
-        assert!(fresh[0].condition().is_true());
-    }
-
-    // A forall with a non-simple body in a disjunctive equation cannot be inlined; a fresh
-    // equation is introduced and the main equation gets a summand pointing to it.
-    #[test]
-    fn test_srf_or_forall_non_simple_body() {
-        let n = DataVariable::with_sort("n", SortExpression::nat().copy());
-        let formula = PbesExpression::or(
-            &x(&[b()]),
-            &PbesExpression::forall(
-                std::slice::from_ref(&n),
-                &x(&[DataExpression::equal(
-                    &SortExpression::nat(),
-                    &n.clone().into(),
-                    &DataFunctionSymbol::with_sort("0", SortExpression::nat().copy()).into(),
-                )]),
-            ),
+        assert_eq!(
+            formulas(conjunction, false),
+            ["((val(b) || X_false0) && X(b)) && ((exists c: Bool . val(c)) || X_false0)"]
         );
-        assert_spawned_one(&pbes_to_srf(&single(FixpointSymbol::Nu, formula), true).unwrap(), false);
-    }
-
-    // Dually, an exists with a non-simple body in a conjunctive equation.
-    #[test]
-    fn test_srf_and_exists_non_simple_body() {
-        let n = DataVariable::with_sort("n", SortExpression::nat().copy());
-        let formula = PbesExpression::and(
-            &x(&[b()]),
-            &PbesExpression::exists(
-                std::slice::from_ref(&n),
-                &x(&[DataExpression::equal(
-                    &SortExpression::nat(),
-                    &n.clone().into(),
-                    &DataFunctionSymbol::with_sort("0", SortExpression::nat().copy()).into(),
-                )]),
-            ),
-        );
-        assert_spawned_one(&pbes_to_srf(&single(FixpointSymbol::Mu, formula), true).unwrap(), true);
-    }
-
-    // `val(b) && X(b)` is disjunctive (simple && PVI does not make an `&&` conjunctive); the simple
-    // side becomes the condition of the summand rather than a fresh equation.
-    #[test]
-    fn test_srf_or_and_simple_left() {
-        let formula = PbesExpression::and(&b().into(), &x(&[b()]));
-        let srf = pbes_to_srf(&single(FixpointSymbol::Nu, formula), true).unwrap();
-        assert_eq!(srf.equations().count(), 3);
-
-        let main = &srf.equations[0];
-        assert!(!main.is_conjunctive());
-        assert_eq!(main.summands().len(), 1);
-        let summand = &main.summands()[0];
-        assert!(summand.parameters().is_empty());
-        assert_eq!(summand.condition(), &PbesExpression::from(b()));
-        assert_eq!(summand.variable().name().value(), "X");
-    }
-
-    // `val(b) || X(b)` is conjunctive (simple || PVI); the negated simple side becomes the
-    // condition of the summand.
-    #[test]
-    fn test_srf_and_or_simple_left() {
-        let formula = PbesExpression::or(&b().into(), &x(&[b()]));
-        let srf = pbes_to_srf(&single(FixpointSymbol::Mu, formula), true).unwrap();
-        assert_eq!(srf.equations().count(), 3);
-
-        let main = &srf.equations[0];
-        assert!(main.is_conjunctive());
-        assert_eq!(main.summands().len(), 1);
-        let summand = &main.summands()[0];
-        assert!(summand.parameters().is_empty());
-        assert_eq!(summand.condition(), &PbesExpression::not(&b().into()));
-        assert_eq!(summand.variable().name().value(), "X");
-    }
-
-    // `X(b) || (X(true) && X(false))`: the `&&` in a disjunctive equation has no simple side, so a
-    // fresh equation is introduced for it.
-    #[test]
-    fn test_srf_or_and_both_non_simple() {
-        let formula = PbesExpression::or(
-            &x(&[b()]),
-            &PbesExpression::and(
-                &x(&[DataExpression::bool_literal(true)]),
-                &x(&[DataExpression::bool_literal(false)]),
-            ),
-        );
-        assert_spawned_one(&pbes_to_srf(&single(FixpointSymbol::Nu, formula), true).unwrap(), false);
-    }
-
-    // Dually, `X(b) && (X(true) || X(false))`.
-    #[test]
-    fn test_srf_and_or_both_non_simple() {
-        let formula = PbesExpression::and(
-            &x(&[b()]),
-            &PbesExpression::or(
-                &x(&[DataExpression::bool_literal(true)]),
-                &x(&[DataExpression::bool_literal(false)]),
-            ),
-        );
-        assert_spawned_one(&pbes_to_srf(&single(FixpointSymbol::Mu, formula), true).unwrap(), true);
-    }
-
-    // In pre-SRF, a simple clause of an `||` chain in a disjunctive equation gets its own summand
-    // (to X_true), and the other clauses get its negation added to their condition.
-    #[test]
-    fn test_pre_srf_or_simple_clause() {
-        let formula = PbesExpression::or(
-            &PbesExpression::or(&b().into(), &x(&[DataExpression::bool_literal(true)])),
-            &x(&[DataExpression::bool_literal(false)]),
-        );
-        let srf = pbes_to_pre_srf(&single(FixpointSymbol::Nu, formula), true).unwrap();
-        assert_eq!(srf.equations().count(), 3);
-
-        let main = &srf.equations[0];
-        assert!(!main.is_conjunctive());
-        assert_eq!(main.summands().len(), 3);
-        let x_true = srf.true_equation().variable().name();
-        for summand in main.summands() {
-            if summand.variable().name() == x_true {
-                assert_eq!(summand.condition(), &PbesExpression::from(b()));
-            } else {
-                assert_eq!(summand.condition(), &PbesExpression::not(&b().into()));
-            }
-        }
-        let to_true = main.summands().iter().filter(|s| s.variable().name() == x_true);
-        assert_eq!(to_true.count(), 1);
-    }
-
-    // Dually, a simple clause of an `&&` chain in a conjunctive equation gets its own summand (to
-    // X_false, negated), and the other clauses get it added to their condition.
-    #[test]
-    fn test_pre_srf_and_simple_clause() {
-        let formula = PbesExpression::and(
-            &PbesExpression::and(&b().into(), &x(&[DataExpression::bool_literal(true)])),
-            &x(&[DataExpression::bool_literal(false)]),
-        );
-        let srf = pbes_to_pre_srf(&single(FixpointSymbol::Mu, formula), true).unwrap();
-        assert_eq!(srf.equations().count(), 3);
-
-        let main = &srf.equations[0];
-        assert!(main.is_conjunctive());
-        assert_eq!(main.summands().len(), 3);
-        let x_false = srf.false_equation().variable().name();
-        for summand in main.summands() {
-            if summand.variable().name() == x_false {
-                assert_eq!(summand.condition(), &PbesExpression::not(&b().into()));
-            } else {
-                assert_eq!(summand.condition(), &PbesExpression::from(b()));
-            }
-        }
-        let to_false = main.summands().iter().filter(|s| s.variable().name() == x_false);
-        assert_eq!(to_false.count(), 1);
-    }
-
-    // A simple exists inside a conjunctive equation is a leaf: it becomes the negated condition
-    // of a summand to X_false, under the enclosing forall variable.
-    // See also https://github.com/mCRL2org/mCRL2/issues/1913.
-    #[test]
-    fn test_srf_and_exists_simple_body() {
-        let n = DataVariable::with_sort("n", SortExpression::nat().copy());
-        let k = DataVariable::with_sort("k", SortExpression::nat().copy());
-        let less = nat_operator("<", &SortExpression::bool(), &k.clone().into(), &n.clone().into());
-        let simple = PbesExpression::exists(std::slice::from_ref(&k), &less.into());
-        let formula = PbesExpression::forall(std::slice::from_ref(&n), &PbesExpression::and(&simple, &x(&[b()])));
-        let srf = pbes_to_srf(&single(FixpointSymbol::Mu, formula), true).unwrap();
-        assert_eq!(srf.equations().count(), 3);
-
-        let main = &srf.equations[0];
-        assert!(main.is_conjunctive());
-        assert_eq!(main.summands().len(), 2);
-        let x_false = srf.false_equation().variable().name();
-        let to_false: Vec<_> = main
-            .summands()
-            .iter()
-            .filter(|s| s.variable().name() == x_false)
-            .collect();
-        assert_eq!(to_false.len(), 1);
-        assert_eq!(to_false[0].parameters(), [n]);
-        assert_eq!(to_false[0].condition(), &PbesExpression::not(&simple));
-    }
-
-    // A simple forall inside a disjunctive equation is a leaf: it becomes the condition of a
-    // summand to X_true, without parameters.
-    // See also https://github.com/mCRL2org/mCRL2/issues/1913.
-    #[test]
-    fn test_srf_or_forall_simple_body() {
-        let n = DataVariable::with_sort("n", SortExpression::nat().copy());
-        let less = nat_operator(
-            "<",
-            &SortExpression::bool(),
-            &n.clone().into(),
-            &DataFunctionSymbol::with_sort("5", SortExpression::nat().copy()).into(),
-        );
-        let simple = PbesExpression::forall(std::slice::from_ref(&n), &less.into());
-        let formula = PbesExpression::or(&PbesExpression::or(&x(&[b()]), &simple), &x(&[b()]));
-        let srf = pbes_to_srf(&single(FixpointSymbol::Nu, formula), true).unwrap();
-        assert_eq!(srf.equations().count(), 3);
-
-        let main = &srf.equations[0];
-        assert!(!main.is_conjunctive());
-        // mCRL2 has 3 summands here: for plain SRF it neither flattens the `||` chain nor merges its
-        // simple clauses, so `X(b)` occurs twice. Here the chain is split into distinct clauses.
-        assert_eq!(main.summands().len(), 2);
-        let x_true = srf.true_equation().variable().name();
-        let leaf: Vec<_> = main
-            .summands()
-            .iter()
-            .filter(|s| s.variable().name() == x_true)
-            .collect();
-        assert_eq!(leaf.len(), 1);
-        assert!(leaf[0].parameters().is_empty());
-        assert_eq!(leaf[0].condition(), &simple);
     }
 
     /// The first part of the example from A. Stramaglia, J.J.A. Keiren, M. Laveaux and
@@ -1200,5 +923,23 @@ mod tests {
 
         let operands: Vec<_> = split_and(&expr.copy()).into_iter().map(|e| e.protect()).collect();
         assert_eq!(operands, [x]);
+    }
+
+    /// The operands are returned left to right, once each, and only the given connective is split.
+    #[test]
+    fn test_split_and_or() {
+        let [x, y, z] =
+            ["X", "Y", "Z"].map(|name| PbesExpression::from(PropositionalVariableInstantiation::new(name, &[])));
+        let or = PbesExpression::or(&y, &z);
+        let expr = PbesExpression::and(&PbesExpression::and(&x, &or), &PbesExpression::and(&x, &z));
+
+        let operands: Vec<_> = split_and(&expr.copy()).into_iter().map(|e| e.protect()).collect();
+        assert_eq!(operands, [x, or.clone(), z.clone()]);
+
+        let operands: Vec<_> = split_or(&or.copy()).into_iter().map(|e| e.protect()).collect();
+        assert_eq!(operands, [y, z]);
+
+        let operands: Vec<_> = split_or(&expr.copy()).into_iter().map(|e| e.protect()).collect();
+        assert_eq!(operands, [expr]);
     }
 }

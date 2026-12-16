@@ -290,51 +290,90 @@ impl fmt::Display for ModalEquationSystem {
 
 #[cfg(test)]
 mod tests {
+    use std::ops::ControlFlow;
+
+    use merc_syntax::StateFrmKind;
+    use merc_syntax::Traverse;
     use merc_syntax::UntypedStateFrmSpec;
 
-    use crate::variable_resolution::resolve_modal_variables;
-
-    use crate::ModalEquationSystem;
+    use crate::FormulaType;
+    use crate::ModalSpecification;
 
     #[test]
     #[cfg_attr(miri, ignore)] // pest calls into psm, which miri does not support.
     fn test_fixpoint_equation_system_construction() {
-        let mut spec = UntypedStateFrmSpec::parse("mu X. [a]X && nu Y. <b>true").unwrap();
-        let mut state_var_ids = resolve_modal_variables(&mut spec.formula);
-        let fes = ModalEquationSystem::new(&spec.formula, &mut state_var_ids);
+        let spec = check("mu X. [a]X && nu Y. <b>true");
+        let system = spec.equation_system();
 
-        println!("{}", fes);
-
-        assert_eq!(fes.equations.len(), 2);
-        assert_eq!(fes.alternation_depth(0), 1);
-        assert_eq!(fes.alternation_depth(1), 0);
+        assert_eq!(system.to_string(), "0: mu X = ([a]X && Y)\n1: nu Y = <b>true");
+        assert_eq!(system.len(), 2);
+        assert_eq!(system.alternation_depth(0), 1);
+        assert_eq!(system.alternation_depth(1), 0);
     }
 
     #[test]
     #[cfg_attr(miri, ignore)] // pest calls into psm, which miri does not support.
     fn test_fixpoint_equation_system_example() {
-        let mut spec =
-            UntypedStateFrmSpec::parse(include_str!("../../../../examples/vpg/running_example.mcf")).unwrap();
-        let mut state_var_ids = resolve_modal_variables(&mut spec.formula);
-        let fes = ModalEquationSystem::new(&spec.formula, &mut state_var_ids);
+        let spec = check(include_str!("../../../../examples/vpg/running_example.mcf"));
+        let system = spec.equation_system();
 
-        println!("{}", fes);
+        assert_eq!(
+            system.to_string(),
+            "0: nu X = Y\n1: mu Y = ([ins]Y && ([xxl]Y && [std]X))"
+        );
+        assert_eq!(system.alternation_depth(0), 2);
+        assert_eq!(system.alternation_depth(1), 1);
+    }
 
-        assert_eq!(fes.equations.len(), 2);
-        assert_eq!(fes.alternation_depth(0), 2);
-        assert_eq!(fes.alternation_depth(1), 1);
+    /// `mu X. (nu X. X)` is legal: the inner `X` shadows the outer one, and both get an equation.
+    #[test]
+    #[cfg_attr(miri, ignore)] // pest calls into psm, which miri does not support.
+    fn test_fixpoint_equation_system_shadowed_names_do_not_collide() {
+        let spec = check("mu X. [true](nu X. X)");
+        let system = spec.equation_system();
+
+        assert_eq!(system.to_string(), "0: mu X = [true]X\n1: nu X = X");
+        let ids: Vec<_> = system.iter().map(|equation| equation.variable().id).collect();
+        assert_eq!(ids.len(), 2);
+        assert_ne!(ids[0], ids[1]);
+        // Both occurrences of `X` refer to the inner equation.
+        for equation in system.iter() {
+            let referenced = equation.body().visit(|formula| match &formula.node {
+                StateFrmKind::Resolved(_, _, id) => ControlFlow::Break(*id),
+                _ => ControlFlow::Continue(()),
+            });
+            assert_eq!(referenced, ids[1]);
+        }
     }
 
     #[test]
     #[cfg_attr(miri, ignore)] // pest calls into psm, which miri does not support.
-    fn test_fixpoint_equation_system_shadowed_names_do_not_collide() {
-        // `mu X. (nu X. ...)`: legal mCRL2 syntax where the inner `X` shadows the outer one.
-        // Equations are keyed by `StateVarId`, assigned during resolution, so this must not panic
-        // the way a name-keyed equation system would.
-        let mut spec = UntypedStateFrmSpec::parse("mu X. [true](nu X. X)").unwrap();
-        let mut state_var_ids = resolve_modal_variables(&mut spec.formula);
-        let fes = ModalEquationSystem::new(&spec.formula, &mut state_var_ids);
+    fn test_formula_without_fixpoint_gets_a_placeholder_equation() {
+        let spec = check("[a]true");
+        let system = spec.equation_system();
 
-        assert_eq!(fes.equations.len(), 2);
+        assert_eq!(system.to_string(), "0: mu X0 = [a]true");
+        assert_eq!(system.alternation_depth(0), 0);
+
+        // The name of the placeholder does not occur in the formula.
+        let spec = check("[a](mu X0. [a]X0)");
+        assert_eq!(spec.equation_system().to_string(), "0: mu X1 = [a]X0\n1: mu X0 = [a]X0");
+    }
+
+    /// A nested fixpoint is replaced by its variable, applied to the initial values of its parameters.
+    #[test]
+    #[cfg_attr(miri, ignore)] // pest calls into psm, which miri does not support.
+    fn test_nested_fixpoint_keeps_its_initial_values() {
+        let spec = check("nu Y. mu X(n: Nat = 1, b: Bool = true). val(b) || X(n, b)");
+        let system = spec.equation_system();
+
+        assert_eq!(system.equation(0).body().to_string(), "X(1, true)");
+        assert_eq!(system.equation(1).body().to_string(), "(val(b) || X(n, b))");
+    }
+
+    /// Type checks `text` as a boolean modal formula.
+    fn check(text: &str) -> ModalSpecification {
+        let spec = UntypedStateFrmSpec::parse(text).expect("the formula should parse");
+        ModalSpecification::from_untyped(spec, FormulaType::Bool).expect("the formula should type check")
     }
 }

@@ -259,11 +259,8 @@ mod tests {
         }
     }
 
-    /// Inference resolves variables by name, so without this check a
-    /// duplicate would win by declaration order: `var n: Bool; n: Nat;` was
-    /// accepted (the later `n: Nat` shadowing the earlier declaration) while
-    /// the swapped order was rejected with a misleading no-typing error.
-    /// mCRL2 rejects both ("The variable n occurs multiple times").
+    /// mCRL2 rejects both orders ("The variable n occurs multiple times"); resolving by name
+    /// would otherwise let the later declaration win.
     #[test]
     #[cfg_attr(miri, ignore)] // Test is too slow under miri
     fn test_duplicate_equation_variable_is_rejected() {
@@ -271,11 +268,9 @@ mod tests {
             "map f: Nat -> Bool; var n: Bool; n: Nat; eqn f(n) = true;",
             "map f: Nat -> Bool; var n: Nat; n: Bool; eqn f(n) = true;",
         ] {
-            let spec = UntypedDataSpecification::parse(text).unwrap();
-            match DataSpecification::from_untyped(spec) {
-                Err(WellTypedError::DuplicateEquationVariable { variable, .. }) if variable == "n" => {}
-                Err(other) => panic!("Unexpected error {:?}", other),
-                _ => panic!("Expected from_untyped to fail"),
+            match typecheck_err(text) {
+                WellTypedError::DuplicateEquationVariable { variable, .. } => assert_eq!(variable, "n"),
+                other => panic!("unexpected error {other:?}"),
             }
         }
     }
@@ -297,32 +292,42 @@ mod tests {
     #[test]
     #[cfg_attr(miri, ignore)] // Test is too slow under miri
     fn test_product_sort_outside_function_domain_is_rejected() {
-        for text in [
-            "map f: Pos -> (Pos # Pos);",
-            "map f: List(Pos # Pos);",
-            "sort D = Bool # Bool;",
-            "map f: Nat; var x: Nat # Nat; eqn f = 0;",
-            "map f: ((Pos # Pos) -> Bool) -> (Nat # Nat);",
+        for (text, product) in [
+            ("map f: Pos -> (Pos # Pos);", "Pos # Pos"),
+            ("map f: List(Pos # Pos);", "Pos # Pos"),
+            ("sort D = Bool # Bool;", "Bool # Bool"),
+            ("map f: Nat; var x: Nat # Nat; eqn f = 0;", "Nat # Nat"),
+            ("map f: ((Pos # Pos) -> Bool) -> (Nat # Nat);", "Nat # Nat"),
         ] {
-            match DataSpecification::from_untyped(UntypedDataSpecification::parse(text).unwrap()) {
-                Err(WellTypedError::ProductSortOutsideFunctionDomain { .. }) => {}
-                Err(other) => panic!("unexpected error {other:?} for {text}"),
-                Ok(_) => panic!("expected {text} to be rejected"),
+            match typecheck_err(text) {
+                WellTypedError::ProductSortOutsideFunctionDomain { sort, span } => {
+                    assert_eq!(sort, format!("({product})"), "{text}");
+                    assert_eq!(span.start, text.rfind(product).unwrap(), "{text}");
+                }
+                other => panic!("unexpected error {other:?} for {text}"),
             }
         }
     }
 
+    /// A constant constructor makes its sort non-empty, and an abstract argument sort is assumed to
+    /// be non-empty.
     #[test]
     #[cfg_attr(miri, ignore)] // Test is too slow under miri
-    fn test_product_sort_in_function_domain_is_allowed() {
-        // Parenthesized products inside a domain are still domain separators,
-        // including in a nested higher-order function sort.
+    fn test_non_empty_sorts() {
         for text in [
-            "map f: (Pos # Pos) # Pos -> Bool;",
-            "map f: ((Pos # Pos) -> Bool) -> Bool;",
+            "sort S;\ncons c: S;",
+            "sort D;\n     E;\ncons c: D -> E;",
+            "sort D;\nmap f: D -> D;",
         ] {
             DataSpecification::from_untyped(UntypedDataSpecification::parse(text).unwrap())
                 .unwrap_or_else(|err| panic!("expected {text} to typecheck, got {err}"));
+        }
+    }
+
+    fn typecheck_err(text: &str) -> WellTypedError {
+        match DataSpecification::from_untyped(UntypedDataSpecification::parse(text).unwrap()) {
+            Err(err) => err,
+            Ok(_) => panic!("expected {text} to be rejected"),
         }
     }
 }

@@ -93,6 +93,10 @@ fn test_action_with_mismatched_argument_sort_is_rejected() {
         matches!(error, ProcessError::NoMatchingOverload { .. }),
         "got {error:?}"
     );
+    assert_eq!(
+        error.to_string(),
+        "no overload of 'a' accepts these arguments (first overload: 'true' has no valid sort assignment matching sort 'Nat')"
+    );
 }
 
 #[test]

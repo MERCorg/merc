@@ -195,38 +195,34 @@ mod tests {
     use std::hash::Hash;
     use std::hash::Hasher;
 
+    use merc_syntax::DataExpr;
     use merc_syntax::DataExprKind;
     use merc_syntax::OffsetSpans;
     use merc_syntax::UntypedDataSpecification;
 
     use super::resolve_data_specification_variables;
+    use crate::DataSpecification;
 
-    /// Rebasing a resolved tree moves every binder's declaration span, but must leave its
-    /// expressions equal to, and hashing the same as, the originals.
+    /// Rebasing a resolved tree moves every declaration span, but leaves its expressions equal to,
+    /// and hashing the same as, the originals.
     #[test]
-    #[cfg_attr(miri, ignore)] // pest calls into psm, which miri does not support.
+    #[cfg_attr(miri, ignore)] // Test is too slow under miri
     fn test_rebased_resolved_expression_keeps_its_identity() {
-        let text = "map f: Nat -> Nat; var n: Nat; eqn f(n) = n;";
-        let mut spec = UntypedDataSpecification::parse(text).unwrap();
-        resolve_data_specification_variables(&mut spec);
-
-        let mut rebased = spec.clone();
+        let spec = typed("map f: Nat -> Nat; var n: Nat; eqn f(n) = n;");
+        let original = spec.data_specification().clone();
+        let mut rebased = original.clone();
         rebased.offset_spans(100);
 
-        let original = &spec.equation_declarations[0].equations[0].rhs;
+        let original = &original.equation_declarations[0].equations[0].rhs;
         let shifted = &rebased.equation_declarations[0].equations[0].rhs;
         let (DataExprKind::Resolved(_, before), DataExprKind::Resolved(_, after)) = (&original.node, &shifted.node)
         else {
             panic!("expected the right-hand side to resolve to the equation variable");
         };
-        assert_eq!(
-            after.span.start,
-            before.span.start + 100,
-            "the declaration span is rebased"
-        );
+        assert_eq!(after.span.start, before.span.start + 100);
 
         assert_eq!(original, shifted);
-        let hash = |expr: &merc_syntax::DataExpr| {
+        let hash = |expr: &DataExpr| {
             let mut hasher = DefaultHasher::new();
             expr.hash(&mut hasher);
             hasher.finish()
@@ -295,5 +291,9 @@ mod tests {
             &second.rhs.node,
             DataExprKind::Resolved(name, var_id) if name == "y" && **var_id == y_declared
         ));
+    }
+
+    fn typed(text: &str) -> DataSpecification {
+        DataSpecification::from_untyped(UntypedDataSpecification::parse(text).unwrap()).unwrap()
     }
 }

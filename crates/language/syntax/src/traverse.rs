@@ -45,8 +45,8 @@ pub enum MixedNode<'a> {
     PresExpr(&'a PresExpr),
 }
 
-/// The shared step of [Traverse::visit_mixed]/[Traverse::try_visit_mixed]: appends `node`'s
-/// children to `stack`, in the order they should be visited in.
+/// Pushes the children of `node`, of any node type, onto `stack` so that they are popped in
+/// written order: first the children of another type, then those of the same type.
 fn mixed_push_children<'a>(node: MixedNode<'a>, stack: &mut Vec<MixedNode<'a>>) {
     fn extend<'a, N: Traverse>(node: &'a N, into: &mut Vec<MixedNode<'a>>) {
         node.push_mixed_children(into);
@@ -66,31 +66,23 @@ fn mixed_push_children<'a>(node: MixedNode<'a>, stack: &mut Vec<MixedNode<'a>>) 
         MixedNode::PbesExpr(node) => extend(node, &mut children),
         MixedNode::PresExpr(node) => extend(node, &mut children),
     }
-    // Reproduces the same "push in written order, then reverse so the LIFO stack pops them back
-    // out in that order" trick every other stack-based walk in this file uses.
+    // Reversed, so that the stack pops them in written order.
     stack.extend(children.into_iter().rev());
 }
 
-/// A syntax tree node whose children are the same type, traversed top-down.
+/// A syntax tree node whose children are of the same type.
 ///
-/// [Traverse::push_children]/[Traverse::push_children_mut] define a node type's direct children;
-/// everything else (iteration, early exit, errors, context, substitution) is shared here. Walks use
-/// an explicit heap stack rather than native recursion, so depth is bounded by memory, not the call
-/// stack (see `stack_depth_probe` in this module's tests). [Traverse::try_transform] does the same
-/// for bottom-up rewriting via two worklists of owned nodes instead, since a bottom-up rewrite needs
-/// a node's children finished before the node itself, which the borrow-based walk above can't do for
-/// a `Box`/`Vec`-owned tree.
+/// An implementation only defines the direct children ([Traverse::push_children] and
+/// [Traverse::push_children_mut]); the walks are provided. Top-down walks visit in pre-order and
+/// children left to right; [Traverse::try_transform] rewrites in post-order. All walks use an
+/// explicit heap stack instead of native recursion, so trees of any depth can be traversed without
+/// overflowing the call stack.
 ///
-/// None of this crosses into a different node type on its own (e.g. a [StateFrm] into the [RegFrm]
-/// of a `Modality`). [Traverse::visit_mixed]/[Traverse::try_visit_mixed] do cross node types in one
-/// walk (see [MixedNode]). [Traverse::visit_subtree_scoped]/[Traverse::apply_subtree_scoped] add an
-/// exit hook alongside [Visit]'s entry callback, for scoped mutable state that must be popped once a
-/// node's whole subtree, not just the node, is done.
+/// The walks stay within one node type, e.g. they do not enter the [RegFrm] of a [StateFrm]
+/// modality, except [Traverse::visit_mixed] and [Traverse::try_visit_mixed], which visit
+/// every [MixedNode].
 pub trait Traverse: Sized {
     /// Appends each direct child of this node to `stack`, paired with `context`, in written order.
-    ///
-    /// The only part of the traversal that knows a node's shape; [Self::drive] and
-    /// [Self::visit_subtree] drain the stack generically.
     fn push_children<'a, C: Copy>(
         &'a self,
         context: C,
@@ -104,10 +96,9 @@ pub trait Traverse: Sized {
         stack: &mut Vec<(&'a mut Self, C)>,
     ) -> Recursion<Infallible, Infallible>;
 
-    /// See [Traverse::apply_children]; this variant rewrites each child bottom-up.
-    ///
-    /// Built on [Traverse::try_transform], one call per direct child, so this adds no native
-    /// recursion of its own — call depth is bounded by branching factor, not tree depth.
+    /// Rewrites the subtree of each direct child bottom-up with [Traverse::try_transform], left to
+    /// right; this node itself is not passed to `function`. Stops at the first error, in which case
+    /// the tree is left in an unspecified state.
     fn transform_children<E, F>(&mut self, function: &mut F) -> Result<(), E>
     where
         Self: Default,
@@ -123,18 +114,16 @@ pub trait Traverse: Sized {
         Ok(())
     }
 
-    /// Wraps `self` in the [MixedNode] variant naming its own type, so [Traverse::visit_mixed] can
-    /// hold nodes of every traversable type on one stack.
+    /// Wraps `self` in the [MixedNode] variant of its own type.
     fn as_mixed(&self) -> MixedNode<'_>;
 
-    /// Appends this node's children of a *different* [Traverse] type to `sink`, for
-    /// [Traverse::visit_mixed] to follow. Defaults to nothing; only [StateFrm] and [RegFrm]
-    /// override it.
+    /// Appends the children of this node that [Traverse::visit_mixed] follows into a different
+    /// [Traverse] type to `sink`, in written order: the [RegFrm] of a [StateFrm] and the [ActFrm] of
+    /// a [RegFrm]. Data expressions and sorts inside another type of node are not included.
     fn push_mixed_children<'a>(&'a self, _sink: &mut Vec<MixedNode<'a>>) {}
 
-    /// Drains an explicit stack of pending `(node, context)` pairs depth-first, in the order they
-    /// would be visited by native pre-order recursion — the shared core of [Self::visit_subtree]
-    /// and [Self::apply_subtree], parameterized only by how a single node is handled.
+    /// Calls `step` on the nodes of `stack` and their subtrees in pre-order, popping from the end
+    /// of `stack`. Stops at the first break or error.
     fn drive<C, T, E>(
         mut stack: Vec<(&mut Self, C)>,
         mut step: impl FnMut(&mut Self, C) -> Visit<Infallible, C, T, E>,
@@ -147,9 +136,7 @@ pub trait Traverse: Sized {
                 Err(error) => return ControlFlow::Break(Err(error)),
                 Ok(ControlFlow::Break(value)) => return ControlFlow::Break(Ok(value)),
                 Ok(ControlFlow::Continue(Step::Prune)) => continue,
-                // `Step::Replace` is uninhabited for a read-only walk, which is how it rules
-                // substitution out without a second callback type; a mutating walk replaces the
-                // node itself inside `step` and never calls back in here for it.
+                // Uninhabited: a mutating walk replaces the node inside `step`.
                 Ok(ControlFlow::Continue(Step::Replace(replacement))) => match replacement {},
                 Ok(ControlFlow::Continue(Step::Into(context))) => context,
             };
@@ -160,7 +147,8 @@ pub trait Traverse: Sized {
         ControlFlow::Continue(())
     }
 
-    /// Visits this node and then, unless the callback breaks or prunes, its children.
+    /// Visits this node and its subtree in pre-order, threading `context` from a node to its
+    /// children. Stops at the first break or error; [Step::Prune] skips the children of a node.
     fn visit_subtree<'a, C, T, E, F>(&'a self, context: C, function: &mut F) -> Recursion<T, E>
     where
         C: Copy,
@@ -182,15 +170,13 @@ pub trait Traverse: Sized {
         ControlFlow::Continue(())
     }
 
-    /// See [Traverse::visit_subtree]; additionally calls `exit` right after a node's children have
-    /// all been visited — the enter/exit pair a plain [Visit] callback cannot express, for scoped
-    /// mutable `state` that must be popped once a node's whole subtree is done, not merely once
-    /// `enter` returns.
+    /// See [Traverse::visit_subtree], with `enter` as the callback; additionally calls `exit` once
+    /// the subtree of a node is done, for scoped `state`.
     ///
-    /// `enter` and `exit` are separate `FnMut`s (so each can borrow `state` independently) that
-    /// typically re-match the same node kinds, pushing or popping only where scoping is needed.
-    /// `exit` always gets the same `context` `enter` was given, and still runs — innermost first —
-    /// for a pruned node or one still open when the walk stops early, so scoped state never dangles.
+    /// `exit` receives the node and the `context` that `enter` received. It runs for every node
+    /// whose `enter` continued, including pruned nodes, innermost first; when the walk stops on a
+    /// break or error, `exit` still runs for every node that is still open, but not for the node
+    /// that stopped it.
     fn visit_subtree_scoped<'a, C, S, T, E, F, G>(
         &'a self,
         context: C,
@@ -248,7 +234,7 @@ pub trait Traverse: Sized {
         ControlFlow::Continue(())
     }
 
-    /// See [Traverse::visit_subtree_scoped]; the ergonomic top-level entry point, mirroring
+    /// See [Traverse::visit_subtree_scoped]; returns the value of a break, like
     /// [Traverse::visit_with].
     fn visit_scoped<'a, C, S, T, E, F, G>(
         &'a self,
@@ -269,13 +255,12 @@ pub trait Traverse: Sized {
         }
     }
 
-    /// The mutating counterpart of [Traverse::visit_subtree_scoped], for callers that must rewrite
-    /// nodes in place while still needing the enter/exit split for scoped state.
+    /// See [Traverse::visit_subtree_scoped]; `enter` may modify the node in place before its
+    /// children are visited.
     ///
-    /// Unlike [Traverse::visit_subtree_scoped], `exit` does not receive the node it is un-scoping —
-    /// holding a reference to it across the later `&mut` borrow used to reach its children would
-    /// alias. `exit` gets only `context` and `state`; a caller whose `exit` needs to know what kind
-    /// of node it's un-scoping has `enter` push that onto `state` for `exit` to pop.
+    /// `exit` receives only the `context` and `state`, not the node, since the node is mutably
+    /// borrowed to reach its children. An `exit` that needs to know the node can have `enter` record
+    /// it in `state`.
     fn apply_subtree_scoped<C, S, T, E, F, G>(
         &mut self,
         context: C,
@@ -333,8 +318,8 @@ pub trait Traverse: Sized {
         ControlFlow::Continue(())
     }
 
-    /// See [Traverse::apply_subtree_scoped]; the ergonomic top-level entry point, mirroring
-    /// [Traverse::visit_scoped]/[Traverse::apply_with].
+    /// See [Traverse::apply_subtree_scoped]; returns the value of a break, like
+    /// [Traverse::apply_with].
     fn apply_scoped<C, S, T, E, F, G>(
         &mut self,
         context: C,
@@ -354,7 +339,8 @@ pub trait Traverse: Sized {
         }
     }
 
-    /// See [Traverse::visit_subtree]; a replaced node is not descended into.
+    /// See [Traverse::visit_subtree]; [Step::Replace] replaces the node in place, and the
+    /// replacement is not descended into.
     fn apply_subtree<C, T, E, F>(&mut self, context: C, function: &mut F) -> Recursion<T, E>
     where
         C: Copy,
@@ -457,13 +443,13 @@ pub trait Traverse: Sized {
         }
     }
 
-    /// Visits `self` and its subtree, crossing into a different [Traverse] type wherever
-    /// [Traverse::push_mixed_children] reports one (e.g. [StateFrm] → [RegFrm] → [ActFrm]) — unlike
-    /// every other traversal here, which stays within a single node type.
+    /// Visits `self` and its subtree in pre-order, including the children of another node type
+    /// (e.g. [StateFrm] to [RegFrm] to [ActFrm]). The children of another type of a node are
+    /// visited before its children of the same type. Stops at the first break or error.
     ///
-    /// The callback receives a [MixedNode]. There is no shared `context`, [Step::Prune], or
-    /// [Step::Replace]: those need a `Copy` context shared across every node type, which a walk
-    /// spanning several unrelated types can't offer without type erasure.
+    /// Data expressions and sorts that occur inside another type of node are not visited.
+    ///
+    /// There is no context and no pruning or replacement.
     fn try_visit_mixed<'a, T, E>(
         &'a self,
         mut function: impl FnMut(MixedNode<'a>) -> Result<ControlFlow<T>, E>,
@@ -533,17 +519,9 @@ pub trait Traverse: Sized {
         Ok(self)
     }
 
-    /// Rewrites this node and its subtree bottom-up: children are rewritten before the node itself,
-    /// so the callback always sees final children — the counterpart of [Traverse::apply_mut]
-    /// (top-down). The callback rewrites through `&mut`, so nothing is cloned.
-    ///
-    /// A bottom-up rewrite needs a node's children finished before the node, which the borrow-based
-    /// stack in [Traverse::apply_subtree] can't do for a `Box`/`Vec`-owned tree. This instead moves
-    /// *owned* nodes between two worklists: `stack` holds `Enter`/`Assemble` frames and `results`
-    /// accumulates finished nodes. `Enter(node)` detaches and pushes its children (via
-    /// [std::mem::take]), then an `Assemble` frame to run once they're done; `Assemble` pulls its
-    /// node's children off the end of `results`, puts them back, calls `function`, and pushes the
-    /// result.
+    /// Rewrites this node and its subtree in post-order, children left to right: `function` is
+    /// called on a node after its children have been rewritten and put back. Stops at the first
+    /// error, in which case the tree is left in an unspecified state.
     fn try_transform<E, F>(&mut self, function: &mut F) -> Result<(), E>
     where
         Self: Default,
@@ -620,9 +598,8 @@ pub trait Traverse: Sized {
 /// An optional `mixed: { ... }` section describes children of a *different* node type, for
 /// [Traverse::push_mixed_children]; omitting it leaves that method at its empty default.
 ///
-/// `kind: $Kind` also generates `impl TakeRecursiveChildren for $Kind`, reusing the same arms to fix
-/// a related but distinct recursion issue (see [TakeRecursiveChildren]'s own doc comment); it needs
-/// `$Kind: Default` to detach a child cheaply.
+/// It also implements [TakeRecursiveChildren] for `$Kind` from the same arms, so that dropping a deep
+/// tree does not recurse; this needs `$Kind: Default`.
 macro_rules! define_traversal {
     (
         node: $Node:ident,
@@ -703,9 +680,7 @@ macro_rules! define_traversal {
 
         impl TakeRecursiveChildren for $Kind {
             fn take_recursive_children(&mut self, stack: &mut Vec<Self>) {
-                // The shared `$child`/`$mut_child` arms end each of their statements with `?`,
-                // which needs an enclosing function whose return type supports it; wrapped here so
-                // the trait method itself can keep the plain `()` its default impl already has.
+                // `inner` gives the `?` in the arms a function returning `Recursion`.
                 fn inner(this: &mut $Kind, stack: &mut Vec<$Kind>) -> Recursion<Infallible, Infallible> {
                     let mut $recurse = |child: &mut $Node| -> Recursion<Infallible, Infallible> {
                         stack.push(std::mem::take(child).into_node());
@@ -785,7 +760,7 @@ macro_rules! define_traversal {
 
         impl TakeRecursiveChildren for $Kind {
             fn take_recursive_children(&mut self, stack: &mut Vec<Self>) {
-                // See the other arm's identical block for why this is wrapped in `inner`.
+                // `inner` gives the `?` in the arms a function returning `Recursion`.
                 fn inner(this: &mut $Kind, stack: &mut Vec<$Kind>) -> Recursion<Infallible, Infallible> {
                     let mut $recurse = |child: &mut $Node| -> Recursion<Infallible, Infallible> {
                         stack.push(std::mem::take(child).into_node());
@@ -1085,31 +1060,40 @@ define_traversal! {
 #[cfg(test)]
 mod tests {
     use std::convert::Infallible;
+    use std::fmt::Display;
     use std::ops::ControlFlow;
 
     use merc_utilities::Step;
 
     use crate::ActFrm;
     use crate::ActFrmKind;
+    use crate::ComplexSort;
     use crate::DataExpr;
+    use crate::DataExprBinaryOp;
     use crate::DataExprKind;
+    use crate::DataExprUnaryOp;
+    use crate::MixedNode;
+    use crate::ModalityOperator;
+    use crate::PbesExpr;
     use crate::PbesExprKind;
+    use crate::PresExpr;
     use crate::PresExprKind;
+    use crate::ProcessExpr;
     use crate::ProcessExprKind;
+    use crate::Recursion;
     use crate::RegFrm;
     use crate::RegFrmKind;
     use crate::SortExpression;
     use crate::SortExpressionKind;
     use crate::StateFrm;
     use crate::StateFrmKind;
+    use crate::StateFrmUnaryOp;
     use crate::Traverse;
     use crate::UntypedDataSpecification;
     use crate::UntypedPbes;
     use crate::UntypedPres;
     use crate::UntypedProcessSpecification;
     use crate::UntypedStateFrmSpec;
-    use crate::traverse::MixedNode;
-    use crate::traverse::Recursion;
 
     /// Parses a state formula, for example `mu X. [a]X`.
     fn state_formula(input: &str) -> StateFrm {
@@ -1120,10 +1104,9 @@ mod tests {
 
     /// Parses a regular formula by putting it inside a modality, for example `a . b*`.
     fn regular_formula(input: &str) -> RegFrm {
-        let formula = state_formula(&format!("[{input}]true"));
-        match formula.into_node() {
+        match state_formula(&format!("[{input}]true")).into_node() {
             StateFrmKind::Modality { formula, .. } => formula,
-            _ => panic!("expected a modality"),
+            other => panic!("expected a modality, got {other:?}"),
         }
     }
 
@@ -1131,398 +1114,73 @@ mod tests {
     fn action_formula(input: &str) -> ActFrm {
         match regular_formula(input).into_node() {
             RegFrmKind::Action(act_frm) => act_frm,
-            _ => panic!("expected an action formula"),
+            other => panic!("expected an action formula, got {other:?}"),
         }
     }
 
-    /// Parses a sort expression by declaring it as an alias, for example `A # B -> C`.
-    fn sort_expression(input: &str) -> SortExpression {
-        UntypedDataSpecification::parse(&format!("sort S = {input};"))
-            .expect("the sort expression should parse")
-            .sort_declarations
-            .remove(0)
-            .expr
-            .expect("the declaration is an alias")
-    }
-
-    /// Collects the identifiers of a state formula in the order in which they are visited.
-    fn identifiers(formula: &StateFrm) -> Vec<String> {
-        let mut result = Vec::new();
-
-        formula.visit::<(), _>(|formula| {
-            if let StateFrmKind::Id(name, _) = &formula.node {
-                result.push(name.node.clone());
-            }
-
-            ControlFlow::Continue(())
-        });
-
-        result
-    }
-
     #[test]
-    #[cfg_attr(miri, ignore)] // pest calls into psm, which miri does not support.
-    fn test_visit_is_top_down_and_left_to_right() {
-        let formula = state_formula("mu X. [a]X && mu Y. Y && Z");
+    fn test_visit_with_threads_the_context_from_parent_to_children() {
+        let expr = sample();
 
-        assert_eq!(identifiers(&formula), ["X", "Y", "Z"]);
-    }
-
-    #[test]
-    #[cfg_attr(miri, ignore)] // pest calls into psm, which miri does not support.
-    fn test_visit_state_formula_breaks_from_nested_node() {
-        // `Z` only occurs below the top-level conjunction.
-        let formula = state_formula("true && (mu X. (X && Z))");
-
-        let found = formula.visit(|formula| match &formula.node {
-            StateFrmKind::Id(name, _) if name.node == "Z" => ControlFlow::Break(name.node.clone()),
-            _ => ControlFlow::Continue(()),
-        });
-
-        assert_eq!(found.as_deref(), Some("Z"));
-    }
-
-    #[test]
-    #[cfg_attr(miri, ignore)] // pest calls into psm, which miri does not support.
-    fn test_visit_regular_formula_breaks_from_nested_node() {
-        let formula = regular_formula("a . (b* + c)");
-
-        let found = formula.visit(|formula| match &formula.node {
-            RegFrmKind::Iteration(_) => ControlFlow::Break("iteration"),
-            _ => ControlFlow::Continue(()),
-        });
-
-        assert_eq!(found, Some("iteration"));
-    }
-
-    #[test]
-    #[cfg_attr(miri, ignore)] // pest calls into psm, which miri does not support.
-    fn test_visit_action_formula_breaks_from_nested_node() {
-        let formula = action_formula("a && (b || !c)");
-
-        let found = formula.visit(|formula| match &formula.node {
-            ActFrmKind::Negation(_) => ControlFlow::Break("negation"),
-            _ => ControlFlow::Continue(()),
-        });
-
-        assert_eq!(found, Some("negation"));
-    }
-
-    #[test]
-    #[cfg_attr(miri, ignore)] // pest calls into psm, which miri does not support.
-    fn test_visit_sort_expression_breaks_from_nested_node() {
-        let sort = sort_expression("A # List(B) -> C");
-
-        let found = sort.visit(|sort| match &sort.node {
-            SortExpressionKind::Reference(name) if name == "B" => ControlFlow::Break(name.clone()),
-            _ => ControlFlow::Continue(()),
-        });
-
-        assert_eq!(found.as_deref(), Some("B"));
-    }
-
-    #[test]
-    #[cfg_attr(miri, ignore)] // pest calls into psm, which miri does not support.
-    fn test_visit_data_expression_breaks_from_nested_node() {
-        let expr = DataExpr::parse("f(g(a), b)").expect("the data expression should parse");
-
-        let found = expr.visit(|expr| match &expr.node {
-            DataExprKind::Id(name) if name == "a" => ControlFlow::Break(name.clone()),
-            _ => ControlFlow::Continue(()),
-        });
-
-        assert_eq!(found.as_deref(), Some("a"));
-    }
-
-    /// The children of a function update sit behind a `Box`, which the traversal has to reach
-    /// through explicitly.
-    #[test]
-    #[cfg_attr(miri, ignore)] // pest calls into psm, which miri does not support.
-    fn test_visit_data_expression_descends_into_function_update() {
-        let expr = DataExpr::parse("f[a -> b]").expect("the data expression should parse");
-
-        let mut names = Vec::new();
-        expr.visit::<(), _>(|expr| {
-            if let DataExprKind::Id(name) = &expr.node {
-                names.push(name.clone());
-            }
-
-            ControlFlow::Continue(())
-        });
-
-        assert_eq!(names, ["f", "a", "b"]);
-    }
-
-    #[test]
-    #[cfg_attr(miri, ignore)] // pest calls into psm, which miri does not support.
-    fn test_visit_process_expression_breaks_from_nested_node() {
-        let spec = UntypedProcessSpecification::parse("init a . (sum n: Nat . b(n)) + delta;")
-            .expect("the process specification should parse");
-        let process = spec.init.expect("the specification has an initial process");
-
-        let found = process.visit(|process| match &process.node {
-            ProcessExprKind::Delta => ControlFlow::Break("delta"),
-            _ => ControlFlow::Continue(()),
-        });
-
-        assert_eq!(found, Some("delta"));
-    }
-
-    #[test]
-    #[cfg_attr(miri, ignore)] // pest calls into psm, which miri does not support.
-    fn test_visit_pbes_expression_breaks_from_nested_node() {
-        let pbes = UntypedPbes::parse("pbes mu X = forall n: Nat . (val(n < 3) => !X); init X;")
-            .expect("the PBES should parse");
-
-        let found = pbes.equations[0].formula.visit(|expr| match &expr.node {
-            PbesExprKind::Negation(_) => ControlFlow::Break("negation"),
-            _ => ControlFlow::Continue(()),
-        });
-
-        assert_eq!(found, Some("negation"));
-    }
-
-    #[test]
-    #[cfg_attr(miri, ignore)] // pest calls into psm, which miri does not support.
-    fn test_visit_pres_expression_breaks_from_nested_node() {
-        let pres =
-            UntypedPres::parse("pres mu X = sup n: Nat . (val(n < 3) + X); init X;").expect("the PRES should parse");
-
-        // `X` is only reachable through the bound and the addition below it.
-        let found = pres.equations[0].formula.visit(|expr| match &expr.node {
-            PresExprKind::PropVarInst(instantiation) => ControlFlow::Break(instantiation.identifier.node.clone()),
-            _ => ControlFlow::Continue(()),
-        });
-
-        assert_eq!(found.as_deref(), Some("X"));
-    }
-
-    #[test]
-    #[cfg_attr(miri, ignore)] // pest calls into psm, which miri does not support.
-    fn test_visit_prune_skips_the_children() {
-        let formula = state_formula("true && (mu X. (X && Z))");
-
-        // Everything below the fixpoint is skipped, so `Z` is never reached.
-        let found = formula.visit_with::<(), String, Infallible, _>((), |formula, context| {
-            Ok(match &formula.node {
-                StateFrmKind::Id(name, _) if name.node == "Z" => ControlFlow::Break(name.node.clone()),
-                StateFrmKind::FixedPoint { .. } => ControlFlow::Continue(Step::Prune),
-                _ => ControlFlow::Continue(Step::Into(context)),
-            })
-        });
-
-        assert_eq!(found, Ok(None));
-    }
-
-    #[test]
-    #[cfg_attr(miri, ignore)] // pest calls into psm, which miri does not support.
-    fn test_visit_threads_the_context() {
-        let formula = state_formula("true && (mu X. (X && Z))");
-
-        // The context is the depth of the node, which is one more than that of its parent.
         let mut depths = Vec::new();
-        let found = formula.visit_with::<usize, Infallible, Infallible, _>(0, |formula, depth| {
-            if let StateFrmKind::Id(name, _) = &formula.node {
-                depths.push((name.node.clone(), depth));
+        let result = expr.visit_with::<usize, (), Infallible, _>(0, |node, depth| {
+            if let DataExprKind::Id(name) = &node.node {
+                depths.push((name.clone(), depth));
             }
-
             Ok(ControlFlow::Continue(Step::Into(depth + 1)))
         });
 
-        assert_eq!(found, Ok(None));
-        assert_eq!(depths, [("X".to_string(), 3), ("Z".to_string(), 3)]);
-    }
-
-    #[test]
-    #[cfg_attr(miri, ignore)] // pest calls into psm, which miri does not support.
-    fn test_visit_reports_the_error_of_the_callback() {
-        let formula = state_formula("mu X. X");
-
-        let result: Result<Option<Infallible>, &str> = formula.try_visit(|_formula| Err("failed"));
-
-        assert_eq!(result, Err("failed"));
-    }
-
-    #[test]
-    #[cfg_attr(miri, ignore)] // pest calls into psm, which miri does not support.
-    fn test_apply_collects_variables() {
-        let formula = state_formula("mu X. [a]X && mu X. X && Y");
-
-        let mut variables = Vec::new();
-        let result = formula.apply::<Infallible, _>(|formula| {
-            if let StateFrmKind::Id(name, _) = &formula.node {
-                variables.push(name.node.clone());
-            }
-
-            Ok(None)
-        });
-
-        assert!(result.is_ok());
-        assert_eq!(variables, ["X", "X", "Y"]);
-    }
-
-    #[test]
-    #[cfg_attr(miri, ignore)] // pest calls into psm, which miri does not support.
-    fn test_apply_without_replacement_is_the_identity() {
-        for input in [
-            "mu X. [a . b*]X && nu Y. <c>Y",
-            "forall n: Nat . val(n < 3) => [a(n)]false",
-            "true && (mu X. (X && Z))",
-        ] {
-            let formula = state_formula(input);
-
-            let result = formula.clone().apply::<Infallible, _>(|_formula| Ok(None));
-
-            assert_eq!(result.as_ref(), Ok(&formula));
-        }
-    }
-
-    #[test]
-    #[cfg_attr(miri, ignore)] // pest calls into psm, which miri does not support.
-    fn test_apply_does_not_descend_into_the_replacement() {
-        let formula = state_formula("X && Y");
-
-        // The replacement of `X` contains an `X` again, which must not be replaced a second time.
-        let mut replacements = 0;
-        let result = formula.apply::<Infallible, _>(|formula| {
-            if let StateFrmKind::Id(name, _) = &formula.node
-                && name.node == "X"
-            {
-                replacements += 1;
-                return Ok(Some(state_formula("mu X0. X")));
-            }
-
-            Ok(None)
-        });
-
-        assert_eq!(replacements, 1);
+        assert_eq!(result, Ok(None));
         assert_eq!(
-            format!("{}", result.expect("the callback cannot fail")),
-            "((mu X0 . X) && Y)"
+            depths,
+            [
+                ("f".to_string(), 1),
+                ("g".to_string(), 2),
+                ("a".to_string(), 2),
+                ("b".to_string(), 3),
+                ("c".to_string(), 2)
+            ]
         );
     }
 
     #[test]
-    #[cfg_attr(miri, ignore)] // pest calls into psm, which miri does not support.
     fn test_apply_with_breaks_and_keeps_what_was_rewritten() {
-        let mut formula = state_formula("X && Y");
+        let mut expr = app("f", vec![id("a"), id("b"), id("a")]);
 
-        let found = formula.apply_with::<(), &str, Infallible, _>((), |formula, context| {
-            Ok(match &formula.node {
-                StateFrmKind::Id(name, _) if name.node == "X" => {
-                    ControlFlow::Continue(Step::Replace(StateFrmKind::True.into()))
-                }
-                StateFrmKind::Id(name, _) if name.node == "Y" => ControlFlow::Break("stopped"),
-                _ => ControlFlow::Continue(Step::Into(context)),
+        let found = expr.apply_with::<usize, &str, Infallible, _>(0, |node, depth| {
+            Ok(match &node.node {
+                DataExprKind::Id(name) if name == "a" => ControlFlow::Continue(Step::Replace(id(&format!("a{depth}")))),
+                DataExprKind::Id(name) if name == "b" => ControlFlow::Break("stopped"),
+                _ => ControlFlow::Continue(Step::Into(depth + 1)),
             })
         });
 
         assert_eq!(found, Ok(Some("stopped")));
-        assert_eq!(format!("{formula}"), "(true && Y)");
+        assert_eq!(expr.to_string(), "f(a1, b, a)");
     }
 
     #[test]
-    #[cfg_attr(miri, ignore)] // pest calls into psm, which miri does not support.
-    fn test_visit_children_reaches_every_child() {
-        let formula = state_formula("[a]X && (nu Z0. Z0)");
+    fn test_visit_children_visits_the_subtrees_below_the_root_only() {
+        let expr = sample();
 
-        // Pruning each child keeps only the direct children of the conjunction.
-        let mut children = Vec::new();
-        let outcome: Recursion<Infallible, Infallible> = formula.visit_children((), &mut |child, _context| {
-            children.push(format!("{child}"));
-            Ok(ControlFlow::Continue(Step::Prune))
+        let mut visited = Vec::new();
+        let outcome: Recursion<Infallible, Infallible> = expr.visit_children((), &mut |node, context| {
+            visited.push(node.to_string());
+            Ok(ControlFlow::Continue(Step::Into(context)))
         });
 
         assert!(matches!(outcome, ControlFlow::Continue(())));
-        assert_eq!(children, ["[a]X", "(nu Z0 . Z0)"]);
+        assert_eq!(visited, ["f", "g(a)", "g", "a", "((! b) && c)", "(! b)", "b", "c"]);
     }
 
-    /// A plain `.visit()` over a [StateFrm] cannot see the actions inside a modality's regular
-    /// formula: `RegFrm`/`ActFrm` are a different node type. `visit_mixed` is the traversal that
-    /// crosses into them.
+    /// A realistic use of the scoped walk: a fixpoint variable is in scope in the body of its
+    /// fixpoint only, so an inner fixpoint's variable is invisible to a sibling formula.
     #[test]
     #[cfg_attr(miri, ignore)] // pest calls into psm, which miri does not support.
-    fn test_visit_mixed_crosses_from_state_formula_into_its_regular_and_action_formulas() {
-        let formula = state_formula("[a . b*]X");
-
-        let mut labels = Vec::new();
-        formula.visit_mixed::<Infallible>(|node| {
-            labels.push(match node {
-                MixedNode::StateFrm(_) => "state",
-                MixedNode::RegFrm(_) => "reg",
-                MixedNode::ActFrm(_) => "act",
-                _ => "other",
-            });
-            ControlFlow::Continue(())
-        });
-
-        // Pre-order, left to right, and crossing every boundary: the modality itself, then its
-        // whole `RegFrm` subtree (`a . b*`, i.e. `Sequence(Action(a), Iteration(Action(b)))`, each
-        // `Action` node's `ActFrm` payload included), and only then the modality's own `StateFrm`
-        // child `X` -- not reachable at all without the crossing.
-        assert_eq!(labels, ["state", "reg", "reg", "act", "reg", "reg", "act", "state"]);
-    }
-
-    #[test]
-    #[cfg_attr(miri, ignore)] // pest calls into psm, which miri does not support.
-    fn test_try_visit_mixed_reports_the_error_of_the_callback() {
-        let formula = state_formula("[a]true");
-
-        let result: Result<Option<Infallible>, &str> = formula.try_visit_mixed(|_node| Err("failed"));
-
-        assert_eq!(result, Err("failed"));
-    }
-
-    /// `state_vars` grows for a `FixedPoint`'s body and shrinks once that body is visited, so an
-    /// inner fixpoint's variable is invisible outside it, including to a sibling formula.
-    #[test]
-    #[cfg_attr(miri, ignore)] // pest calls into psm, which miri does not support.
-    fn test_visit_scoped_pushes_and_pops_fixpoint_variables_like_a_real_checker() {
+    fn test_visit_scoped_tracks_the_fixpoint_variables_in_scope() {
         let formula = state_formula("mu X. (mu Y. X) && Z");
 
-        let mut state_vars: Vec<String> = Vec::new();
-        let mut scope_at_each_id = Vec::new();
-
-        let result = formula.visit_scoped::<(), Vec<String>, Infallible, Infallible, _, _>(
-            (),
-            &mut state_vars,
-            |formula, context, state_vars| {
-                if let StateFrmKind::FixedPoint { variable, .. } = &formula.node {
-                    state_vars.push(variable.identifier.node.clone());
-                }
-                if let StateFrmKind::Id(name, _) = &formula.node {
-                    scope_at_each_id.push((name.node.clone(), state_vars.clone()));
-                }
-                Ok(ControlFlow::Continue(Step::Into(context)))
-            },
-            |formula, _context, state_vars| {
-                if let StateFrmKind::FixedPoint { .. } = &formula.node {
-                    state_vars.pop();
-                }
-            },
-        );
-
-        assert_eq!(result, Ok(None));
-        // `X` is visited while both `mu X` and `mu Y` are open; `Z` only while `mu X` still is,
-        // `mu Y` (and its own variable) having already been exited by the time its sibling `&&`
-        // operand is reached.
-        assert_eq!(
-            scope_at_each_id,
-            [
-                ("X".to_string(), vec!["X".to_string(), "Y".to_string()]),
-                ("Z".to_string(), vec!["X".to_string()]),
-            ]
-        );
-        assert!(state_vars.is_empty());
-    }
-
-    /// The scoped state may borrow from the tree being walked (`&str` names here), which a callback
-    /// bound over an anonymous `&Self` lifetime would reject.
-    #[test]
-    #[cfg_attr(miri, ignore)] // pest calls into psm, which miri does not support.
-    fn test_visit_scoped_state_can_borrow_from_the_tree() {
-        let formula = state_formula("mu X. (mu Y. X) && Z");
-
+        // The scoped state may borrow from the tree being walked.
         let mut state_vars: Vec<&str> = Vec::new();
         let mut scope_at_each_id: Vec<(&str, Vec<&str>)> = Vec::new();
 
@@ -1547,127 +1205,1224 @@ mod tests {
 
         assert_eq!(result, Ok(None));
         assert_eq!(scope_at_each_id, [("X", vec!["X", "Y"]), ("Z", vec!["X"])]);
-    }
-
-    /// `exit` must still run, innermost first, for every scope still open when the walk breaks
-    /// early, or scoped state is left corrupted.
-    #[test]
-    #[cfg_attr(miri, ignore)] // pest calls into psm, which miri does not support.
-    fn test_visit_scoped_unwinds_open_scopes_on_break() {
-        let formula = state_formula("mu X. (mu Y. Z)");
-
-        let mut state_vars: Vec<String> = Vec::new();
-        let mut exited_in_order = Vec::new();
-
-        let found = formula.visit_scoped::<(), Vec<String>, &str, Infallible, _, _>(
-            (),
-            &mut state_vars,
-            |formula, context, state_vars| {
-                if let StateFrmKind::FixedPoint { variable, .. } = &formula.node {
-                    state_vars.push(variable.identifier.node.clone());
-                }
-                if let StateFrmKind::Id(name, _) = &formula.node
-                    && name.node == "Z"
-                {
-                    return Ok(ControlFlow::Break("stopped"));
-                }
-                Ok(ControlFlow::Continue(Step::Into(context)))
-            },
-            |formula, _context, state_vars| {
-                if let StateFrmKind::FixedPoint { variable, .. } = &formula.node {
-                    exited_in_order.push(variable.identifier.node.clone());
-                    state_vars.pop();
-                }
-            },
-        );
-
-        assert_eq!(found, Ok(Some("stopped")));
-        assert_eq!(exited_in_order, ["Y", "X"]);
         assert!(state_vars.is_empty());
     }
 
     #[test]
-    #[cfg_attr(miri, ignore)] // pest calls into psm, which miri does not support.
-    fn test_transform_visits_bottom_up_left_to_right() {
-        // A leaf's own children (none) finish before it does, each operand of `&&` finishes before
-        // the `&&` node itself, and the left operand before the right one.
-        let mut formula = state_formula("X && Y");
-
-        let mut order = Vec::new();
-        formula.transform(|formula| match &formula.node {
-            StateFrmKind::Id(name, _) => order.push(name.node.clone()),
-            StateFrmKind::Binary { .. } => order.push("&&".to_string()),
-            _ => {}
-        });
-
-        assert_eq!(order, ["X", "Y", "&&"]);
+    fn test_visit_apply_and_transform_orders_on_a_data_expression() {
+        check_orders(
+            &sample(),
+            &[
+                "f(g(a), ((! b) && c))",
+                "f",
+                "g(a)",
+                "g",
+                "a",
+                "((! b) && c)",
+                "(! b)",
+                "b",
+                "c",
+            ],
+            &[
+                "f",
+                "g",
+                "a",
+                "g(a)",
+                "b",
+                "(! b)",
+                "c",
+                "((! b) && c)",
+                "f(g(a), ((! b) && c))",
+            ],
+        );
     }
 
     #[test]
-    #[cfg_attr(miri, ignore)] // pest calls into psm, which miri does not support.
-    fn test_transform_no_op_reassembles_the_exact_same_tree() {
-        // Exercises the take-apart/reassemble round trip across every shape in one formula: a
-        // `FixedPoint`'s own variable, a `Modality`'s `RegFrm`, a `Quantifier` binder, and a
-        // `Binary` -- if any child landed back in the wrong slot, or the wrong number of results
-        // were consumed for some node, this would no longer structurally equal the original
-        // (`Spanned`'s `PartialEq` compares only `.node`, so the placeholder spans transform
-        // briefly leaves behind can never hide a misplaced *value*).
-        let text = "mu X. [a](exists n: Nat . val(n == n) && X)";
-        let original = state_formula(text);
-        let mut formula = state_formula(text);
-
-        formula.transform(|_| {});
-
-        assert_eq!(formula, original);
-    }
-
-    #[test]
-    #[cfg_attr(miri, ignore)] // pest calls into psm, which miri does not support.
-    fn test_transform_rewrites_every_node_including_the_root() {
-        let mut formula = state_formula("X && Y");
-
-        let mut count = 0usize;
-        formula.transform(|_| count += 1);
-
-        // `X`, `Y`, and the `&&` node itself: `transform` (unlike `transform_children`) also
-        // rewrites the root.
-        assert_eq!(count, 3);
-    }
-
-    #[test]
-    #[cfg_attr(miri, ignore)] // pest calls into psm, which miri does not support.
-    fn test_transform_children_rewrites_children_but_not_the_root() {
-        let mut formula = state_formula("X && Y");
-
-        let mut count = 0usize;
-        let result: Result<(), Infallible> = formula.transform_children(&mut |_| {
-            count += 1;
-            Ok(())
-        });
-
-        assert!(result.is_ok());
-        assert_eq!(count, 2); // `X` and `Y`, not the `&&` node itself.
-    }
-
-    #[test]
-    #[cfg_attr(miri, ignore)] // pest calls into psm, which miri does not support.
-    fn test_try_transform_propagates_an_error_without_rewriting_further() {
-        let mut formula = state_formula("X && Y");
+    fn test_visit_break_stops_at_once_and_returns_the_value() {
+        let expr = sample();
 
         let mut visited = Vec::new();
-        let result: Result<(), &str> = formula.try_transform(&mut |formula| {
-            if let StateFrmKind::Id(name, _) = &formula.node {
-                visited.push(name.node.clone());
-                if name.node == "Y" {
-                    return Err("stopped at Y");
-                }
+        let found = expr.visit(|node| {
+            visited.push(node.to_string());
+            match &node.node {
+                DataExprKind::Id(name) if name == "a" => ControlFlow::Break(name.clone()),
+                _ => ControlFlow::Continue(()),
             }
+        });
+
+        assert_eq!(found.as_deref(), Some("a"));
+        assert_eq!(visited, ["f(g(a), ((! b) && c))", "f", "g(a)", "g", "a"]);
+    }
+
+    #[test]
+    fn test_visit_without_break_returns_none() {
+        assert_eq!(sample().visit::<(), _>(|_| ControlFlow::Continue(())), None);
+    }
+
+    #[test]
+    fn test_try_visit_stops_at_the_first_error() {
+        let expr = sample();
+
+        let mut visited = 0;
+        let result: Result<Option<()>, String> = expr.try_visit(|node| {
+            visited += 1;
+            match &node.node {
+                DataExprKind::Id(name) if name == "g" => Err(format!("error at {name}")),
+                _ => Ok(ControlFlow::Continue(())),
+            }
+        });
+
+        assert_eq!(result, Err("error at g".to_string()));
+        assert_eq!(visited, 4);
+    }
+
+    #[test]
+    fn test_visit_with_prune_skips_only_the_children_of_the_pruned_node() {
+        let expr = sample();
+
+        let mut visited = Vec::new();
+        let result = expr.visit_with::<(), (), Infallible, _>((), |node, context| {
+            visited.push(node.to_string());
+            Ok(ControlFlow::Continue(match &node.node {
+                DataExprKind::Application { function, .. } if function.to_string() == "g" => Step::Prune,
+                _ => Step::Into(context),
+            }))
+        });
+
+        assert_eq!(result, Ok(None));
+        assert_eq!(
+            visited,
+            ["f(g(a), ((! b) && c))", "f", "g(a)", "((! b) && c)", "(! b)", "b", "c"]
+        );
+    }
+
+    #[test]
+    fn test_visit_with_reports_break_and_error() {
+        let expr = sample();
+
+        let found = expr.visit_with::<(), &str, Infallible, _>((), |node, _| {
+            Ok(match &node.node {
+                DataExprKind::Unary { .. } => ControlFlow::Break("unary"),
+                _ => ControlFlow::Continue(Step::Into(())),
+            })
+        });
+        assert_eq!(found, Ok(Some("unary")));
+
+        let failed = expr.visit_with::<(), Infallible, &str, _>((), |node, _| match &node.node {
+            DataExprKind::Binary { .. } => Err("binary"),
+            _ => Ok(ControlFlow::Continue(Step::Into(()))),
+        });
+        assert_eq!(failed, Err("binary"));
+    }
+
+    #[test]
+    fn test_apply_replaces_every_match_and_does_not_descend_into_a_replacement() {
+        // The replacement of `a` contains `a` again, which must not be replaced a second time.
+        let expr = app("f", vec![id("a"), and(id("a"), id("b"))]);
+
+        let mut seen = Vec::new();
+        let result = expr.apply::<Infallible, _>(|node| {
+            seen.push(node.to_string());
+            assert!(seen.len() < 100, "apply descends into the replacements");
+            Ok(match &node.node {
+                DataExprKind::Id(name) if name == "a" => Some(app("h", vec![id("a")])),
+                _ => None,
+            })
+        });
+
+        assert_eq!(
+            result.expect("the callback cannot fail").to_string(),
+            "f(h(a), (h(a) && b))"
+        );
+        assert_eq!(seen, ["f(a, (a && b))", "f", "a", "(a && b)", "a", "b"]);
+    }
+
+    #[test]
+    fn test_apply_of_the_root_replaces_the_whole_tree() {
+        let result = sample().apply::<Infallible, _>(|_| Ok(Some(id("z"))));
+        assert_eq!(result, Ok(id("z")));
+    }
+
+    #[test]
+    fn test_apply_mut_stops_at_the_first_error() {
+        let mut expr = app("f", vec![id("a"), id("b"), id("c")]);
+
+        let result = expr.apply_mut(|node| match &node.node {
+            DataExprKind::Id(name) if name == "a" => Ok(Some(id("x"))),
+            DataExprKind::Id(name) if name == "b" => Err("b"),
+            DataExprKind::Id(name) if name == "c" => Ok(Some(id("y"))),
+            _ => Ok(None),
+        });
+
+        assert_eq!(result, Err("b"));
+        assert_eq!(expr.to_string(), "f(x, b, c)");
+    }
+
+    #[test]
+    fn test_apply_with_prune_leaves_the_subtree_unchanged() {
+        let mut expr = app("f", vec![app("g", vec![id("a")]), id("a")]);
+
+        let result = expr.apply_with::<(), Infallible, Infallible, _>((), |node, context| {
+            Ok(ControlFlow::Continue(match &node.node {
+                DataExprKind::Application { function, .. } if function.to_string() == "g" => Step::Prune,
+                DataExprKind::Id(name) if name == "a" => Step::Replace(id("z")),
+                _ => Step::Into(context),
+            }))
+        });
+
+        assert_eq!(result, Ok(None));
+        assert_eq!(expr.to_string(), "f(g(a), z)");
+    }
+
+    #[test]
+    fn test_apply_children_never_replaces_the_root() {
+        let mut expr = app("f", vec![id("a"), id("b")]);
+
+        let mut seen = Vec::new();
+        let outcome: Recursion<Infallible, Infallible> = expr.apply_children((), &mut |node, context| {
+            seen.push(node.to_string());
+            Ok(ControlFlow::Continue(match &node.node {
+                DataExprKind::Id(name) => Step::Replace(id(&name.to_uppercase())),
+                _ => Step::Into(context),
+            }))
+        });
+
+        assert!(matches!(outcome, ControlFlow::Continue(())));
+        assert_eq!(seen, ["f", "a", "b"]);
+        assert_eq!(expr.to_string(), "F(A, B)");
+
+        let outcome: Recursion<Infallible, Infallible> =
+            expr.apply_children((), &mut |_, _| Ok(ControlFlow::Continue(Step::Replace(id("z")))));
+        assert!(matches!(outcome, ControlFlow::Continue(())));
+        assert_eq!(expr.to_string(), "z(z, z)");
+    }
+
+    #[test]
+    fn test_visit_scoped_exits_every_node_innermost_first_including_pruned_ones() {
+        let expr = app("f", vec![app("g", vec![id("a")]), id("b")]);
+
+        let mut events = Vec::new();
+        let result = expr.visit_scoped::<usize, Vec<Event>, (), Infallible, _, _>(
+            0,
+            &mut events,
+            |node, depth, events| {
+                events.push(Event::Enter(node.to_string(), depth));
+                Ok(ControlFlow::Continue(match &node.node {
+                    DataExprKind::Application { function, .. } if function.to_string() == "g" => Step::Prune,
+                    _ => Step::Into(depth + 1),
+                }))
+            },
+            |node, depth, events| events.push(Event::Exit(node.to_string(), depth)),
+        );
+
+        assert_eq!(result, Ok(None));
+        assert_eq!(
+            events,
+            [
+                enter("f(g(a), b)", 0),
+                enter("f", 1),
+                exit("f", 1),
+                enter("g(a)", 1),
+                exit("g(a)", 1),
+                enter("b", 1),
+                exit("b", 1),
+                exit("f(g(a), b)", 0),
+            ]
+        );
+    }
+
+    #[test]
+    fn test_visit_scoped_unwinds_the_open_scopes_on_break_and_on_error() {
+        let expr = app("f", vec![app("g", vec![id("a"), id("c")]), id("b")]);
+
+        for fail in [false, true] {
+            let mut events = Vec::new();
+            let result = expr.visit_scoped::<usize, Vec<Event>, &str, &str, _, _>(
+                0,
+                &mut events,
+                |node, depth, events| {
+                    events.push(Event::Enter(node.to_string(), depth));
+                    match &node.node {
+                        DataExprKind::Id(name) if name == "a" && fail => Err("failed"),
+                        DataExprKind::Id(name) if name == "a" => Ok(ControlFlow::Break("stopped")),
+                        _ => Ok(ControlFlow::Continue(Step::Into(depth + 1))),
+                    }
+                },
+                |node, depth, events| events.push(Event::Exit(node.to_string(), depth)),
+            );
+
+            assert_eq!(result, if fail { Err("failed") } else { Ok(Some("stopped")) });
+            // The stopping node itself was never entered successfully, so it is not exited; `c` and
+            // `b` were never entered at all.
+            assert_eq!(
+                events,
+                [
+                    enter("f(g(a, c), b)", 0),
+                    enter("f", 1),
+                    exit("f", 1),
+                    enter("g(a, c)", 1),
+                    enter("g", 2),
+                    exit("g", 2),
+                    enter("a", 2),
+                    exit("g(a, c)", 1),
+                    exit("f(g(a, c), b)", 0),
+                ]
+            );
+        }
+    }
+
+    #[test]
+    fn test_apply_scoped_rewrites_in_place_and_exits_innermost_first() {
+        let mut expr = app("f", vec![app("g", vec![id("a")]), id("b")]);
+
+        // `state` is the stack of open scopes; `exit` records which scope it closes.
+        let mut state: (Vec<usize>, Vec<usize>) = (Vec::new(), Vec::new());
+        let result = expr.apply_scoped::<usize, (Vec<usize>, Vec<usize>), (), Infallible, _, _>(
+            0,
+            &mut state,
+            |node, depth, (open, _)| {
+                open.push(depth);
+                Ok(ControlFlow::Continue(match &mut node.node {
+                    DataExprKind::Id(name) => {
+                        *name = format!("{name}{depth}");
+                        Step::Into(depth + 1)
+                    }
+                    DataExprKind::Application { function, .. } if function.to_string() == "g" => Step::Prune,
+                    _ => Step::Into(depth + 1),
+                }))
+            },
+            |depth, (open, closed)| {
+                assert_eq!(open.pop(), Some(depth), "exit must close the innermost open scope");
+                closed.push(depth);
+            },
+        );
+
+        assert_eq!(result, Ok(None));
+        assert_eq!(expr.to_string(), "f1(g(a), b1)");
+        assert!(state.0.is_empty());
+        assert_eq!(state.1, [1, 1, 1, 0]);
+    }
+
+    #[test]
+    fn test_apply_scoped_unwinds_the_open_scopes_on_break_and_on_error() {
+        for fail in [false, true] {
+            let mut expr = app("f", vec![app("g", vec![id("a")]), id("b")]);
+
+            let mut closed = Vec::new();
+            let result = expr.apply_scoped::<usize, Vec<usize>, &str, &str, _, _>(
+                0,
+                &mut closed,
+                |node, depth, _| match &node.node {
+                    DataExprKind::Id(name) if name == "a" && fail => Err("failed"),
+                    DataExprKind::Id(name) if name == "a" => Ok(ControlFlow::Break("stopped")),
+                    _ => Ok(ControlFlow::Continue(Step::Into(depth + 1))),
+                },
+                |depth, closed| closed.push(depth),
+            );
+
+            assert_eq!(result, if fail { Err("failed") } else { Ok(Some("stopped")) });
+            // `f` (depth 1) and `g` (depth 2) closed normally, then `g(a)` and the root are unwound.
+            assert_eq!(closed, [1, 2, 1, 0]);
+        }
+    }
+
+    #[test]
+    fn test_transform_sees_rewritten_children_and_rewrites_the_root() {
+        let mut expr = sample();
+
+        let mut seen = Vec::new();
+        expr.transform(|node| {
+            seen.push(node.to_string());
+            if let DataExprKind::Id(name) = &mut node.node {
+                *name = name.to_uppercase();
+            }
+        });
+
+        assert_eq!(expr.to_string(), "F(G(A), ((! B) && C))");
+        assert_eq!(
+            seen,
+            [
+                "f",
+                "g",
+                "a",
+                "G(A)",
+                "b",
+                "(! B)",
+                "c",
+                "((! B) && C)",
+                "F(G(A), ((! B) && C))"
+            ]
+        );
+    }
+
+    #[test]
+    fn test_transform_children_rewrites_the_children_but_not_the_root() {
+        let mut expr = app("f", vec![id("a"), not(id("b"))]);
+
+        let mut seen = Vec::new();
+        let result: Result<(), Infallible> = expr.transform_children(&mut |node| {
+            seen.push(node.to_string());
+            *node = id("z");
             Ok(())
         });
 
-        assert_eq!(result, Err("stopped at Y"));
-        // `X` (whose own subtree finished first) was rewritten before the error on `Y` stopped the
-        // walk; the enclosing `&&` never was, since it comes after both operands in bottom-up order.
-        assert_eq!(visited, ["X", "Y"]);
+        assert_eq!(result, Ok(()));
+        assert_eq!(seen, ["f", "a", "b", "(! z)"]);
+        assert_eq!(expr.to_string(), "z(z, z)");
+    }
+
+    #[test]
+    fn test_try_transform_stops_at_the_first_error() {
+        let mut expr = app("f", vec![id("a"), id("b"), id("c")]);
+
+        let mut seen = Vec::new();
+        let result: Result<(), &str> = expr.try_transform(&mut |node| {
+            seen.push(node.to_string());
+            match &node.node {
+                DataExprKind::Id(name) if name == "b" => Err("b"),
+                _ => Ok(()),
+            }
+        });
+
+        assert_eq!(result, Err("b"));
+        assert_eq!(seen, ["f", "a", "b"]);
+    }
+
+    #[test]
+    fn test_visit_mixed_crosses_into_regular_and_action_formulas_in_preorder() {
+        let formula = modality();
+
+        let mut visited = Vec::new();
+        let result = formula.visit_mixed::<Infallible>(|node| {
+            visited.push(describe(node));
+            ControlFlow::Continue(())
+        });
+
+        assert_eq!(result, None);
+        // The regular formula of a modality comes before its state formula operand.
+        assert_eq!(
+            visited,
+            [
+                "state [((!true) . (false)*)](! true)",
+                "reg ((!true) . (false)*)",
+                "reg (!true)",
+                "act (!true)",
+                "act true",
+                "reg (false)*",
+                "reg false",
+                "act false",
+                "state (! true)",
+                "state true",
+            ]
+        );
+    }
+
+    #[test]
+    fn test_try_visit_mixed_stops_at_break_and_error() {
+        let formula = modality();
+
+        let mut visited = 0;
+        let found: Result<Option<String>, Infallible> = formula.try_visit_mixed(|node| {
+            visited += 1;
+            Ok(match node {
+                MixedNode::ActFrm(act) => ControlFlow::Break(act.to_string()),
+                _ => ControlFlow::Continue(()),
+            })
+        });
+        assert_eq!(found, Ok(Some("(!true)".to_string())));
+        assert_eq!(visited, 4);
+
+        let failed: Result<Option<Infallible>, &str> = formula.try_visit_mixed(|node| match node {
+            MixedNode::RegFrm(_) => Err("reg"),
+            _ => Ok(ControlFlow::Continue(())),
+        });
+        assert_eq!(failed, Err("reg"));
+    }
+
+    #[test]
+    fn test_deep_tree_visit_and_visit_with() {
+        let expr = deep_negation(DEPTH);
+
+        let mut count = 0;
+        assert_eq!(
+            expr.visit::<(), _>(|_| {
+                count += 1;
+                ControlFlow::Continue(())
+            }),
+            None
+        );
+        assert_eq!(count, DEPTH + 1);
+
+        let leaf_depth = expr.visit_with::<usize, usize, Infallible, _>(0, |node, depth| {
+            Ok(match &node.node {
+                DataExprKind::Id(_) => ControlFlow::Break(depth),
+                _ => ControlFlow::Continue(Step::Into(depth + 1)),
+            })
+        });
+        assert_eq!(leaf_depth, Ok(Some(DEPTH)));
+
+        let mut children = 0;
+        let outcome: Recursion<Infallible, Infallible> = expr.visit_children((), &mut |_, context| {
+            children += 1;
+            Ok(ControlFlow::Continue(Step::Into(context)))
+        });
+        assert!(matches!(outcome, ControlFlow::Continue(())));
+        assert_eq!(children, DEPTH);
+    }
+
+    #[test]
+    fn test_deep_tree_visit_scoped_exits_innermost_first_also_after_break() {
+        let expr = deep_negation(DEPTH);
+
+        // Without stopping: every node is exited, deepest first.
+        let mut exits = Vec::new();
+        let result = expr.visit_scoped::<usize, Vec<usize>, (), Infallible, _, _>(
+            0,
+            &mut exits,
+            |_, depth, _| Ok(ControlFlow::Continue(Step::Into(depth + 1))),
+            |_, depth, exits| exits.push(depth),
+        );
+        assert_eq!(result, Ok(None));
+        assert!(exits.iter().copied().eq((0..=DEPTH).rev()));
+
+        // Stopping at the leaf: every enclosing node is still exited, deepest first.
+        let mut exits = Vec::new();
+        let result = expr.visit_scoped::<usize, Vec<usize>, (), Infallible, _, _>(
+            0,
+            &mut exits,
+            |node, depth, _| {
+                Ok(match &node.node {
+                    DataExprKind::Id(_) => ControlFlow::Break(()),
+                    _ => ControlFlow::Continue(Step::Into(depth + 1)),
+                })
+            },
+            |_, depth, exits| exits.push(depth),
+        );
+        assert_eq!(result, Ok(Some(())));
+        assert!(exits.iter().copied().eq((0..DEPTH).rev()));
+    }
+
+    #[test]
+    fn test_deep_tree_apply_and_apply_scoped() {
+        let mut expr = deep_negation(DEPTH);
+
+        expr.apply_mut::<Infallible, _>(|node| {
+            Ok(match &node.node {
+                DataExprKind::Id(_) => Some(id("y")),
+                _ => None,
+            })
+        })
+        .expect("the callback cannot fail");
+
+        let mut closed = 0;
+        let result = expr.apply_scoped::<(), usize, (), Infallible, _, _>(
+            (),
+            &mut closed,
+            |node, (), _| {
+                if let DataExprKind::Id(name) = &mut node.node {
+                    name.push('!');
+                }
+                Ok(ControlFlow::Continue(Step::Into(())))
+            },
+            |(), closed| *closed += 1,
+        );
+        assert_eq!(result, Ok(None));
+        assert_eq!(closed, DEPTH + 1);
+
+        let leaf = expr.visit(|node| match &node.node {
+            DataExprKind::Id(name) => ControlFlow::Break(name.clone()),
+            _ => ControlFlow::Continue(()),
+        });
+        assert_eq!(leaf.as_deref(), Some("y!"));
+    }
+
+    #[test]
+    fn test_deep_tree_transform_is_bottom_up() {
+        let mut expr = deep_negation(DEPTH);
+
+        let mut ids = 0;
+        let mut first = None;
+        expr.transform(|node| {
+            if first.is_none() {
+                first = Some(matches!(node.node, DataExprKind::Id(_)));
+            }
+            if let DataExprKind::Id(name) = &mut node.node {
+                ids += 1;
+                *name = "y".to_string();
+            }
+        });
+        assert_eq!(first, Some(true), "the leaf is transformed first");
+        assert_eq!(ids, 1);
+
+        let mut children = 0;
+        let result: Result<(), Infallible> = expr.transform_children(&mut |_| {
+            children += 1;
+            Ok(())
+        });
+        assert_eq!(result, Ok(()));
+        assert_eq!(children, DEPTH);
+
+        let leaf = expr.visit(|node| match &node.node {
+            DataExprKind::Id(name) => ControlFlow::Break(name.clone()),
+            _ => ControlFlow::Continue(()),
+        });
+        assert_eq!(leaf.as_deref(), Some("y"));
+    }
+
+    #[test]
+    fn test_deep_trees_of_every_node_type() {
+        check_deep(
+            SortExpression::from(SortExpressionKind::Reference("S".to_string())),
+            |sort| SortExpressionKind::Complex(ComplexSort::List, Box::new(sort)).into(),
+            DEPTH,
+            0,
+        );
+        check_deep(id("x"), not, DEPTH, 0);
+        check_deep(
+            ProcessExpr::from(ProcessExprKind::Tau),
+            |process| {
+                ProcessExprKind::Sum {
+                    variables: Vec::new(),
+                    operand: Box::new(process),
+                }
+                .into()
+            },
+            DEPTH,
+            0,
+        );
+        check_deep(
+            StateFrm::from(StateFrmKind::True),
+            |formula| {
+                StateFrmKind::Unary {
+                    op: StateFrmUnaryOp::Negation,
+                    expr: Box::new(formula),
+                }
+                .into()
+            },
+            DEPTH,
+            0,
+        );
+        check_deep(
+            RegFrm::from(RegFrmKind::Action(ActFrmKind::True.into())),
+            |formula| RegFrmKind::Iteration(Box::new(formula)).into(),
+            DEPTH,
+            1,
+        );
+        check_deep(
+            ActFrm::from(ActFrmKind::True),
+            |formula| ActFrmKind::Negation(Box::new(formula)).into(),
+            DEPTH,
+            0,
+        );
+        check_deep(
+            PbesExpr::from(PbesExprKind::True),
+            |expr| PbesExprKind::Negation(Box::new(expr)).into(),
+            DEPTH,
+            0,
+        );
+        check_deep(
+            PresExpr::from(PresExprKind::True),
+            |expr| PresExprKind::Negation(Box::new(expr)).into(),
+            DEPTH,
+            0,
+        );
+    }
+
+    #[test]
+    fn test_deep_modalities_are_crossed_by_visit_mixed() {
+        let mut formula = StateFrm::from(StateFrmKind::True);
+        for _ in 0..DEPTH {
+            formula = StateFrmKind::Modality {
+                operator: ModalityOperator::Diamond,
+                formula: RegFrmKind::Action(ActFrmKind::True.into()).into(),
+                expr: Box::new(formula),
+            }
+            .into();
+        }
+
+        let mut actions = 0;
+        formula.visit_mixed::<Infallible>(|node| {
+            if let MixedNode::ActFrm(_) = node {
+                actions += 1;
+            }
+            ControlFlow::Continue(())
+        });
+        assert_eq!(actions, DEPTH);
+    }
+
+    #[test]
+    fn test_wide_tree_children_are_visited_in_order() {
+        let names: Vec<String> = (0..WIDTH).map(|i| format!("x{i}")).collect();
+        let expr = app("f", names.iter().map(|name| id(name)).collect());
+
+        let mut visited = Vec::new();
+        expr.visit::<(), _>(|node| {
+            if let DataExprKind::Id(name) = &node.node {
+                visited.push(name.clone());
+            }
+            ControlFlow::Continue(())
+        });
+        assert_eq!(visited[0], "f");
+        assert_eq!(visited[1..], names[..]);
+
+        let mut transformed = Vec::new();
+        let mut expr = expr;
+        expr.transform(|node| {
+            if let DataExprKind::Id(name) = &mut node.node {
+                transformed.push(name.clone());
+                name.push('\'');
+            }
+        });
+        assert_eq!(transformed, visited);
+
+        let DataExprKind::Application { arguments, .. } = &expr.node else {
+            panic!("the root is still an application");
+        };
+        assert!(
+            arguments
+                .iter()
+                .zip(&names)
+                .all(|(argument, name)| argument.to_string() == format!("{name}'"))
+        );
+    }
+
+    #[test]
+    fn test_repeated_subtrees_are_each_visited_and_rewritten() {
+        // Syntax trees own their children, so equal subtrees are distinct occurrences.
+        let shared = and(id("a"), not(id("a")));
+        let expr = app("f", vec![shared.clone(), shared.clone(), shared]);
+
+        let mut occurrences = 0;
+        expr.visit::<(), _>(|node| {
+            if matches!(&node.node, DataExprKind::Id(name) if name == "a") {
+                occurrences += 1;
+            }
+            ControlFlow::Continue(())
+        });
+        assert_eq!(occurrences, 6);
+
+        let result = expr
+            .apply::<Infallible, _>(|node| {
+                Ok(match &node.node {
+                    DataExprKind::Unary { .. } => Some(id("n")),
+                    _ => None,
+                })
+            })
+            .expect("the callback cannot fail");
+        assert_eq!(result.to_string(), "f((a && n), (a && n), (a && n))");
+    }
+
+    #[test]
+    #[cfg_attr(miri, ignore)] // pest calls into psm, which miri does not support.
+    fn test_orders_on_a_parsed_sort_expression() {
+        let sort = UntypedDataSpecification::parse("sort S = A # List(B) -> struct c(x: C, y: D) | d(E);")
+            .expect("the sort expression should parse")
+            .sort_declarations
+            .remove(0)
+            .expr
+            .expect("the declaration is an alias");
+
+        check_orders(
+            &sort,
+            &[
+                "((A # List(B)) -> struct c(x : C, y : D) | d(E))",
+                "(A # List(B))",
+                "A",
+                "List(B)",
+                "B",
+                "struct c(x : C, y : D) | d(E)",
+                "C",
+                "D",
+                "E",
+            ],
+            &[
+                "A",
+                "B",
+                "List(B)",
+                "(A # List(B))",
+                "C",
+                "D",
+                "E",
+                "struct c(x : C, y : D) | d(E)",
+                "((A # List(B)) -> struct c(x : C, y : D) | d(E))",
+            ],
+        );
+    }
+
+    #[test]
+    #[cfg_attr(miri, ignore)] // pest calls into psm, which miri does not support.
+    fn test_orders_on_a_parsed_data_expression() {
+        let expr = DataExpr::parse(
+            "f([a], {b}, {c: 1}, { x: Nat | p }, lambda y: Nat . -q, g[h -> i], j whr k = l end, forall z: Nat . m)",
+        )
+        .expect("the data expression should parse");
+
+        check_orders(
+            &expr,
+            &[
+                "f([a], { b }, { c: 1 }, { x: Nat | p }, (lambda y: Nat . (- q)), g[h -> i], (j whr k = l end), (forall z: Nat . m))",
+                "f",
+                "[a]",
+                "a",
+                "{ b }",
+                "b",
+                "{ c: 1 }",
+                "c",
+                "1",
+                "{ x: Nat | p }",
+                "p",
+                "(lambda y: Nat . (- q))",
+                "(- q)",
+                "q",
+                "g[h -> i]",
+                "g",
+                "h",
+                "i",
+                "(j whr k = l end)",
+                "j",
+                "l",
+                "(forall z: Nat . m)",
+                "m",
+            ],
+            &[
+                "f",
+                "a",
+                "[a]",
+                "b",
+                "{ b }",
+                "c",
+                "1",
+                "{ c: 1 }",
+                "p",
+                "{ x: Nat | p }",
+                "q",
+                "(- q)",
+                "(lambda y: Nat . (- q))",
+                "g",
+                "h",
+                "i",
+                "g[h -> i]",
+                "j",
+                "l",
+                "(j whr k = l end)",
+                "m",
+                "(forall z: Nat . m)",
+                "f([a], { b }, { c: 1 }, { x: Nat | p }, (lambda y: Nat . (- q)), g[h -> i], (j whr k = l end), (forall z: Nat . m))",
+            ],
+        );
+    }
+
+    #[test]
+    #[cfg_attr(miri, ignore)] // pest calls into psm, which miri does not support.
+    fn test_orders_on_a_parsed_process_expression() {
+        let text = "act a, b, c; \
+            init sum n: Nat . \
+              (b -> a <> c) . hide({a}, allow({b}, block({c}, rename({a -> b}, comm({a | b -> c}, a @ 1))))) \
+              || dist x: Bool[1/2] . tau + delta;";
+        let spec = UntypedProcessSpecification::parse(text).expect("the process specification should parse");
+
+        check_orders(
+            &spec.init.expect("the specification has an init"),
+            &[
+                "((sum n: Nat . (((b -> (a) <> (c)) . hide({a}, allow({b}, block({c}, rename({a -> b}, comm({a|b -> c}, ((a)@(1)))))))) || (dist x: Bool [(1 / 2)] . tau))) + delta)",
+                "(sum n: Nat . (((b -> (a) <> (c)) . hide({a}, allow({b}, block({c}, rename({a -> b}, comm({a|b -> c}, ((a)@(1)))))))) || (dist x: Bool [(1 / 2)] . tau)))",
+                "(((b -> (a) <> (c)) . hide({a}, allow({b}, block({c}, rename({a -> b}, comm({a|b -> c}, ((a)@(1)))))))) || (dist x: Bool [(1 / 2)] . tau))",
+                "((b -> (a) <> (c)) . hide({a}, allow({b}, block({c}, rename({a -> b}, comm({a|b -> c}, ((a)@(1))))))))",
+                "(b -> (a) <> (c))",
+                "a",
+                "c",
+                "hide({a}, allow({b}, block({c}, rename({a -> b}, comm({a|b -> c}, ((a)@(1)))))))",
+                "allow({b}, block({c}, rename({a -> b}, comm({a|b -> c}, ((a)@(1))))))",
+                "block({c}, rename({a -> b}, comm({a|b -> c}, ((a)@(1)))))",
+                "rename({a -> b}, comm({a|b -> c}, ((a)@(1))))",
+                "comm({a|b -> c}, ((a)@(1)))",
+                "((a)@(1))",
+                "a",
+                "(dist x: Bool [(1 / 2)] . tau)",
+                "tau",
+                "delta",
+            ],
+            &[
+                "a",
+                "c",
+                "(b -> (a) <> (c))",
+                "a",
+                "((a)@(1))",
+                "comm({a|b -> c}, ((a)@(1)))",
+                "rename({a -> b}, comm({a|b -> c}, ((a)@(1))))",
+                "block({c}, rename({a -> b}, comm({a|b -> c}, ((a)@(1)))))",
+                "allow({b}, block({c}, rename({a -> b}, comm({a|b -> c}, ((a)@(1))))))",
+                "hide({a}, allow({b}, block({c}, rename({a -> b}, comm({a|b -> c}, ((a)@(1)))))))",
+                "((b -> (a) <> (c)) . hide({a}, allow({b}, block({c}, rename({a -> b}, comm({a|b -> c}, ((a)@(1))))))))",
+                "tau",
+                "(dist x: Bool [(1 / 2)] . tau)",
+                "(((b -> (a) <> (c)) . hide({a}, allow({b}, block({c}, rename({a -> b}, comm({a|b -> c}, ((a)@(1)))))))) || (dist x: Bool [(1 / 2)] . tau))",
+                "(sum n: Nat . (((b -> (a) <> (c)) . hide({a}, allow({b}, block({c}, rename({a -> b}, comm({a|b -> c}, ((a)@(1)))))))) || (dist x: Bool [(1 / 2)] . tau)))",
+                "delta",
+                "((sum n: Nat . (((b -> (a) <> (c)) . hide({a}, allow({b}, block({c}, rename({a -> b}, comm({a|b -> c}, ((a)@(1)))))))) || (dist x: Bool [(1 / 2)] . tau))) + delta)",
+            ],
+        );
+    }
+
+    #[test]
+    #[cfg_attr(miri, ignore)] // pest calls into psm, which miri does not support.
+    fn test_orders_on_a_parsed_state_formula() {
+        let formula = state_formula("mu X. [a]X && (forall n: Nat . !delay => sup m: Nat . val(m) * X)");
+
+        check_orders(
+            &formula,
+            &[
+                "(mu X . ([a]X && (forall n: Nat . ((! delay) => (sup m: Nat . (val(m) * X))))))",
+                "([a]X && (forall n: Nat . ((! delay) => (sup m: Nat . (val(m) * X)))))",
+                "[a]X",
+                "X",
+                "(forall n: Nat . ((! delay) => (sup m: Nat . (val(m) * X))))",
+                "((! delay) => (sup m: Nat . (val(m) * X)))",
+                "(! delay)",
+                "delay",
+                "(sup m: Nat . (val(m) * X))",
+                "(val(m) * X)",
+                "X",
+            ],
+            &[
+                "X",
+                "[a]X",
+                "delay",
+                "(! delay)",
+                "X",
+                "(val(m) * X)",
+                "(sup m: Nat . (val(m) * X))",
+                "((! delay) => (sup m: Nat . (val(m) * X)))",
+                "(forall n: Nat . ((! delay) => (sup m: Nat . (val(m) * X))))",
+                "([a]X && (forall n: Nat . ((! delay) => (sup m: Nat . (val(m) * X)))))",
+                "(mu X . ([a]X && (forall n: Nat . ((! delay) => (sup m: Nat . (val(m) * X))))))",
+            ],
+        );
+    }
+
+    #[test]
+    #[cfg_attr(miri, ignore)] // pest calls into psm, which miri does not support.
+    fn test_orders_on_a_state_formula_multiplied_on_the_right() {
+        check_orders(
+            &state_formula("X * val(2)"),
+            &["(X * val(2))", "X"],
+            &["X", "(X * val(2))"],
+        );
+    }
+
+    #[test]
+    #[cfg_attr(miri, ignore)] // pest calls into psm, which miri does not support.
+    fn test_orders_on_a_parsed_regular_formula() {
+        check_orders(
+            &regular_formula("a . (b* + c+)"),
+            &["(a . ((b)* + (c)+))", "a", "((b)* + (c)+)", "(b)*", "b", "(c)+", "c"],
+            &["a", "b", "(b)*", "c", "(c)+", "((b)* + (c)+)", "(a . ((b)* + (c)+))"],
+        );
+    }
+
+    #[test]
+    #[cfg_attr(miri, ignore)] // pest calls into psm, which miri does not support.
+    fn test_orders_on_a_parsed_action_formula() {
+        check_orders(
+            &action_formula("a && (!b || exists n: Nat . c(n) @ 1) => true"),
+            &[
+                "((a && ((!b) || (exists n: Nat . ((c(n))@(1))))) => true)",
+                "(a && ((!b) || (exists n: Nat . ((c(n))@(1)))))",
+                "a",
+                "((!b) || (exists n: Nat . ((c(n))@(1))))",
+                "(!b)",
+                "b",
+                "(exists n: Nat . ((c(n))@(1)))",
+                "((c(n))@(1))",
+                "c(n)",
+                "true",
+            ],
+            &[
+                "a",
+                "b",
+                "(!b)",
+                "c(n)",
+                "((c(n))@(1))",
+                "(exists n: Nat . ((c(n))@(1)))",
+                "((!b) || (exists n: Nat . ((c(n))@(1))))",
+                "(a && ((!b) || (exists n: Nat . ((c(n))@(1)))))",
+                "true",
+                "((a && ((!b) || (exists n: Nat . ((c(n))@(1))))) => true)",
+            ],
+        );
+    }
+
+    #[test]
+    #[cfg_attr(miri, ignore)] // pest calls into psm, which miri does not support.
+    fn test_orders_on_a_parsed_pbes_expression() {
+        let pbes = UntypedPbes::parse("pbes mu X = forall n: Nat . (val(n < 3) => !X) && true; init X;")
+            .expect("the PBES should parse");
+
+        check_orders(
+            &pbes.equations[0].formula,
+            &[
+                "(forall n: Nat . ((val((n < 3)) => (! X)) && true))",
+                "((val((n < 3)) => (! X)) && true)",
+                "(val((n < 3)) => (! X))",
+                "val((n < 3))",
+                "(! X)",
+                "X",
+                "true",
+            ],
+            &[
+                "val((n < 3))",
+                "X",
+                "(! X)",
+                "(val((n < 3)) => (! X))",
+                "true",
+                "((val((n < 3)) => (! X)) && true)",
+                "(forall n: Nat . ((val((n < 3)) => (! X)) && true))",
+            ],
+        );
+    }
+
+    #[test]
+    #[cfg_attr(miri, ignore)] // pest calls into psm, which miri does not support.
+    fn test_orders_on_a_parsed_pres_expression() {
+        let pres = UntypedPres::parse(
+            "pres mu X = sup n: Nat . (val(2) * X + condsm(X, -X, eqinf(X * val(3)))) && true; init X;",
+        )
+        .expect("the PRES should parse");
+
+        check_orders(
+            &pres.equations[0].formula,
+            &[
+                "(sup n: Nat . (((val(2) * X) + condsm(X, (- X), eqinf((X * val(3))))) && true))",
+                "(((val(2) * X) + condsm(X, (- X), eqinf((X * val(3))))) && true)",
+                "((val(2) * X) + condsm(X, (- X), eqinf((X * val(3)))))",
+                "(val(2) * X)",
+                "X",
+                "condsm(X, (- X), eqinf((X * val(3))))",
+                "X",
+                "(- X)",
+                "X",
+                "eqinf((X * val(3)))",
+                "(X * val(3))",
+                "X",
+                "true",
+            ],
+            &[
+                "X",
+                "(val(2) * X)",
+                "X",
+                "X",
+                "(- X)",
+                "X",
+                "(X * val(3))",
+                "eqinf((X * val(3)))",
+                "condsm(X, (- X), eqinf((X * val(3))))",
+                "((val(2) * X) + condsm(X, (- X), eqinf((X * val(3)))))",
+                "true",
+                "(((val(2) * X) + condsm(X, (- X), eqinf((X * val(3))))) && true)",
+                "(sup n: Nat . (((val(2) * X) + condsm(X, (- X), eqinf((X * val(3))))) && true))",
+            ],
+        );
+    }
+
+    #[test]
+    #[cfg_attr(miri, ignore)] // pest calls into psm, which miri does not support.
+    fn test_visit_mixed_on_a_parsed_modality() {
+        let formula = state_formula("[a . b*]X");
+
+        let mut visited = Vec::new();
+        formula.visit_mixed::<Infallible>(|node| {
+            visited.push(describe(node));
+            ControlFlow::Continue(())
+        });
+
+        // The modality's own operand `X` is only reached after its whole regular formula.
+        assert_eq!(
+            visited,
+            [
+                "state [(a . (b)*)]X",
+                "reg (a . (b)*)",
+                "reg a",
+                "act a",
+                "reg (b)*",
+                "reg b",
+                "act b",
+                "state X",
+            ]
+        );
+    }
+
+    /// Depth of the deep-tree tests: deep enough to overflow the default 2 MiB test thread stack under
+    /// native recursion, reduced under miri, which is far slower.
+    const DEPTH: usize = if cfg!(miri) { 200 } else { 100_000 };
+
+    /// Number of children of the wide-tree tests.
+    const WIDTH: usize = if cfg!(miri) { 50 } else { 10_000 };
+
+    fn id(name: &str) -> DataExpr {
+        DataExprKind::Id(name.to_string()).into()
+    }
+
+    fn app(function: &str, arguments: Vec<DataExpr>) -> DataExpr {
+        DataExprKind::Application {
+            function: Box::new(id(function)),
+            arguments,
+        }
+        .into()
+    }
+
+    fn not(expr: DataExpr) -> DataExpr {
+        DataExprKind::Unary {
+            op: DataExprUnaryOp::Negation,
+            expr: Box::new(expr),
+        }
+        .into()
+    }
+
+    fn and(lhs: DataExpr, rhs: DataExpr) -> DataExpr {
+        DataExprKind::Binary {
+            op: DataExprBinaryOp::Conj,
+            lhs: Box::new(lhs),
+            rhs: Box::new(rhs),
+        }
+        .into()
+    }
+
+    /// `f(g(a), (! b) && c)`, printed as `f(g(a), ((! b) && c))`.
+    fn sample() -> DataExpr {
+        app("f", vec![app("g", vec![id("a")]), and(not(id("b")), id("c"))])
+    }
+
+    /// `!!...!x` with `depth` negations.
+    fn deep_negation(depth: usize) -> DataExpr {
+        let mut expr = id("x");
+        for _ in 0..depth {
+            expr = not(expr);
+        }
+        expr
+    }
+
+    /// The pre-order of `node` according to [Traverse::visit], each node printed.
+    fn visit_order<N: Traverse + Display>(node: &N) -> Vec<String> {
+        let mut order = Vec::new();
+        node.visit::<(), _>(|node| {
+            order.push(node.to_string());
+            ControlFlow::Continue(())
+        });
+        order
+    }
+
+    /// The pre-order of `node` according to [Traverse::apply], which walks the mutable children.
+    /// Without replacements, `apply` must return the tree unchanged.
+    fn apply_order<N: Traverse + Display + Clone + PartialEq + std::fmt::Debug>(node: &N) -> Vec<String> {
+        let mut order = Vec::new();
+        let result = node.clone().apply::<Infallible, _>(|node| {
+            order.push(node.to_string());
+            Ok(None)
+        });
+        assert_eq!(result.as_ref(), Ok(node));
+        order
+    }
+
+    /// The post-order of `node` according to [Traverse::transform].
+    fn transform_order<N: Traverse + Display + Clone + Default>(node: &N) -> Vec<String> {
+        let mut order = Vec::new();
+        let mut node = node.clone();
+        node.transform(|node| order.push(node.to_string()));
+        order
+    }
+
+    /// Checks the pre-order of [Traverse::visit] and [Traverse::apply] and the post-order of
+    /// [Traverse::transform] of `node`, and that without rewriting all three leave the tree unchanged.
+    #[track_caller]
+    fn check_orders<N>(node: &N, preorder: &[&str], postorder: &[&str])
+    where
+        N: Traverse + Display + Clone + Default + PartialEq + std::fmt::Debug,
+    {
+        assert_eq!(visit_order(node), preorder, "visit order");
+        assert_eq!(apply_order(node), preorder, "apply order");
+        assert_eq!(transform_order(node), postorder, "transform order");
+
+        let mut transformed = node.clone();
+        transformed.transform(|_| {});
+        assert_eq!(&transformed, node, "a no-op transform must reassemble the same tree");
+    }
+
+    /// An event of a scoped walk: `enter`/`exit` of a printed node with its context.
+    #[derive(Debug, PartialEq)]
+    enum Event {
+        Enter(String, usize),
+        Exit(String, usize),
+    }
+
+    fn enter(node: &str, context: usize) -> Event {
+        Event::Enter(node.to_string(), context)
+    }
+
+    fn exit(node: &str, context: usize) -> Event {
+        Event::Exit(node.to_string(), context)
+    }
+
+    /// Prints a [MixedNode] with the name of its node type.
+    fn describe(node: MixedNode<'_>) -> String {
+        match node {
+            MixedNode::SortExpression(node) => format!("sort {node}"),
+            MixedNode::DataExpr(node) => format!("data {node}"),
+            MixedNode::ProcessExpr(node) => format!("process {node}"),
+            MixedNode::StateFrm(node) => format!("state {node}"),
+            MixedNode::RegFrm(node) => format!("reg {node}"),
+            MixedNode::ActFrm(node) => format!("act {node}"),
+            MixedNode::PbesExpr(node) => format!("pbes {node}"),
+            MixedNode::PresExpr(node) => format!("pres {node}"),
+        }
+    }
+
+    /// `[!true . false*](! true)`, built without the parser.
+    fn modality() -> StateFrm {
+        let regular: RegFrm = RegFrmKind::Sequence {
+            lhs: Box::new(RegFrmKind::Action(ActFrmKind::Negation(Box::new(ActFrmKind::True.into())).into()).into()),
+            rhs: Box::new(RegFrmKind::Iteration(Box::new(RegFrmKind::Action(ActFrmKind::False.into()).into())).into()),
+        }
+        .into();
+        StateFrmKind::Modality {
+            operator: ModalityOperator::Box,
+            formula: regular,
+            expr: Box::new(
+                StateFrmKind::Unary {
+                    op: StateFrmUnaryOp::Negation,
+                    expr: Box::new(StateFrmKind::True.into()),
+                }
+                .into(),
+            ),
+        }
+        .into()
+    }
+
+    /// Builds a chain of `depth` nodes on top of `leaf`, visits and transforms it, and drops it.
+    /// `other_type_nodes` counts the nodes of another type that only [Traverse::visit_mixed] reaches.
+    #[track_caller]
+    fn check_deep<N: Traverse + Default>(leaf: N, wrap: impl Fn(N) -> N, depth: usize, other_type_nodes: usize) {
+        let mut node = leaf;
+        for _ in 0..depth {
+            node = wrap(node);
+        }
+
+        let mut count = 0;
+        node.visit::<(), _>(|_| {
+            count += 1;
+            ControlFlow::Continue(())
+        });
+        assert_eq!(count, depth + 1, "visit");
+
+        let mut count = 0;
+        node.transform(|_| count += 1);
+        assert_eq!(count, depth + 1, "transform");
+
+        let mut count = 0;
+        let result = node.visit_mixed::<Infallible>(|_| {
+            count += 1;
+            ControlFlow::Continue(())
+        });
+        assert!(result.is_none());
+        assert_eq!(count, depth + 1 + other_type_nodes, "visit_mixed");
     }
 }

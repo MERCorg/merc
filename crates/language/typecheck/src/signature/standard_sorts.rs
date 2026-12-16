@@ -927,10 +927,8 @@ mod tests {
         assert!(sources.is_virtual(id), "a builtin template's source must be virtual");
     }
 
-    /// As [test_basic_sort_declaration_renders_against_its_builtin_source], but
-    /// for a generic container template: [typecheck_templates] must rigidly
-    /// check a clone registered into the caller's own `SourceMap`, not the raw
-    /// static [CONTAINER_TEMPLATES], whose spans resolve against nothing.
+    /// A container template's declarations render against its bundled source, registered in the
+    /// caller's `SourceMap`.
     #[test]
     #[cfg_attr(miri, ignore)] // Test is too slow under miri
     fn test_container_template_declaration_renders_against_its_builtin_source() {
@@ -951,8 +949,7 @@ mod tests {
         assert!(sources.is_virtual(id), "a builtin template's source must be virtual");
     }
 
-    /// As the container-template test above, for the generic function-update
-    /// template that [typecheck_function_update_template] rigidly checks.
+    /// As above, for the generated function-update template.
     #[test]
     #[cfg_attr(miri, ignore)] // Test is too slow under miri
     fn test_function_update_template_declaration_renders_against_a_registered_source() {

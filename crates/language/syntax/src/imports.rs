@@ -465,7 +465,9 @@ impl UntypedStateFrmSpec {
 #[cfg(test)]
 mod tests {
     use std::fs;
+    use std::path::Path;
 
+    use merc_utilities::MercError;
     use merc_utilities::SourceMap;
     use merc_utilities::Span;
 
@@ -478,15 +480,20 @@ mod tests {
     #[test]
     fn test_scan_imports_finds_a_directive_line() {
         let text = "sort D;\n%import \"other.mcrl2\"\nmap f: D;\n";
+
         let directives = scan_imports(text);
 
         assert_eq!(directives.len(), 1);
         assert_eq!(directives[0].node.path, "other.mcrl2");
+        assert_eq!(
+            &text[directives[0].span.start..directives[0].span.end],
+            "%import \"other.mcrl2\""
+        );
     }
 
     #[test]
     fn test_scan_imports_ignores_ordinary_comments() {
-        let text = "% just a comment\n%importance is not a directive\nsort D;\n";
+        let text = "% just a comment\n%importance is not a directive\n%import\"a.mcrl2\"\nsort D;\n";
         assert!(scan_imports(text).is_empty());
     }
 
@@ -502,7 +509,7 @@ mod tests {
         assert_eq!(directives[0].node.path, "a.mcrl2");
     }
 
-    /// Writes `files` (relative-path -> contents) into a fresh temp directory and returns it.
+    /// Writes `files` (relative path, contents) into a fresh temporary directory.
     fn temp_project(files: &[(&str, &str)]) -> tempfile::TempDir {
         let dir = tempfile::tempdir().expect("should create a temp directory");
         for (name, contents) in files {
@@ -515,52 +522,8 @@ mod tests {
         dir
     }
 
-    /// Parses `root` (inside `dir`) as a data specification, against a fresh [SourceMap] —
-    /// returned alongside the result since some callers need it afterwards, e.g. for
-    /// [Span::render] or [SourceMap::path].
-    fn parse_data(
-        dir: &tempfile::TempDir,
-        root: &str,
-    ) -> (
-        Result<(UntypedDataSpecification, super::ImportGraph), merc_utilities::MercError>,
-        SourceMap,
-    ) {
-        let mut sources = SourceMap::new();
-        let result = UntypedDataSpecification::parse_with_imports(&dir.path().join(root), &mut sources);
-        (result, sources)
-    }
-
-    /// As [parse_data], for a process specification.
-    fn parse_process(
-        dir: &tempfile::TempDir,
-        root: &str,
-        text: &str,
-    ) -> (
-        Result<(UntypedProcessSpecification, super::ImportGraph), merc_utilities::MercError>,
-        SourceMap,
-    ) {
-        let mut sources = SourceMap::new();
-        let result = UntypedProcessSpecification::parse_with_imports(&dir.path().join(root), text, &mut sources);
-        (result, sources)
-    }
-
-    /// As [parse_data], for a modal (mu-calculus) state-formula specification.
-    fn parse_modal(
-        dir: &tempfile::TempDir,
-        root: &str,
-        text: &str,
-    ) -> (
-        Result<(UntypedStateFrmSpec, super::ImportGraph), merc_utilities::MercError>,
-        SourceMap,
-    ) {
-        let mut sources = SourceMap::new();
-        let result = UntypedStateFrmSpec::parse_with_imports(&dir.path().join(root), text, &mut sources);
-        (result, sources)
-    }
-
-    /// Downcasts `error` into the structured [ImportError] a caller like `merc-lsp` needs instead
-    /// of a formatted message, panicking with a descriptive message if it isn't one.
-    fn as_import_error(error: &merc_utilities::MercError) -> &ImportError {
+    /// Downcasts `error` into the structured [ImportError].
+    fn as_import_error(error: &MercError) -> &ImportError {
         error
             .downcast_ref::<ImportError>()
             .expect("expected a structured ImportError")
@@ -574,30 +537,16 @@ mod tests {
             ("common.mcrl2", "sort D;\n"),
         ]);
 
-        let (result, _sources) = parse_data(&dir, "main.mcrl2");
-        let (spec, _import_graph) = result.expect("should resolve the import");
+        let mut sources = SourceMap::new();
+        let (spec, _graph) = UntypedDataSpecification::parse_with_imports(&dir.path().join("main.mcrl2"), &mut sources)
+            .expect("should resolve the import");
 
-        assert_eq!(spec.sort_declarations.len(), 1);
-        assert_eq!(spec.map_declarations.len(), 1);
-    }
-
-    #[test]
-    #[cfg_attr(miri, ignore)] // Uses the filesystem.
-    fn test_parse_with_imports_gives_every_declaration_a_span_rendering_against_its_own_file() {
-        let dir = temp_project(&[
-            ("main.mcrl2", "%import \"common.mcrl2\"\nmap g: D;\n"),
-            ("common.mcrl2", "sort D;\n"),
-        ]);
-
-        let (result, sources) = parse_data(&dir, "main.mcrl2");
-        let (spec, _import_graph) = result.expect("should resolve the import");
-
-        // The imported sort declaration's span must render against `common.mcrl2`, not `main.mcrl2`.
-        let sort_span = &spec.sort_declarations[0].span;
-        let rendered = sort_span.render(&sources);
-        assert!(
-            rendered.contains("common.mcrl2"),
-            "expected the sort declaration to render against common.mcrl2, got: {rendered}"
+        assert_eq!(spec.to_string(), "sort\n   D;\n\nmap\n   g: D;\n\n");
+        // Every declaration's span refers to the file it was declared in.
+        assert_eq!(locate(&sources, &spec.sort_declarations[0].span), ("common.mcrl2", "D"));
+        assert_eq!(
+            locate(&sources, &spec.map_declarations[0].identifier.span),
+            ("main.mcrl2", "g")
         );
     }
 
@@ -611,10 +560,42 @@ mod tests {
             ("common.mcrl2", "sort D;\n"),
         ]);
 
-        let (result, _sources) = parse_data(&dir, "main.mcrl2");
-        let (spec, _import_graph) = result.expect("should resolve the diamond import");
+        let mut sources = SourceMap::new();
+        let (spec, graph) = UntypedDataSpecification::parse_with_imports(&dir.path().join("main.mcrl2"), &mut sources)
+            .expect("should resolve the diamond import");
 
         assert_eq!(spec.sort_declarations.len(), 1);
+
+        // One edge per `%import` directive, so `common.mcrl2` has an edge from both `a` and `b`. The
+        // span of an edge refers to the directive in the importing file.
+        assert!(sources.path(graph.root).ends_with("main.mcrl2"));
+        let mut edges: Vec<(String, String)> = graph
+            .edges
+            .iter()
+            .map(|(importer, span, imported)| {
+                let name = |id| {
+                    Path::new(sources.path(id))
+                        .file_name()
+                        .and_then(|name| name.to_str())
+                        .expect("the source has a file name")
+                        .to_string()
+                };
+                let (file, directive) = locate(&sources, span);
+                assert_eq!(file, name(*importer));
+                assert_eq!(directive, format!("%import \"{}\"", name(*imported)));
+                (name(*importer), name(*imported))
+            })
+            .collect();
+        edges.sort();
+        assert_eq!(
+            edges,
+            [
+                ("a.mcrl2".to_string(), "common.mcrl2".to_string()),
+                ("b.mcrl2".to_string(), "common.mcrl2".to_string()),
+                ("main.mcrl2".to_string(), "a.mcrl2".to_string()),
+                ("main.mcrl2".to_string(), "b.mcrl2".to_string()),
+            ]
+        );
     }
 
     #[test]
@@ -625,10 +606,34 @@ mod tests {
             ("b.mcrl2", "%import \"a.mcrl2\"\n"),
         ]);
 
-        let (result, _sources) = parse_data(&dir, "a.mcrl2");
-        let error = result.expect_err("a cyclic import must be rejected");
+        let error = UntypedDataSpecification::parse_with_imports(&dir.path().join("a.mcrl2"), &mut SourceMap::new())
+            .expect_err("a cyclic import must be rejected");
 
         assert!(error.to_string().contains("import cycle detected"), "got: {error}");
+    }
+
+    /// The reported cycle does not contain the file that leads to it.
+    #[test]
+    #[cfg_attr(miri, ignore)] // Uses the filesystem.
+    fn test_parse_with_imports_reports_only_the_files_on_the_cycle() {
+        let dir = temp_project(&[
+            ("main.mcrl2", "%import \"a.mcrl2\"\n"),
+            ("a.mcrl2", "%import \"b.mcrl2\"\n"),
+            ("b.mcrl2", "%import \"a.mcrl2\"\n"),
+        ]);
+
+        let error = UntypedDataSpecification::parse_with_imports(&dir.path().join("main.mcrl2"), &mut SourceMap::new())
+            .expect_err("a cyclic import must be rejected");
+
+        let mut import_error = as_import_error(&error);
+        while let ImportError::Unresolved { cause, .. } = import_error {
+            import_error = as_import_error(cause);
+        }
+        let ImportError::Cycle { cycle } = import_error else {
+            panic!("expected ImportError::Cycle, got: {import_error:?}");
+        };
+        let files: Vec<_> = cycle.iter().map(|path| Path::new(path).file_name()).collect();
+        assert_eq!(files, ["a.mcrl2", "b.mcrl2", "a.mcrl2"].map(|name| Some(name.as_ref())));
     }
 
     #[test]
@@ -636,33 +641,20 @@ mod tests {
     fn test_parse_with_imports_rejects_a_self_import() {
         let dir = temp_project(&[("a.mcrl2", "%import \"a.mcrl2\"\n")]);
 
-        let (result, _sources) = parse_data(&dir, "a.mcrl2");
-        let error = result.expect_err("a file importing itself must be rejected");
+        let error = UntypedDataSpecification::parse_with_imports(&dir.path().join("a.mcrl2"), &mut SourceMap::new())
+            .expect_err("a file importing itself must be rejected");
 
         assert!(error.to_string().contains("import cycle detected"), "got: {error}");
     }
 
     #[test]
     #[cfg_attr(miri, ignore)] // Uses the filesystem.
-    fn test_parse_with_imports_reports_a_missing_import() {
-        let dir = temp_project(&[("main.mcrl2", "%import \"missing.mcrl2\"\n")]);
-
-        let (result, _sources) = parse_data(&dir, "main.mcrl2");
-
-        assert!(result.is_err());
-    }
-
-    #[test]
-    #[cfg_attr(miri, ignore)] // Uses the filesystem.
     fn test_parse_with_imports_reports_a_missing_import_as_a_structured_error() {
-        // A caller with access to the `SourceMap` (`merc-lsp`) needs more than a formatted
-        // string to place this as a real diagnostic: the offending `%import` directive's own
-        // path and span, downcastable straight out of the returned `MercError`.
         let text = "%import \"missing.mcrl2\"\ninit delta;\n";
         let dir = temp_project(&[("main.mcrl2", text)]);
 
-        let (result, _sources) = parse_data(&dir, "main.mcrl2");
-        let error = result.expect_err("importing a nonexistent file must fail");
+        let error = UntypedDataSpecification::parse_with_imports(&dir.path().join("main.mcrl2"), &mut SourceMap::new())
+            .expect_err("importing a nonexistent file must fail");
 
         let import_error = as_import_error(&error);
         let ImportError::Unresolved { path, .. } = import_error else {
@@ -682,41 +674,37 @@ mod tests {
             ("common.mcrl2", "%import \"missing.mcrl2\"\n"),
         ]);
 
-        let (result, _sources) = parse_data(&dir, "main.mcrl2");
-        let error = result.expect_err("a transitively missing import must fail");
+        let mut sources = SourceMap::new();
+        let error = UntypedDataSpecification::parse_with_imports(&dir.path().join("main.mcrl2"), &mut sources)
+            .expect_err("a transitively missing import must fail");
 
         let import_error = as_import_error(&error);
-        let ImportError::Unresolved { path, .. } = import_error else {
+        let ImportError::Unresolved { path, cause, .. } = import_error else {
             panic!("expected ImportError::Unresolved, got: {import_error:?}");
         };
         assert_eq!(path, "common.mcrl2");
         assert_eq!(import_error.span(), Some(&Span::new(0, main_text.find('\n').unwrap())));
         assert!(
             import_error.to_string().contains("missing.mcrl2"),
-            "expected the nested failure to still be mentioned in the message, got: {import_error}"
+            "expected the nested failure to be mentioned in the message, got: {import_error}"
         );
 
-        // The nested failure is preserved structurally too: the transitively missing import's
-        // own `ImportError` is downcastable straight out of the outer one's `cause`, not just
-        // mentioned in the rendered message.
-        let ImportError::Unresolved { cause, .. } = import_error else {
-            unreachable!()
-        };
+        // The nested failure is preserved as an `ImportError` in the `cause`.
         let nested = as_import_error(cause);
-        let ImportError::Unresolved { path, .. } = nested else {
+        let ImportError::Unresolved { path, span, .. } = nested else {
             panic!("expected ImportError::Unresolved, got: {nested:?}");
         };
         assert_eq!(path, "missing.mcrl2");
+        assert_eq!(locate(&sources, span), ("common.mcrl2", "%import \"missing.mcrl2\""));
     }
 
     #[test]
     #[cfg_attr(miri, ignore)] // Uses the filesystem.
     fn test_parse_with_imports_reports_a_syntax_error_as_a_structured_syntax_error() {
-        // A caller with access to the `SourceMap` (an LSP) needs a structured location/message.
-        let dir = temp_project(&[("main.mcrl2", "sort D\n")]); // missing the trailing `;`
+        let dir = temp_project(&[("main.mcrl2", "sort D\n")]); // Missing the trailing `;`.
 
-        let (result, _sources) = parse_data(&dir, "main.mcrl2");
-        let error = result.expect_err("a syntax error must fail parsing");
+        let error = UntypedDataSpecification::parse_with_imports(&dir.path().join("main.mcrl2"), &mut SourceMap::new())
+            .expect_err("a syntax error must fail parsing");
 
         let import_error = as_import_error(&error);
         assert!(
@@ -732,30 +720,29 @@ mod tests {
     #[test]
     #[cfg_attr(miri, ignore)] // Uses the filesystem.
     fn test_parse_with_imports_recovers_a_transitively_imported_files_syntax_error() {
-        // The broken file here is reached only through `main.mcrl2`'s own `%import`
         let dir = temp_project(&[
             ("main.mcrl2", "%import \"common.mcrl2\"\nmap g: D;\n"),
-            ("common.mcrl2", "sort D\n"), // missing the trailing `;`
+            ("common.mcrl2", "sort D\n"), // Missing the trailing `;`.
         ]);
 
-        let (result, _sources) = parse_data(&dir, "main.mcrl2");
-        let error = result.expect_err("a transitively broken import must fail");
+        let mut sources = SourceMap::new();
+        let error = UntypedDataSpecification::parse_with_imports(&dir.path().join("main.mcrl2"), &mut sources)
+            .expect_err("a transitively broken import must fail");
 
         let import_error = as_import_error(&error);
         assert!(
             matches!(import_error, ImportError::Unresolved { .. }),
             "expected ImportError::Unresolved, got: {import_error:?}"
         );
-        assert!(
-            import_error.syntax_error().is_some(),
-            "expected the transitively imported file's syntax error to be recoverable through \
-             the Unresolved layer, got: {import_error:?}"
-        );
+        let syntax_error = import_error
+            .syntax_error()
+            .expect("the syntax error of the imported file should be recoverable");
+        assert_eq!(locate(&sources, &syntax_error.span).0, "common.mcrl2");
     }
 
     #[test]
     fn test_scan_imports_path_span_covers_just_the_quoted_path() {
-        let text = "%import \"a.mcrl2\"\n";
+        let text = "sort D;\n  %import \"a.mcrl2\"\n";
         let directives = scan_imports(text);
 
         assert_eq!(directives.len(), 1);
@@ -772,153 +759,146 @@ mod tests {
             ("common.mcrl2", "sort D;\ncons c: D;\nact a: D;\n"),
         ]);
 
-        let (result, _sources) = parse_process(&dir, "main.mcrl2", main_text);
-        let (spec, _import_graph) = result.expect("should resolve the import");
+        let mut sources = SourceMap::new();
+        let (spec, _graph) =
+            UntypedProcessSpecification::parse_with_imports(&dir.path().join("main.mcrl2"), main_text, &mut sources)
+                .expect("should resolve the import");
 
         assert_eq!(spec.data_specification.sort_declarations.len(), 1);
         assert_eq!(spec.data_specification.constructor_declarations.len(), 1);
-        assert_eq!(spec.action_declarations.len(), 2);
-        assert!(spec.init.is_some());
-    }
-
-    #[test]
-    #[cfg_attr(miri, ignore)] // Uses the filesystem.
-    fn test_process_spec_parse_with_imports_gives_every_declaration_a_span_rendering_against_its_own_file() {
-        let main_text = "%import \"common.mcrl2\"\ninit a;\n";
-        let dir = temp_project(&[("main.mcrl2", main_text), ("common.mcrl2", "act a;\n")]);
-
-        let (result, sources) = parse_process(&dir, "main.mcrl2", main_text);
-        let (spec, _import_graph) = result.expect("should resolve the import");
-
-        let action_span = &spec.action_declarations[0].identifier.span;
-        let rendered = action_span.render(&sources);
-        assert!(
-            rendered.contains("common.mcrl2"),
-            "expected the act declaration to render against common.mcrl2, got: {rendered}"
-        );
+        let actions: Vec<(&str, &str)> = spec
+            .action_declarations
+            .iter()
+            .map(|decl| locate(&sources, &decl.identifier.span))
+            .collect();
+        assert_eq!(actions, [("common.mcrl2", "a"), ("main.mcrl2", "b")]);
+        assert_eq!(spec.init.expect("main.mcrl2 has an init").to_string(), "(a(c) . b(c))");
     }
 
     #[test]
     #[cfg_attr(miri, ignore)] // Uses the filesystem.
     fn test_process_spec_parse_with_imports_keeps_the_importing_files_own_init() {
-        // A file being imported is free to carry an `init` of its own (`MCRL2Spec`'s `Init` is
-        // optional either way) — it must never override the importing file's own.
+        // An imported file may have an `init` of its own, which must not override the importing one.
         let main_text = "%import \"common.mcrl2\"\nact b;\ninit b;\n";
-        let dir = temp_project(&[("main.mcrl2", main_text), ("common.mcrl2", "act a;\ninit a;\n")]);
+        // The given text is used for the root file, not the text on disk.
+        let dir = temp_project(&[("main.mcrl2", "not read"), ("common.mcrl2", "act a;\ninit a;\n")]);
 
-        let (result, _sources) = parse_process(&dir, "main.mcrl2", main_text);
-        let (spec, _import_graph) = result.expect("should resolve the import");
+        let (spec, _graph) = UntypedProcessSpecification::parse_with_imports(
+            &dir.path().join("main.mcrl2"),
+            main_text,
+            &mut SourceMap::new(),
+        )
+        .expect("should resolve the import");
 
         assert_eq!(spec.action_declarations.len(), 2);
-        let init = spec.init.expect("main.mcrl2's own init must survive");
-        // `init b;` — not `common.mcrl2`'s `init a;`.
-        assert!(format!("{init:?}").contains('b'));
+        assert_eq!(spec.init.expect("main.mcrl2's own init must survive").to_string(), "b");
     }
 
     #[test]
     #[cfg_attr(miri, ignore)] // Uses the filesystem.
-    fn test_modal_spec_parse_with_imports_pulls_in_action_declarations() {
-        let formula_text = "%import \"common.mcrl2\"\nform nu X . [a]X;\n";
-        let dir = temp_project(&[("formula.mcf", formula_text), ("common.mcrl2", "act a;\n")]);
+    fn test_modal_spec_parse_with_imports_merges_the_imported_declarations() {
+        let formula_text = "%import \"common.mcrl2\"\nsort E;\nact b;\nform nu X . [a]X;\n";
+        // The given text is used for the formula, not the text on disk.
+        let dir = temp_project(&[("formula.mcf", "not read"), ("common.mcrl2", "sort D;\nact a;\n")]);
 
-        let (result, _sources) = parse_modal(&dir, "formula.mcf", formula_text);
-        let (spec, _import_graph) = result.expect("should resolve the import");
+        // An earlier source, so that the spans of the formula are not local to its own text.
+        let mut sources = SourceMap::new();
+        sources.add_text("earlier.mcrl2".to_string(), "sort Earlier;".to_string());
+        let (spec, graph) =
+            UntypedStateFrmSpec::parse_with_imports(&dir.path().join("formula.mcf"), formula_text, &mut sources)
+                .expect("should resolve the import");
 
-        assert_eq!(spec.action_declarations.len(), 1);
-        assert_eq!(spec.action_declarations[0].identifier.node, "a");
-    }
-
-    #[test]
-    #[cfg_attr(miri, ignore)] // Uses the filesystem.
-    fn test_modal_spec_parse_with_imports_gives_the_imported_action_a_span_rendering_against_its_own_file() {
-        let formula_text = "%import \"common.mcrl2\"\nform nu X . [a]X;\n";
-        let dir = temp_project(&[("formula.mcf", formula_text), ("common.mcrl2", "act a;\n")]);
-
-        let (result, sources) = parse_modal(&dir, "formula.mcf", formula_text);
-        let (spec, _import_graph) = result.expect("should resolve the import");
-
-        let action_span = &spec.action_declarations[0].identifier.span;
-        let rendered = action_span.render(&sources);
-        assert!(
-            rendered.contains("common.mcrl2"),
-            "expected the act declaration to render against common.mcrl2, got: {rendered}"
-        );
-    }
-
-    #[test]
-    #[cfg_attr(miri, ignore)] // Uses the filesystem.
-    fn test_modal_spec_parse_with_imports_reports_a_missing_import() {
-        let formula_text = "%import \"missing.mcrl2\"\nform true;\n";
-        let dir = temp_project(&[("formula.mcf", formula_text)]);
-
-        let (result, _sources) = parse_modal(&dir, "formula.mcf", formula_text);
-
-        assert!(result.is_err());
-    }
-
-    #[test]
-    #[cfg_attr(miri, ignore)] // Uses the filesystem.
-    fn test_import_graph_has_one_edge_per_directive_including_a_diamonds_two() {
-        // `main.mcrl2` reaches `common.mcrl2` twice, once through each of `a.mcrl2`/`b.mcrl2` — a
-        // diamond. `common.mcrl2`'s declarations are only merged once.
-        let dir = temp_project(&[
-            ("main.mcrl2", "%import \"a.mcrl2\"\n%import \"b.mcrl2\"\n"),
-            ("a.mcrl2", "%import \"common.mcrl2\"\n"),
-            ("b.mcrl2", "%import \"common.mcrl2\"\n"),
-            ("common.mcrl2", "sort D;\n"),
-        ]);
-
-        let (result, sources) = parse_data(&dir, "main.mcrl2");
-        let (_spec, graph) = result.expect("should resolve the diamond import");
-
-        assert!(
-            sources.path(graph.root).ends_with("main.mcrl2"),
-            "got: {}",
-            sources.path(graph.root)
-        );
-        assert_eq!(
-            graph.edges.len(),
-            4,
-            "expected one edge per %import directive, got: {graph:?}"
-        );
-
-        // Every edge's importer/imported pair renders against the file the directive names.
-        let common_id = graph
-            .edges
+        let actions: Vec<(&str, &str)> = spec
+            .action_declarations
             .iter()
-            .map(|(_, _, imported)| *imported)
-            .find(|id| sources.path(*id).ends_with("common.mcrl2"))
-            .expect("common.mcrl2 must be reachable");
-        let edges_into_common = graph
-            .edges
+            .map(|decl| locate(&sources, &decl.identifier.span))
+            .collect();
+        assert_eq!(actions, [("common.mcrl2", "a"), ("formula.mcf", "b")]);
+        let sorts: Vec<(&str, &str)> = spec
+            .data_specification
+            .sort_declarations
             .iter()
-            .filter(|(_, _, imported)| *imported == common_id)
-            .count();
-        assert_eq!(
-            edges_into_common, 2,
-            "expected both a.mcrl2 and b.mcrl2 to have their own edge into common.mcrl2"
-        );
-    }
-
-    #[test]
-    #[cfg_attr(miri, ignore)] // Uses the filesystem.
-    fn test_import_graph_edge_span_covers_the_importing_directive() {
-        let dir = temp_project(&[
-            ("main.mcrl2", "%import \"common.mcrl2\"\nmap g: D;\n"),
-            ("common.mcrl2", "sort D;\n"),
-        ]);
-        let main_text = fs::read_to_string(dir.path().join("main.mcrl2")).unwrap();
-
-        let (result, sources) = parse_data(&dir, "main.mcrl2");
-        let (_spec, graph) = result.expect("should resolve the import");
-
+            .map(|decl| locate(&sources, &decl.span))
+            .collect();
+        assert_eq!(sorts, [("common.mcrl2", "D"), ("formula.mcf", "E")]);
         assert_eq!(graph.edges.len(), 1);
         let (importer, span, imported) = &graph.edges[0];
         assert_eq!(*importer, graph.root);
+        assert_eq!(locate(&sources, span), ("formula.mcf", "%import \"common.mcrl2\""));
+        assert!(sources.path(*imported).ends_with("common.mcrl2"));
+        assert_eq!(spec.formula.to_string(), "(nu X . [a]X)");
+    }
+
+    #[test]
+    #[cfg_attr(miri, ignore)] // Uses the filesystem.
+    fn test_modal_spec_parse_with_imports_locates_its_errors() {
+        let dir = temp_project(&[]);
+        let parse = |text: &str, sources: &mut SourceMap| {
+            // An earlier source, so that the spans of the formula are not local to its own text.
+            sources.add_text("earlier.mcrl2".to_string(), "sort Earlier;".to_string());
+            UntypedStateFrmSpec::parse_with_imports(&dir.path().join("formula.mcf"), text, sources)
+                .expect_err("the formula is invalid")
+        };
+
+        let mut sources = SourceMap::new();
+        let error = parse("%import \"missing.mcrl2\"\nform true;\n", &mut sources);
+        let import_error = as_import_error(&error);
+        let ImportError::Unresolved { path, span, .. } = import_error else {
+            panic!("expected ImportError::Unresolved, got: {import_error:?}");
+        };
+        assert_eq!(path, "missing.mcrl2");
+        assert_eq!(locate(&sources, span), ("formula.mcf", "%import \"missing.mcrl2\""));
+
+        let mut sources = SourceMap::new();
+        let text = "form true &&;\n";
+        let error = parse(text, &mut sources);
+        let syntax_error = as_import_error(&error).syntax_error().expect("expected a syntax error");
+        let id = sources.lookup(syntax_error.span.start);
+        assert!(sources.path(id).ends_with("formula.mcf"));
         assert_eq!(
-            sources.path(*imported),
-            dir.path().join("common.mcrl2").display().to_string()
+            syntax_error.span.start - sources.base_offset(id),
+            text.find(';').unwrap()
         );
-        assert_eq!(&main_text[span.start..span.end], "%import \"common.mcrl2\"");
+    }
+
+    #[test]
+    fn test_scan_imports_finds_every_directive_in_order() {
+        let directives = scan_imports("%import \"a.mcrl2\"\nsort D;\n%import \"b.mcrl2\"\n");
+
+        let paths: Vec<&str> = directives
+            .iter()
+            .map(|directive| directive.node.path.as_str())
+            .collect();
+        assert_eq!(paths, ["a.mcrl2", "b.mcrl2"]);
+    }
+
+    #[test]
+    #[cfg_attr(miri, ignore)] // Uses the filesystem.
+    fn test_parse_with_imports_resolves_paths_relative_to_the_importing_file() {
+        let dir = temp_project(&[
+            ("main.mcrl2", "%import \"lib/a.mcrl2\"\n"),
+            ("lib/a.mcrl2", "%import \"b.mcrl2\"\nsort A;\n"),
+            ("lib/b.mcrl2", "sort B;\n"),
+        ]);
+
+        let mut sources = SourceMap::new();
+        let (spec, graph) = UntypedDataSpecification::parse_with_imports(&dir.path().join("main.mcrl2"), &mut sources)
+            .expect("should resolve the nested import");
+
+        let mut sorts: Vec<String> = spec.sort_declarations.iter().map(|decl| decl.to_string()).collect();
+        sorts.sort();
+        assert_eq!(sorts, ["A", "B"]);
+        assert_eq!(graph.edges.len(), 2);
+    }
+
+    /// The file name and the text that `span` refers to in `sources`.
+    fn locate<'a>(sources: &'a SourceMap, span: &Span) -> (&'a str, &'a str) {
+        let id = sources.lookup(span.start);
+        let base = sources.base_offset(id);
+        let name = Path::new(sources.path(id))
+            .file_name()
+            .and_then(|name| name.to_str())
+            .expect("the source has a file name");
+        (name, &sources.text(id)[span.start - base..span.end - base])
     }
 }

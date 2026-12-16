@@ -529,9 +529,13 @@ fn prepend_seq(names: &Names, prefix: Vec<DataExpr>, tail: ProcessExpr) -> Proce
 
 #[cfg(test)]
 mod tests {
+    use merc_syntax::DataExprKind;
+    use merc_syntax::ProcExprBinaryOp;
+    use merc_syntax::ProcessExpr;
+    use merc_syntax::ProcessExprKind;
     use merc_syntax::UntypedProcessSpecification;
 
-    use super::*;
+    use crate::disambiguate_process_specification;
 
     fn disambiguated_body(text: &str) -> ProcessExpr {
         let mut spec = UntypedProcessSpecification::parse(text).expect("the fixture should parse");
@@ -552,6 +556,7 @@ mod tests {
     #[cfg_attr(miri, ignore)] // Test is too slow under miri
     fn dot_swallowed_action_prefix_is_recovered() {
         let body = disambiguated_body("act a: Nat; init a(1) . true -> delta;");
+        assert_eq!(body.to_string(), "(a(1) . (true -> (delta)))");
         let ProcessExprKind::Binary {
             op: ProcExprBinaryOp::Sequence,
             lhs,
@@ -570,6 +575,7 @@ mod tests {
     #[cfg_attr(miri, ignore)] // Test is too slow under miri
     fn choice_swallowed_guarded_actions_are_recovered() {
         let body = disambiguated_body("act a: Nat; b: Nat; init (true) -> a(1) + (false) -> b(2);");
+        assert_eq!(body.to_string(), "((true -> (a(1))) + (false -> (b(2))))");
         let ProcessExprKind::Binary {
             op: ProcExprBinaryOp::Choice,
             lhs,
@@ -595,6 +601,7 @@ mod tests {
     #[cfg_attr(miri, ignore)] // Test is too slow under miri
     fn parallel_swallowed_condition_is_recovered() {
         let body = disambiguated_body("act a; proc P = delta; init P || (true) -> a;");
+        assert_eq!(body.to_string(), "(P || (true -> (a)))");
         let ProcessExprKind::Binary {
             op: ProcExprBinaryOp::Parallel,
             lhs,
@@ -620,6 +627,10 @@ mod tests {
     fn three_way_choice_with_sequenced_actions_is_recovered() {
         let body = disambiguated_body(
             "act a: Nat; b: Nat; c: Nat; init (true) -> a(1) . b(1) + (false) -> a(2) . b(2) + (true) -> c(3);",
+        );
+        assert_eq!(
+            body.to_string(),
+            "(((true -> ((a(1) . b(1)))) + (false -> ((a(2) . b(2))))) + (true -> (c(3))))"
         );
         let ProcessExprKind::Binary {
             op: ProcExprBinaryOp::Choice,
@@ -695,12 +706,12 @@ mod tests {
     /// cost the current clause its own `<>`. `(ps==1) -> a(1) + (ps==2) -> a(2) <> b(9)` puts the
     /// swallow (`a(1) + (ps==2) -> ...`) one level down from the outermost condition, and the
     /// grammar attaches `<>`'s `b(9)` to the *innermost* reached `->` (`(ps==2)`, not `(ps==1)`).
-    /// `else_` still must not be dropped by `take_swallow`'s `Ok` arm, wherever the grammar
-    /// actually attaches it.
+    /// `else_` must not be dropped, wherever the grammar attaches it.
     #[test]
     #[cfg_attr(miri, ignore)] // Test is too slow under miri
     fn else_branch_survives_a_swallow_one_level_down() {
         let body = disambiguated_body("act a: Nat; b: Nat; init (true) -> a(1) + (false) -> a(2) <> b(9);");
+        assert_eq!(body.to_string(), "((true -> (a(1))) + (false -> (a(2)) <> (b(9))))");
         let ProcessExprKind::Binary {
             op: ProcExprBinaryOp::Choice,
             lhs: first,
@@ -729,6 +740,7 @@ mod tests {
     #[cfg_attr(miri, ignore)] // Test is too slow under miri
     fn choice_directly_in_then_position_keeps_its_own_else() {
         let body = disambiguated_body("act a: Nat; b: Nat; c: Nat; init (true) -> a(1) + b(2) <> c(3);");
+        assert_eq!(body.to_string(), "(true -> ((a(1) + b(2))) <> (c(3)))");
         let ProcessExprKind::Condition { condition, then, else_ } = &body.node else {
             panic!("expected a Condition, got {body:?}");
         };
@@ -758,6 +770,7 @@ mod tests {
     #[cfg_attr(miri, ignore)] // Test is too slow under miri
     fn unconditional_leading_branches_are_recovered() {
         let body = disambiguated_proc_body("act a, b, c; proc P = a.P + b.P + (true) -> c.P; init P;");
+        assert_eq!(body.to_string(), "(((a . P) + (b . P)) + (true -> ((c . P))))");
         // The two unconditional branches (`a.P`, `b.P`) peel off together, in one `Add`-chain
         // piece, as a nested `Choice` of their own; the real, guarded clause (`c.P`) is the
         // right-hand side.
@@ -811,6 +824,7 @@ mod tests {
     #[cfg_attr(miri, ignore)] // Test is too slow under miri
     fn a_genuine_condition_using_at_and_plus_is_left_alone() {
         let body = disambiguated_body("sort L = List(Nat); init (([1,2,3] . 0) + 1 == 2) -> delta;");
+        assert_eq!(body.to_string(), "(((([1, 2, 3] . 0) + 1) == 2) -> (delta))");
         assert!(matches!(&body.node, ProcessExprKind::Condition { .. }));
     }
 
@@ -819,6 +833,7 @@ mod tests {
     #[cfg_attr(miri, ignore)] // Test is too slow under miri
     fn an_ordinary_condition_is_left_alone() {
         let body = disambiguated_body("init true -> delta;");
+        assert_eq!(body.to_string(), "(true -> (delta))");
         let ProcessExprKind::Condition { condition, then, else_ } = &body.node else {
             panic!("expected a Condition, got {body:?}");
         };
@@ -828,13 +843,13 @@ mod tests {
     }
 
     /// `hide({a}, P) + (true) -> b` swallows the same way `+` alone does: `hide(...)` is
-    /// recognized as a process step via [`process_operator_application`], so the whole run peels
-    /// as an unconditional leading branch, and `hide`'s own `{a}` set survives as `Hide`'s
-    /// `actions`.
+    /// recognized as a process operator, so the whole run peels as an unconditional leading branch,
+    /// and `hide`'s own `{a}` set survives as `Hide`'s `actions`.
     #[test]
     #[cfg_attr(miri, ignore)] // Test is too slow under miri
     fn hide_swallowed_guarded_choice_is_recovered() {
         let body = disambiguated_body("act a, b; proc P = delta; init hide({a}, P) + (true) -> b;");
+        assert_eq!(body.to_string(), "(hide({a}, P) + (true -> (b)))");
         let ProcessExprKind::Binary {
             op: ProcExprBinaryOp::Choice,
             lhs,
@@ -868,6 +883,7 @@ mod tests {
         );
 
         let body = disambiguated_body("act a, b; proc P = delta; init rename({a -> b}, P) + (true) -> b;");
+        assert_eq!(body.to_string(), "(rename({a -> b}, P) + (true -> (b)))");
         let ProcessExprKind::Binary {
             op: ProcExprBinaryOp::Choice,
             lhs,

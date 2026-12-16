@@ -225,16 +225,16 @@ mod tests {
     use merc_syntax::StateFrmKind;
     use merc_syntax::UntypedStateFrmSpec;
 
-    use super::resolve_modal_variables;
+    use crate::FormulaType;
+    use crate::ModalSpecification;
 
     #[test]
     #[cfg_attr(miri, ignore)] // pest calls into psm, which miri does not support.
     fn test_fixed_point_variable_resolves_to_its_own_binder() {
-        let text = "mu X(n: Nat = 0) . val(n) || X(n)";
-        let mut spec = UntypedStateFrmSpec::parse(text).unwrap();
-        resolve_modal_variables(&mut spec.formula);
+        let text = "mu X(n: Nat = 0) . val(n > 0) || X(n)";
+        let spec = check(text);
 
-        let StateFrmKind::FixedPoint { variable, body, .. } = &spec.formula.node else {
+        let StateFrmKind::FixedPoint { variable, body, .. } = &spec.formula().node else {
             panic!("expected a FixedPoint formula");
         };
         let declared = variable.id.expect("the fixpoint variable was assigned a StateVarId");
@@ -253,12 +253,11 @@ mod tests {
         // The inner, parameter-less `X` refers to the *inner* `nu X`, shadowing the outer `mu X`
         // of the same name — the two binders must never share a StateVarId.
         let text = "mu X(n: Nat = 0) . [true](nu X. X)";
-        let mut spec = UntypedStateFrmSpec::parse(text).unwrap();
-        resolve_modal_variables(&mut spec.formula);
+        let spec = check(text);
 
         let StateFrmKind::FixedPoint {
             variable: outer, body, ..
-        } = &spec.formula.node
+        } = &spec.formula().node
         else {
             panic!("expected an outer FixedPoint formula");
         };
@@ -289,10 +288,9 @@ mod tests {
         // formula's own `exists`, `n` by the *enclosing* state formula's `forall`, reached by
         // crossing through the modality's `RegFrm` -- both must resolve, to two different ids.
         let text = "act a: Nat # Nat; form forall n: Nat . [exists m: Nat . a(m, n)] true;";
-        let mut spec = UntypedStateFrmSpec::parse(text).unwrap();
-        resolve_modal_variables(&mut spec.formula);
+        let spec = check(text);
 
-        let StateFrmKind::Quantifier { variables, body, .. } = &spec.formula.node else {
+        let StateFrmKind::Quantifier { variables, body, .. } = &spec.formula().node else {
             panic!("expected a Quantifier formula");
         };
         let n_declared = variables[0].var_id.expect("the outer binder was assigned a VarId");
@@ -336,10 +334,9 @@ mod tests {
         // (`Nat`). Inside the action formula, `n` must resolve to the *inner* binder -- the two
         // must never share a VarId.
         let text = "act a: Nat; form forall n: Bool . [exists n: Nat . a(n)] true;";
-        let mut spec = UntypedStateFrmSpec::parse(text).unwrap();
-        resolve_modal_variables(&mut spec.formula);
+        let spec = check(text);
 
-        let StateFrmKind::Quantifier { variables, body, .. } = &spec.formula.node else {
+        let StateFrmKind::Quantifier { variables, body, .. } = &spec.formula().node else {
             panic!("expected a Quantifier formula");
         };
         let outer_declared = variables[0].var_id.expect("the outer binder was assigned a VarId");
@@ -368,5 +365,62 @@ mod tests {
             &multi_action.actions[0].args[0].node,
             DataExprKind::Resolved(name, var_id) if name == "n" && **var_id == inner_declared
         ));
+    }
+
+    /// A variable is only in scope in the body of its binder.
+    #[test]
+    #[cfg_attr(miri, ignore)] // pest calls into psm, which miri does not support.
+    fn test_variables_are_not_in_scope_after_their_binder() {
+        for (text, message) in [
+            ("(mu X. X) && X", "no fixpoint variable named 'X' is in scope"),
+            ("(mu X(n: Nat = 0). X(n)) && val(n > 0)", "'n' is not declared"),
+            ("mu X(n: Nat = 0, m: Nat = n). X(n, m)", "'n' is not declared"),
+            ("(forall n: Nat . val(n > 0)) && val(n > 0)", "'n' is not declared"),
+            ("act a: Nat; form [a(n)](forall n: Nat . true);", "'n' is not declared"),
+            (
+                "act a: Nat; form [exists n: Nat . a(n)] val(n > 0);",
+                "'n' is not declared",
+            ),
+        ] {
+            let spec = UntypedStateFrmSpec::parse(text).expect("the formula should parse");
+            let Err(error) = ModalSpecification::from_untyped(spec, FormulaType::Bool) else {
+                panic!("{text} uses a variable outside its binder");
+            };
+            assert!(error.to_string().contains(message), "{text}: {error}");
+        }
+    }
+
+    /// Variables resolve in every position of a formula that holds a data expression; an unresolved
+    /// variable is a type error.
+    #[test]
+    #[cfg_attr(miri, ignore)] // pest calls into psm, which miri does not support.
+    fn test_variables_resolve_in_every_position() {
+        for formula in [
+            "[a(n) . a(n + 1)]true",
+            "[a(n) + a(n + 1)]true",
+            "[a(n)*]true",
+            "[a(n)+]true",
+            "[a(n) @ t]true",
+            "[!a(n) && val(n > 0)]true",
+            "delay @ t",
+            "yaled @ t",
+            "mu X(m: Nat = n). X(m)",
+        ] {
+            check(&format!("act a: Nat; form forall n: Nat, t: Real . {formula};"));
+        }
+
+        for formula in ["val(r) * true", "true * val(r)"] {
+            let text = format!("form sup r: Real . {formula};");
+            let spec = UntypedStateFrmSpec::parse(&text).expect("the formula should parse");
+            if let Err(error) = ModalSpecification::from_untyped(spec, FormulaType::Real) {
+                panic!("{text}: {error}");
+            }
+        }
+    }
+
+    /// Type checks `text` as a boolean modal formula, which resolves its variables.
+    fn check(text: &str) -> ModalSpecification {
+        let spec = UntypedStateFrmSpec::parse(text).expect("the formula should parse");
+        ModalSpecification::from_untyped(spec, FormulaType::Bool).expect("the formula should type check")
     }
 }

@@ -998,36 +998,37 @@ pub fn lower_data_specification(data: &DataSpecification) -> Mcrl2DataSpecificat
 #[cfg(test)]
 mod tests {
     use merc_data::is_container_sort;
-    use merc_data::is_data_binder;
-    use merc_data::is_data_function_symbol;
-    use merc_data::is_data_where_clause;
     use merc_data::is_function_sort;
+    use merc_syntax::DataExpr;
     use merc_syntax::EqnSpecId;
     use merc_syntax::EquationId;
     use merc_syntax::Sort;
+    use merc_syntax::SourceMap;
     use merc_syntax::UntypedDataSpecification;
+    use merc_typecheck::DataSpecification;
+    use merc_typecheck::NumberEncoding;
+    use merc_typecheck::internal::context;
+    use merc_typecheck::internal::equation_typing;
 
     use super::DataExpression;
     use super::LoweredEquation;
-    use super::NumberEncoding;
     use super::decimal_bits_lsb_first;
-    use super::decimal_words_lsb_first;
     use super::lower_equation;
     use super::lower_number_literal;
     use super::lower_sort;
     use super::numeric_coerce;
-    use merc_typecheck::DataSpecification;
-    use merc_typecheck::internal::context;
-    use merc_typecheck::internal::equation_typing;
+    use crate::lower_data_specification;
+    use crate::lower_expression;
 
-    fn typed(text: &str) -> DataSpecification {
-        DataSpecification::from_untyped(UntypedDataSpecification::parse(text).unwrap()).unwrap()
+    fn typed(text: &str, encoding: NumberEncoding) -> DataSpecification {
+        let untyped = UntypedDataSpecification::parse(text).unwrap();
+        DataSpecification::from_untyped_with(untyped, encoding, &mut SourceMap::new()).unwrap()
     }
 
     /// Lowers the single equation of `text`'s only `eqn` block (the shape
     /// every test spec here uses).
     fn lower(text: &str) -> Option<LoweredEquation> {
-        let spec = typed(text);
+        let spec = typed(text, NumberEncoding::default());
         let eqn_spec = &spec.data_specification().equation_declarations[0];
         let eqn = &eqn_spec.equations[0];
         let typing = equation_typing(&spec, (EqnSpecId::new(0), EquationId::new(0)));
@@ -1045,7 +1046,7 @@ mod tests {
     #[test]
     #[cfg_attr(miri, ignore)] // Test is too slow under miri
     fn test_lower_primitive_sort() {
-        let spec = typed("map f: Nat;");
+        let spec = typed("map f: Nat;", NumberEncoding::default());
         let sort = lower_sort(
             context(&spec),
             spec.data_specification(),
@@ -1057,7 +1058,7 @@ mod tests {
     #[test]
     #[cfg_attr(miri, ignore)] // Test is too slow under miri
     fn test_lower_generic_sort() {
-        let spec = typed("map f: List(Nat);");
+        let spec = typed("map f: List(Nat);", NumberEncoding::default());
         let sort = lower_sort(
             context(&spec),
             spec.data_specification(),
@@ -1069,7 +1070,7 @@ mod tests {
     #[test]
     #[cfg_attr(miri, ignore)] // Test is too slow under miri
     fn test_lower_function_sort() {
-        let spec = typed("map f: Nat -> Bool;");
+        let spec = typed("map f: Nat -> Bool;", NumberEncoding::default());
         let sort = lower_sort(
             context(&spec),
             spec.data_specification(),
@@ -1081,7 +1082,7 @@ mod tests {
     #[test]
     #[cfg_attr(miri, ignore)] // Test is too slow under miri
     fn test_lower_def_sort() {
-        let spec = typed("sort D; map f: D;");
+        let spec = typed("sort D; map f: D;", NumberEncoding::default());
         let sort = lower_sort(
             context(&spec),
             spec.data_specification(),
@@ -1093,67 +1094,29 @@ mod tests {
     #[test]
     #[cfg_attr(miri, ignore)] // Test is too slow under miri
     fn test_pos_literals() {
+        let binary = NumberEncoding::Binary;
+        assert_eq!(literal("1", binary), "@c1");
+        assert_eq!(literal("2", binary), "@cDub(false, @c1)");
+        assert_eq!(literal("3", binary), "@cDub(true, @c1)");
+        assert_eq!(literal("5", binary), "@cDub(true, @cDub(false, @c1))");
         assert_eq!(
-            lower_number_literal("1", Sort::Pos, NumberEncoding::Binary).to_string(),
-            "@c1"
+            literal("255", binary),
+            format!("{}@c1{}", "@cDub(true, ".repeat(7), ")".repeat(7))
         );
-        assert_eq!(
-            lower_number_literal("2", Sort::Pos, NumberEncoding::Binary).to_string(),
-            "@cDub(false, @c1)"
-        );
-        assert_eq!(
-            lower_number_literal("3", Sort::Pos, NumberEncoding::Binary).to_string(),
-            "@cDub(true, @c1)"
-        );
-        assert_eq!(
-            lower_number_literal("5", Sort::Pos, NumberEncoding::Binary).to_string(),
-            "@cDub(true, @cDub(false, @c1))"
-        );
-        // 255 = 0b11111111: eight bits, so seven `@cDub(true, _)` around `@c1`.
-        let text = lower_number_literal("255", Sort::Pos, NumberEncoding::Binary).to_string();
-        assert_eq!(text.matches("@cDub(true, ").count(), 7, "{text}");
-        assert!(text.contains("@c1)"), "{text}");
-        assert_eq!(text.matches(')').count(), 7, "{text}");
-    }
 
-    #[test]
-    #[cfg_attr(miri, ignore)] // Test is too slow under miri
-    fn test_nat_literals() {
+        let word = NumberEncoding::MachineWord;
+        assert_eq!(literal("1", word), "@most_significant_digit(1)");
+        assert_eq!(literal("255", word), "@most_significant_digit(255)");
+        // Two and three digits, most significant innermost.
         assert_eq!(
-            lower_number_literal("0", Sort::Nat, NumberEncoding::Binary).to_string(),
-            "@c0"
+            literal(TWO_POW_64, word),
+            "@concat_digit(@most_significant_digit(1), 0)"
         );
         assert_eq!(
-            lower_number_literal("2", Sort::Nat, NumberEncoding::Binary).to_string(),
-            "@cNat(@cDub(false, @c1))"
+            literal(TWO_POW_128, word),
+            "@concat_digit(@concat_digit(@most_significant_digit(1), 0), 0)"
         );
     }
-
-    #[test]
-    #[cfg_attr(miri, ignore)] // Test is too slow under miri
-    fn test_int_literal() {
-        assert_eq!(
-            lower_number_literal("0", Sort::Int, NumberEncoding::Binary).to_string(),
-            "@cInt(@c0)"
-        );
-    }
-
-    #[test]
-    #[cfg_attr(miri, ignore)] // Test is too slow under miri
-    fn test_real_literal() {
-        assert_eq!(
-            lower_number_literal("0", Sort::Real, NumberEncoding::Binary).to_string(),
-            "@cReal(@cInt(@c0), @c1)"
-        );
-        assert_eq!(
-            lower_number_literal("1", Sort::Real, NumberEncoding::Binary).to_string(),
-            "@cReal(@cInt(@cNat(@c1)), @c1)"
-        );
-    }
-
-    /// `2^64` and `2^128` as decimal strings, the first values needing 2 and 3 digits.
-    const TWO_POW_64: &str = "18446744073709551616";
-    const TWO_POW_128: &str = "340282366920938463463374607431768211456";
 
     #[test]
     #[cfg_attr(miri, ignore)] // Test is too slow under miri
@@ -1178,42 +1141,10 @@ mod tests {
         assert_eq!(equation.rhs.to_string(), "@c0");
     }
 
-    #[test]
-    #[cfg_attr(miri, ignore)] // Test is too slow under miri
-    fn test_decimal_words_lsb_first() {
-        assert_eq!(decimal_words_lsb_first("0"), vec![0]);
-        assert_eq!(decimal_words_lsb_first("1"), vec![1]);
-        assert_eq!(decimal_words_lsb_first("18446744073709551615"), vec![u64::MAX]);
-        // 2^64 is the first value that needs a second digit: 1 * 2^64 + 0.
-        assert_eq!(decimal_words_lsb_first(TWO_POW_64), vec![0, 1]);
-        assert_eq!(decimal_words_lsb_first("18446744073709551621"), vec![5, 1]);
-        // 2^128 needs three digits.
-        assert_eq!(decimal_words_lsb_first(TWO_POW_128), vec![0, 0, 1]);
-    }
+    /// `2^64` and `2^128`, the first values needing two and three machine words.
+    const TWO_POW_64: &str = "18446744073709551616";
 
-    #[test]
-    #[cfg_attr(miri, ignore)] // Test is too slow under miri
-    fn test_pos_literals_machine_word() {
-        let e = NumberEncoding::MachineWord;
-        assert_eq!(
-            lower_number_literal("1", Sort::Pos, e).to_string(),
-            "@most_significant_digit(1)"
-        );
-        assert_eq!(
-            lower_number_literal("255", Sort::Pos, e).to_string(),
-            "@most_significant_digit(255)"
-        );
-        // Two digits: 2^64 == 1 * 2^64 + 0.
-        assert_eq!(
-            lower_number_literal(TWO_POW_64, Sort::Pos, e).to_string(),
-            "@concat_digit(@most_significant_digit(1), 0)"
-        );
-        // Three digits, most significant outermost-first.
-        assert_eq!(
-            lower_number_literal(TWO_POW_128, Sort::Pos, e).to_string(),
-            "@concat_digit(@concat_digit(@most_significant_digit(1), 0), 0)"
-        );
-    }
+    const TWO_POW_128: &str = "340282366920938463463374607431768211456";
 
     #[test]
     #[cfg_attr(miri, ignore)] // Test is too slow under miri
@@ -1269,312 +1200,241 @@ mod tests {
         assert_eq!(widened.to_string(), "Pos2Nat(@most_significant_digit(1))");
     }
 
+    /// The `@cDub` function symbol carries its own function sort `Bool # Pos -> Pos`.
     #[test]
     #[cfg_attr(miri, ignore)] // Test is too slow under miri
     fn test_literal_sort_is_embedded() {
-        // The `@cDub` `OpId` embeds its own (function) sort, `Bool # Pos -> Pos`.
-        let cdub = lower_number_literal("2", Sort::Pos, NumberEncoding::Binary);
-        assert!(is_function_sort(&cdub.data_function_symbol().sort()));
+        let mut spec = typed("map f: Bool;", NumberEncoding::Binary);
+        let typed = spec.typecheck_expression(&DataExpr::parse("2").unwrap()).unwrap();
+        let cdub = lower_expression(&spec, &typed);
+        let sort = cdub.data_function_symbol().sort();
+        assert!(is_function_sort(&sort));
+        assert_eq!(sort.to_string(), "[Bool,Pos] -> Pos");
     }
 
     #[test]
     #[cfg_attr(miri, ignore)] // Test is too slow under miri
     fn test_user_op_application_no_coercion() {
-        let equation = lower("map f: Bool -> Bool; var x: Bool; eqn f(x) = x;").expect("no coercion, no binder");
-        assert_eq!(equation.lhs.to_string(), "f(x)");
-        assert_eq!(equation.rhs.to_string(), "x");
-    }
-
-    #[test]
-    #[cfg_attr(miri, ignore)] // Test is too slow under miri
-    fn test_comparison_scheme_on_declared_sort() {
-        let equation = lower("sort D; cons d: D; map b: Bool; eqn b = (d == d);").expect("== is a supported scheme");
-        assert_eq!(equation.lhs.to_string(), "b");
-        assert_eq!(equation.rhs.to_string(), "==(d, d)");
-    }
-
-    #[test]
-    #[cfg_attr(miri, ignore)] // Test is too slow under miri
-    fn test_if_scheme_on_declared_sort() {
-        let equation = lower("sort D; cons d: D; map f: D; eqn f = if(true, d, d);").expect("if is a supported scheme");
-        assert_eq!(equation.rhs.to_string(), "if(true, d, d)");
-    }
-
-    #[test]
-    #[cfg_attr(miri, ignore)] // Test is too slow under miri
-    fn test_literal_at_its_natural_sort() {
-        // `1`'s minimal inferred sort is `Pos`, exactly `p`'s declared sort:
-        // no coercion needed.
-        let equation = lower("map p: Pos; eqn p = 1;").expect("no coercion needed");
-        assert_eq!(equation.rhs.to_string(), "@c1");
-    }
-
-    #[test]
-    #[cfg_attr(miri, ignore)] // Test is too slow under miri
-    fn test_zero_literal_at_nat_sort() {
-        let equation = lower("map n: Nat; eqn n = 0;").expect("0 is already Nat");
-        assert_eq!(equation.rhs.to_string(), "@c0");
-    }
-
-    #[test]
-    #[cfg_attr(miri, ignore)] // Test is too slow under miri
-    fn test_equation_level_coercion_widens_rhs() {
-        // `1`'s minimal sort is `Pos`, but `n` is declared `Nat`: the
-        // equation itself needs a `Pos -> Nat` coercion, inserted on the
-        // narrower (right-hand) side. The coercion is the constructor
-        // application (`@cNat`) directly, not a call to a `Pos2Nat` conversion
-        // function (that name is only a rewrite rule that reduces to this same
-        // term, `nat.mcrl2`).
-        let equation = lower("map n: Nat; eqn n = 1;").expect("Pos widens to Nat");
-        assert_eq!(equation.rhs.to_string(), "@cNat(@c1)");
-    }
-
-    #[test]
-    #[cfg_attr(miri, ignore)] // Test is too slow under miri
-    fn test_equation_level_coercion_widens_lhs() {
-        // Symmetric to the above, with the narrower side on the left.
-        let equation = lower("map n: Nat; eqn 1 = n;").expect("Pos widens to Nat");
-        assert_eq!(equation.lhs.to_string(), "@cNat(@c1)");
-        assert_eq!(equation.rhs.to_string(), "n");
-    }
-
-    #[test]
-    #[cfg_attr(miri, ignore)] // Test is too slow under miri
-    fn test_direct_coercion_composes_intermediate_sorts() {
-        // A `Pos -> Real` coercion composes every intermediate constructor
-        // (`@cReal(@cInt(@cNat(x)), @c1)`), it does not call a single
-        // `Pos2Real` function.
-        let equation = lower("map r: Real; eqn r = 1;").expect("Pos widens to Real");
-        assert_eq!(equation.rhs.to_string(), "@cReal(@cInt(@cNat(@c1)), @c1)");
+        assert_eq!(rhs_of("map f: Bool -> Bool; var x: Bool; eqn f(x) = x;", "f(x)"), "x");
     }
 
     #[test]
     #[cfg_attr(miri, ignore)] // Test is too slow under miri
     fn test_argument_coercion_widens_to_domain() {
-        // `f`'s parameter is `Nat`, but `1` naturally infers to `Pos`: an
-        // argument coercion.
-        let equation = lower("map f: Nat -> Bool; eqn f(1) = true;").expect("Pos widens to Nat");
-        assert_eq!(equation.lhs.to_string(), "f(@cNat(@c1))");
+        assert_eq!(rhs_of("map f: Nat -> Bool; eqn f(1) = true;", "f(@cNat(@c1))"), "true");
     }
 
-    #[test]
-    #[cfg_attr(miri, ignore)] // Test is too slow under miri
-    fn test_fset_argument_widens_to_set() {
-        // The `@set` constructor is inserted directly, not a call to
-        // `@setfset` (a rewrite-system-only operator, per `set.mcrl2`'s own
-        // comment that it "should not be part of the rewrite system").
-        let equation =
-            lower("map e: FSet(Nat); map s: Set(Nat) -> Bool; eqn s(e) = true;").expect("FSet widens to Set");
-        assert_eq!(equation.lhs.to_string(), "s(@set(@false_, e))");
-    }
-
-    #[test]
-    #[cfg_attr(miri, ignore)] // Test is too slow under miri
-    fn test_fbag_argument_widens_to_bag() {
-        let equation =
-            lower("map e: FBag(Nat); map s: Bag(Nat) -> Bool; eqn s(e) = true;").expect("FBag widens to Bag");
-        assert_eq!(equation.lhs.to_string(), "s(@bag(@zero_, e))");
-    }
-
-    #[test]
-    #[cfg_attr(miri, ignore)] // Test is too slow under miri
-    fn test_empty_list_lowers() {
-        let equation = lower("map s: List(Nat); eqn s = [];").expect("empty list lowers");
-        assert_eq!(equation.rhs.to_string(), "[]");
-    }
-
-    #[test]
-    #[cfg_attr(miri, ignore)] // Test is too slow under miri
-    fn test_empty_set_lowers() {
-        let equation = lower("map s: FSet(Nat); eqn s = {};").expect("empty set lowers");
-        assert_eq!(equation.rhs.to_string(), "{}");
-    }
-
-    #[test]
-    #[cfg_attr(miri, ignore)] // Test is too slow under miri
-    fn test_empty_bag_lowers() {
-        let equation = lower("map b: FBag(Nat); eqn b = {:};").expect("empty bag lowers");
-        assert_eq!(equation.rhs.to_string(), "{:}");
-    }
-
-    #[test]
-    #[cfg_attr(miri, ignore)] // Test is too slow under miri
-    fn test_fset_literal_lowers() {
-        let equation = lower("map s: Nat -> FSet(Nat); var n: Nat; eqn s(n) = {n};").expect("singleton FSet lowers");
-        // @fset_insert(n, {})
-        assert!(equation.rhs.to_string().contains("@fset_insert"), "{}", equation.rhs);
-    }
-
-    #[test]
-    #[cfg_attr(miri, ignore)] // Test is too slow under miri
-    fn test_fset_literal_two_elements_lowers() {
-        let equation = lower("map s: Nat # Nat -> FSet(Nat); var n: Nat; m: Nat; eqn s(n, m) = {n, m};")
-            .expect("two-element FSet lowers");
-        let rhs = equation.rhs.to_string();
-        assert!(rhs.contains("@fset_insert"), "{rhs}");
-    }
-
-    #[test]
-    #[cfg_attr(miri, ignore)] // Test is too slow under miri
-    fn test_fbag_literal_lowers() {
-        let equation = lower("map b: Nat -> FBag(Nat); var n: Nat; eqn b(n) = {n: 1};").expect("singleton FBag lowers");
-        // @fbag_cinsert(n, @cNat(@c1), {:})  — 1 infers Pos, widened to Nat
-        let rhs = equation.rhs.to_string();
-        assert!(rhs.contains("@fbag_cinsert"), "{rhs}");
-    }
-
+    /// The `[]` constant carries its `List(Nat)` sort.
     #[test]
     #[cfg_attr(miri, ignore)] // Test is too slow under miri
     fn test_empty_list_sort_is_embedded() {
-        // The `[]` constant must carry a container (List) sort as its embedded sort.
-        let equation = lower("map s: List(Nat); eqn s = [];").expect("empty list lowers");
-        assert!(
-            is_container_sort(&equation.rhs.data_sort()),
-            "sort should be container: {}",
-            equation.rhs.data_sort()
-        );
+        let lowered = lower_data_specification(&typed("map s: List(Nat); eqn s = [];", NumberEncoding::Binary));
+        let equation = lowered
+            .equations()
+            .iter()
+            .find(|equation| equation.lhs().to_string() == "s")
+            .unwrap();
+        let sort = equation.rhs().data_sort();
+        assert!(is_container_sort(&sort));
+        assert_eq!(sort.to_string(), "List(Nat)");
     }
 
     #[test]
     #[cfg_attr(miri, ignore)] // Test is too slow under miri
-    fn test_set_literal_widens_element_to_nat() {
-        // `{1}` : FSet(Nat) — the `1` infers Pos, coerced to element sort Nat.
-        let equation = lower("map s: FSet(Nat); eqn s = {1};").expect("FSet literal lowers");
-        let rhs = equation.rhs.to_string();
-        // The element is coerced Pos→Nat via @cNat.
-        assert!(rhs.contains("@cNat"), "element coercion Pos→Nat expected in: {rhs}");
+    fn test_declared_sorts_are_lowered() {
+        let text = "sort D; map f: Nat; g: List(Nat); h: Nat -> Bool; k: D; m: Nat # Bool -> List(Nat);";
+        assert_eq!(mapping_sort(text, "f"), "Nat");
+        assert_eq!(mapping_sort(text, "g"), "List(Nat)");
+        assert_eq!(mapping_sort(text, "h"), "[Nat] -> Bool");
+        assert_eq!(mapping_sort(text, "k"), "D");
+        assert_eq!(mapping_sort(text, "m"), "[Nat,Bool] -> List(Nat)");
+    }
+
+    /// A literal is rebuilt at the sort of the equation it occurs in, not wrapped in a coercion.
+    #[test]
+    #[cfg_attr(miri, ignore)] // Test is too slow under miri
+    fn test_literals_at_the_equation_sort() {
+        assert_eq!(rhs_of("map p: Pos; eqn p = 1;", "p"), "@c1");
+        assert_eq!(rhs_of("map n: Nat; eqn n = 0;", "n"), "@c0");
+        assert_eq!(rhs_of("map n: Nat; eqn n = 2;", "n"), "@cNat(@cDub(false, @c1))");
+        assert_eq!(rhs_of("map i: Int; eqn i = 0;", "i"), "@cInt(@c0)");
+        assert_eq!(rhs_of("map r: Real; eqn r = 0;", "r"), "@cReal(@cInt(@c0), @c1)");
+        assert_eq!(rhs_of("map r: Real; eqn r = 1;", "r"), "@cReal(@cInt(@cNat(@c1)), @c1)");
     }
 
     #[test]
     #[cfg_attr(miri, ignore)] // Test is too slow under miri
-    fn test_lambda_lowers() {
-        let equation = lower("map f: Bool -> Bool; eqn f = lambda x: Bool. x;").expect("lambda lowers");
-        assert!(
-            is_data_binder(&equation.rhs),
-            "rhs should be a binder: {}",
-            equation.rhs
-        );
-    }
-
-    #[test]
-    #[cfg_attr(miri, ignore)] // Test is too slow under miri
-    fn test_forall_lowers() {
-        let equation = lower("map b: Bool; eqn b = forall x: Bool. x;").expect("forall lowers");
-        assert!(
-            is_data_binder(&equation.rhs),
-            "rhs should be a binder: {}",
-            equation.rhs
-        );
-    }
-
-    #[test]
-    #[cfg_attr(miri, ignore)] // Test is too slow under miri
-    fn test_exists_lowers() {
-        let equation = lower("map b: Bool; eqn b = exists x: Bool. x;").expect("exists lowers");
-        assert!(
-            is_data_binder(&equation.rhs),
-            "rhs should be a binder: {}",
-            equation.rhs
-        );
-    }
-
-    #[test]
-    #[cfg_attr(miri, ignore)] // Test is too slow under miri
-    fn test_setcomp_lowers() {
-        // A comprehension becomes the `Set` constructor applied to its
-        // characteristic function, not a `SetComp` binder — see
-        // `Lowering::lower_setbagcomp`.
-        let equation = lower("map s: Set(Nat); eqn s = { x: Nat | x == 0 };").expect("set comprehension lowers");
+    fn test_comparison_and_if_on_declared_sort() {
         assert_eq!(
-            equation.rhs.to_string(),
-            "@set(Binder(Lambda, [DataVarId(x, SortId(Nat))], DataAppl(OpIdNoIndex(==, SortArrow([SortId(Nat),SortId(Nat)], SortId(Bool))), DataVarId(x, SortId(Nat)), OpIdNoIndex(@c0, SortId(Nat)))), {})",
-            "{}",
-            equation.rhs
+            rhs_of("sort D; cons d: D; map b: Bool; eqn b = (d == d);", "b"),
+            "==(d, d)"
         );
-    }
-
-    #[test]
-    #[cfg_attr(miri, ignore)] // Test is too slow under miri
-    fn test_bagcomp_lowers() {
-        // The body counts multiplicities, so it is widened to `Nat`; `x + 0`
-        // is already `Nat` here, and the empty finite bag completes the pair.
-        let equation = lower("map b: Bag(Nat); eqn b = { x: Nat | x + 0 };").expect("bag comprehension lowers");
         assert_eq!(
-            equation.rhs.to_string(),
-            "@bag(Binder(Lambda, [DataVarId(x, SortId(Nat))], DataAppl(OpIdNoIndex(+, SortArrow([SortId(Nat),SortId(Nat)], SortId(Nat))), DataVarId(x, SortId(Nat)), OpIdNoIndex(@c0, SortId(Nat)))), {:})",
-            "{}",
-            equation.rhs
+            rhs_of("sort D; cons d: D; map f: D; eqn f = if(true, d, d);", "f"),
+            "if(true, d, d)"
         );
     }
 
+    /// The narrower side of an equation is widened, by the constructors directly (`@cNat`), not by a
+    /// call to a conversion function such as `Pos2Nat`.
     #[test]
     #[cfg_attr(miri, ignore)] // Test is too slow under miri
-    fn test_bagcomp_widens_a_positive_body_to_nat() {
-        // A `Pos` body cannot be the multiplicity function `@bag` requires, so
-        // the literal is rebuilt at `Nat` (the same rule `coerce` applies to
-        // any bare literal).
-        let equation = lower("map b: Bag(Nat); eqn b = { x: Nat | 1 };").expect("bag comprehension lowers");
+    fn test_equation_level_coercion() {
+        assert_eq!(rhs_of("map n: Nat; eqn n = 1;", "n"), "@cNat(@c1)");
+        assert_eq!(rhs_of("map n: Nat; eqn 1 = n;", "@cNat(@c1)"), "n");
+    }
+
+    /// A finite set or bag argument is widened by the `@set`/`@bag` constructor directly, not by the
+    /// rewrite-system-only `@setfset`.
+    #[test]
+    #[cfg_attr(miri, ignore)] // Test is too slow under miri
+    fn test_finite_container_argument_widens() {
         assert_eq!(
-            equation.rhs.to_string(),
-            "@bag(Binder(Lambda, [DataVarId(x, SortId(Nat))], DataAppl(OpIdNoIndex(@cNat, SortArrow([SortId(Pos)], SortId(Nat))), OpIdNoIndex(@c1, SortId(Pos)))), {:})",
-            "{}",
-            equation.rhs
+            rhs_of(
+                "map e: FSet(Nat); map s: Set(Nat) -> Bool; eqn s(e) = true;",
+                "s(@set(@false_, e))"
+            ),
+            "true"
+        );
+        assert_eq!(
+            rhs_of(
+                "map e: FBag(Nat); map s: Bag(Nat) -> Bool; eqn s(e) = true;",
+                "s(@bag(@zero_, e))"
+            ),
+            "true"
         );
     }
 
     #[test]
     #[cfg_attr(miri, ignore)] // Test is too slow under miri
-    fn test_whr_lowers() {
-        let equation = lower("map f: Bool; var x: Bool; eqn f = x whr x = true end;").expect("where clause lowers");
-        assert!(
-            is_data_where_clause(&equation.rhs),
-            "rhs should be a where clause: {}",
-            equation.rhs
+    fn test_container_literals() {
+        assert_eq!(rhs_of("map s: List(Nat); eqn s = [];", "s"), "[]");
+        assert_eq!(rhs_of("map s: FSet(Nat); eqn s = {};", "s"), "{}");
+        assert_eq!(rhs_of("map b: FBag(Nat); eqn b = {:};", "b"), "{:}");
+        assert_eq!(
+            rhs_of("map s: Nat -> FSet(Nat); var n: Nat; eqn s(n) = {n};", "s(n)"),
+            "@fset_insert(n, {})"
+        );
+        assert_eq!(
+            rhs_of(
+                "map s: Nat # Nat -> FSet(Nat); var n: Nat; m: Nat; eqn s(n, m) = {n, m};",
+                "s(n, m)"
+            ),
+            "@fset_insert(n, @fset_insert(m, {}))"
+        );
+        // The multiplicity `1` infers `Pos` and is widened to `Nat`, as is the element of `{1}`.
+        assert_eq!(
+            rhs_of("map b: Nat -> FBag(Nat); var n: Nat; eqn b(n) = {n: 1};", "b(n)"),
+            "@fbag_cinsert(n, @cNat(@c1), {:})"
+        );
+        assert_eq!(
+            rhs_of("map s: FSet(Nat); eqn s = {1};", "s"),
+            "@fset_insert(@cNat(@c1), {})"
+        );
+    }
+
+    /// Binders keep their bound variables with the declared sort.
+    #[test]
+    #[cfg_attr(miri, ignore)] // Test is too slow under miri
+    fn test_binders() {
+        let x = "DataVarId(x, SortId(Bool))";
+        assert_eq!(
+            rhs_of("map f: Bool -> Bool; eqn f = lambda x: Bool. x;", "f"),
+            format!("Binder(Lambda, [{x}], {x})")
+        );
+        assert_eq!(
+            rhs_of("map b: Bool; eqn b = forall x: Bool. x;", "b"),
+            format!("Binder(Forall, [{x}], {x})")
+        );
+        assert_eq!(
+            rhs_of("map b: Bool; eqn b = exists x: Bool. x;", "b"),
+            format!("Binder(Exists, [{x}], {x})")
+        );
+        assert_eq!(
+            rhs_of("map f: Bool; var x: Bool; eqn f = x whr x = true end;", "f"),
+            format!("Whr({x}, [DataVarIdInit({x}, OpIdNoIndex(true, SortId(Bool)))])")
+        );
+    }
+
+    /// A comprehension becomes the `@set`/`@bag` constructor applied to its characteristic function,
+    /// not a `SetComp` binder.
+    #[test]
+    #[cfg_attr(miri, ignore)] // Test is too slow under miri
+    fn test_comprehensions() {
+        assert_eq!(
+            rhs_of("map s: Set(Nat); eqn s = { x: Nat | x == 0 };", "s"),
+            "@set(Binder(Lambda, [DataVarId(x, SortId(Nat))], DataAppl(OpIdNoIndex(==, SortArrow([SortId(Nat),SortId(Nat)], SortId(Bool))), DataVarId(x, SortId(Nat)), OpIdNoIndex(@c0, SortId(Nat)))), {})"
+        );
+        // The body counts multiplicities, so it has sort `Nat`.
+        assert_eq!(
+            rhs_of("map b: Bag(Nat); eqn b = { x: Nat | x + 0 };", "b"),
+            "@bag(Binder(Lambda, [DataVarId(x, SortId(Nat))], DataAppl(OpIdNoIndex(+, SortArrow([SortId(Nat),SortId(Nat)], SortId(Nat))), DataVarId(x, SortId(Nat)), OpIdNoIndex(@c0, SortId(Nat)))), {:})"
+        );
+        // A `Pos` body is widened to `Nat`.
+        assert_eq!(
+            rhs_of("map b: Bag(Nat); eqn b = { x: Nat | 1 };", "b"),
+            "@bag(Binder(Lambda, [DataVarId(x, SortId(Nat))], DataAppl(OpIdNoIndex(@cNat, SortArrow([SortId(Pos)], SortId(Nat))), OpIdNoIndex(@c1, SortId(Pos)))), {:})"
         );
     }
 
     #[test]
     #[cfg_attr(miri, ignore)] // Test is too slow under miri
-    fn test_lambda_variable_has_sort() {
-        // The bound variable in the Binder must carry its declared sort.
-        let equation = lower("map f: Bool -> Bool; eqn f = lambda x: Bool. x;").expect("lambda lowers");
-        let rhs_str = equation.rhs.to_string();
-        // The lowered term must contain a DataVarId encoding for x: Bool.
-        assert!(
-            rhs_str.contains("DataVarId"),
-            "bound variable should be DataVarId in: {rhs_str}"
+    fn test_builtin_operators() {
+        assert_eq!(
+            rhs_of(
+                "map n: Nat # Nat -> Nat; var a: Nat; b: Nat; eqn n(a, b) = a + b;",
+                "n(a, b)"
+            ),
+            "+(a, b)"
         );
-        assert!(
-            is_data_function_symbol(&equation.lhs),
-            "lhs should be a function symbol: {}",
-            equation.lhs
+        assert_eq!(
+            rhs_of(
+                "map b: Nat # Set(Nat) -> Bool; var n: Nat; s: Set(Nat); eqn b(n, s) = n in s;",
+                "b(n, s)"
+            ),
+            "in(n, s)"
+        );
+        assert_eq!(
+            rhs_of(
+                "map f: Nat -> Bool; map g: Nat -> Nat -> Bool; var n: Nat; eqn g(n) = f[n -> true];",
+                "g(n)"
+            ),
+            "@func_update(f, n, true)"
         );
     }
 
-    #[test]
-    #[cfg_attr(miri, ignore)] // Test is too slow under miri
-    fn test_builtin_arithmetic_op() {
-        // `+` resolves to the `Nat` overload of the system signature.
-        let equation =
-            lower("map n: Nat # Nat -> Nat; var a: Nat; b: Nat; eqn n(a, b) = a + b;").expect("arithmetic lowers");
-        assert_eq!(equation.rhs.to_string(), "+(a, b)");
+    /// The right-hand side of the only lowered equation of `text` whose left-hand side prints as
+    /// `lhs`; that equation must have no condition.
+    #[track_caller]
+    fn rhs_of(text: &str, lhs: &str) -> String {
+        let lowered = lower_data_specification(&typed(text, NumberEncoding::Binary));
+        let equations: Vec<_> = lowered
+            .equations()
+            .iter()
+            .filter(|equation| equation.lhs().to_string() == lhs)
+            .collect();
+        assert_eq!(equations.len(), 1, "expected one equation with left-hand side {lhs}");
+        assert!(equations[0].condition().is_none());
+        equations[0].rhs().to_string()
     }
 
-    #[test]
-    #[cfg_attr(miri, ignore)] // Test is too slow under miri
-    fn test_builtin_polymorphic_container_op() {
-        // `in` is a polymorphic builtin; the lowered term carries its instantiated sort.
-        let equation = lower("map b: Nat # Set(Nat) -> Bool; var n: Nat; s: Set(Nat); eqn b(n, s) = n in s;")
-            .expect("container op lowers");
-        assert_eq!(equation.rhs.to_string(), "in(n, s)");
+    /// The lowered sort of the only mapping named `name` in `text`.
+    #[track_caller]
+    fn mapping_sort(text: &str, name: &str) -> String {
+        let lowered = lower_data_specification(&typed(text, NumberEncoding::Binary));
+        let mappings: Vec<_> = lowered
+            .mappings()
+            .iter()
+            .filter(|mapping| mapping.name().value() == name)
+            .collect();
+        assert_eq!(mappings.len(), 1, "expected one mapping {name}");
+        mappings[0].sort().to_string()
     }
 
-    #[test]
-    #[cfg_attr(miri, ignore)] // Test is too slow under miri
-    fn test_builtin_func_update() {
-        // Desugaring turns `f[n -> true]` into an application of `@func_update`.
-        let equation = lower("map f: Nat -> Bool; map g: Nat -> Nat -> Bool; var n: Nat; eqn g(n) = f[n -> true];")
-            .expect("@func_update lowers");
-        assert_eq!(equation.rhs.to_string(), "@func_update(f, n, true)");
+    /// The standalone literal `text` lowered under `encoding`, at its own inferred sort.
+    fn literal(text: &str, encoding: NumberEncoding) -> String {
+        let mut spec = typed("map f: Bool;", encoding);
+        let typed = spec.typecheck_expression(&DataExpr::parse(text).unwrap()).unwrap();
+        lower_expression(&spec, &typed).to_string()
     }
 }

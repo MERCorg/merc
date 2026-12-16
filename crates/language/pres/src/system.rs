@@ -63,12 +63,12 @@ pub type PresError = EquationSystemError;
 
 #[cfg(test)]
 mod tests {
+    use merc_pbes::resolve_variables;
     use merc_syntax::DataExprKind;
     use merc_syntax::PresExprKind;
     use merc_syntax::UntypedPres;
 
     use crate::PresSystem;
-    use merc_pbes::resolve_variables;
 
     #[test]
     #[cfg_attr(miri, ignore)] // pest calls into psm, which miri does not support.

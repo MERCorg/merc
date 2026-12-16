@@ -98,7 +98,7 @@ mod tests {
 
     use crate::DataSpecification;
 
-    /// Type checks `text` and returns the (normalized) sort of the map `name`.
+    /// Type checks `text` and returns the normalised sort of the map `name`.
     fn map_sort(text: &str, name: &str) -> SortExpression {
         let spec = DataSpecification::from_untyped(UntypedDataSpecification::parse(text).unwrap()).unwrap();
         spec.data_specification()
@@ -110,19 +110,17 @@ mod tests {
             .clone()
     }
 
+    /// An alias of a basic sort is expanded, also through a chain of aliases.
     #[test]
     #[cfg_attr(miri, ignore)] // Test is too slow under miri
-    fn test_alias_to_basic_sort_is_expanded() {
-        // `D` aliases `Nat`, so `f: D` normalizes to the built-in `Nat` sort.
-        let sort = map_sort("sort D = Nat; map f: D;", "f");
-        assert_eq!(sort.node, SortExpressionKind::Simple(Sort::Nat));
-    }
-
-    #[test]
-    #[cfg_attr(miri, ignore)] // Test is too slow under miri
-    fn test_alias_chain_is_expanded() {
-        let sort = map_sort("sort D = Nat; E = D; map f: E;", "f");
-        assert_eq!(sort.node, SortExpressionKind::Simple(Sort::Nat));
+    fn test_alias_is_expanded() {
+        for text in ["sort D = Nat; map f: D;", "sort D = Nat; E = D; map f: E;"] {
+            assert_eq!(
+                map_sort(text, "f").node,
+                SortExpressionKind::Simple(Sort::Nat),
+                "{text}"
+            );
+        }
     }
 
     #[test]
@@ -137,43 +135,34 @@ mod tests {
         assert_eq!(subsort.into_node(), SortExpressionKind::Simple(Sort::Nat));
     }
 
+    /// A structured sort is its own representative, so `f: D` stays `D` rather than being replaced by
+    /// the struct; an alias chain onto a struct ends at the same representative.
     #[test]
     #[cfg_attr(miri, ignore)] // Test is too slow under miri
     fn test_structured_alias_keeps_its_name() {
-        // A structured sort is its own representative, so `f: D` stays `D`
-        // rather than being replaced by the (recursive) struct body.
         let sort = map_sort("sort D = struct a | b; map f: D;", "f");
-        let SortExpressionKind::Resolved(name, _) = sort.into_node() else {
-            panic!("expected a resolved nominal sort");
-        };
-        assert_eq!(name, "D");
-    }
+        assert!(
+            matches!(&sort.node, SortExpressionKind::Resolved(name, _) if name == "D"),
+            "{sort:?}"
+        );
 
-    #[test]
-    #[cfg_attr(miri, ignore)] // Test is too slow under miri
-    fn test_chained_struct_alias_shares_representative() {
-        // `A = B` chains to the structured sort `B`, so `f: A` and `g: B`
-        // normalize to the same named representative rather than diverging.
         let text = "sort A = B; B = struct c; map f: A; g: B;";
         let a = map_sort(text, "f");
-        let b = map_sort(text, "g");
-        assert_eq!(a, b);
-        let SortExpressionKind::Resolved(name, _) = a.into_node() else {
-            panic!("expected a resolved nominal sort");
-        };
-        assert_eq!(name, "B");
+        assert_eq!(a, map_sort(text, "g"));
+        assert!(
+            matches!(&a.node, SortExpressionKind::Resolved(name, _) if name == "B"),
+            "{a:?}"
+        );
     }
 
+    /// `D` recurses into itself through an inline `struct`; normalisation keeps the back-reference
+    /// named rather than unfolding it forever.
     #[test]
     #[cfg_attr(miri, ignore)] // Test is too slow under miri
     fn test_recursive_alias_through_inline_struct_terminates() {
-        // `D` recurses into itself through an inline `struct`, which
-        // check_aliases permits (it stops at every struct); normalization must
-        // keep the back-reference named rather than unfold it forever.
-        let sort = map_sort("sort D = List(struct f(D)); map g: D;", "g");
-        let SortExpressionKind::Complex(op, _) = sort.node else {
-            panic!("expected a List container");
-        };
-        assert_eq!(op, merc_syntax::ComplexSort::List);
+        assert_eq!(
+            map_sort("sort D = List(struct f(D)); map g: D;", "g").to_string(),
+            "List(@struct0)"
+        );
     }
 }

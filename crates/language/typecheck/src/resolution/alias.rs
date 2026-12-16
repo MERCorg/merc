@@ -254,4 +254,18 @@ mod tests {
         )
         .expect("mutual recursion through structured sorts is well-defined");
     }
+
+    #[test]
+    #[cfg_attr(miri, ignore)] // Test is too slow under miri
+    fn test_sort_with_only_recursive_constructors_is_empty() {
+        let text = "sort D;\ncons f: D -> D;";
+        match DataSpecification::from_untyped(UntypedDataSpecification::parse(text).unwrap()) {
+            Err(WellTypedError::EmptySort { sort, span }) => {
+                assert_eq!(sort, "D");
+                assert_eq!(span.start, text.find('D').unwrap());
+            }
+            Err(other) => panic!("unexpected error {other:?}"),
+            Ok(_) => panic!("expected {text} to be rejected"),
+        }
+    }
 }

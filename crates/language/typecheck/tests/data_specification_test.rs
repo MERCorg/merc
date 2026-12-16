@@ -4,9 +4,11 @@ use std::collections::HashSet;
 
 use merc_syntax::SortExpression;
 use merc_syntax::SortExpressionKind;
+use merc_syntax::SourceMap;
 use merc_syntax::UntypedDataSpecification;
 use merc_typecheck::DataSpecification;
 use merc_typecheck::InferenceError;
+use merc_typecheck::NumberEncoding;
 use merc_typecheck::WellTypedError;
 use merc_utilities::random_test;
 use rand::Rng;
@@ -650,6 +652,42 @@ fn test_container_scheme_usable_alongside_numeric_operator_of_same_name() {
          map f: S # S -> S;
          var s, t: S;
          eqn f(s, t) = s + t;",
+        true,
+    );
+}
+
+/// The basic sorts are always declared by the system-defined specification, and their
+/// declarations render against the bundled source they come from.
+#[test]
+#[cfg_attr(miri, ignore)] // Test is too slow under miri
+fn test_basic_sorts_are_declared_in_their_builtin_source() {
+    let mut sources = SourceMap::new();
+    let spec = DataSpecification::from_untyped_with(
+        UntypedDataSpecification::parse("map f: Bool;").unwrap(),
+        NumberEncoding::Binary,
+        &mut sources,
+    )
+    .unwrap();
+    let declarations = &spec.system_defined_specification().sort_declarations;
+    let names: Vec<_> = declarations.iter().map(|decl| decl.identifier.to_string()).collect();
+    assert_eq!(names, ["Bool", "Pos", "Int", "Nat", "@NatPair", "Real"]);
+
+    let bool_decl = declarations.iter().find(|decl| decl.identifier == "Bool").unwrap();
+    let rendered = bool_decl.span.render(&sources);
+    assert!(rendered.contains("<builtin>/bool.mcrl2:11:6"), "{rendered}");
+    assert!(rendered.contains("sort Bool;"), "{rendered}");
+    assert!(sources.is_virtual(sources.lookup(bool_decl.span.start)));
+}
+
+/// The function-update template binds `@f`, `@v`, `@x0`, ...; user mappings named `f`, `v`,
+/// `x0`, ... must not collide with them, since no user name can start with `@`.
+#[test]
+#[cfg_attr(miri, ignore)] // Test is too slow under miri
+fn test_function_update_template_variables_do_not_collide_with_user_names() {
+    check(
+        "map f: Bool -> Bool; v: Bool -> Bool; w: Bool -> Bool; \
+         x0: Bool -> Bool; x1: Bool -> Bool; y0: Bool -> Bool; y1: Bool -> Bool; \
+         g: Nat # Bool -> Nat;",
         true,
     );
 }

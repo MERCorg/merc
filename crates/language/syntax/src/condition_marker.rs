@@ -356,6 +356,10 @@ fn tokenize(source: &str) -> Vec<Range<usize>> {
 
 #[cfg(test)]
 mod tests {
+    use std::ops::ControlFlow;
+
+    use crate::ProcessExprKind;
+    use crate::Traverse;
     use crate::UntypedProcessSpecification;
 
     /// A chain that is exponential for the unmarked grammar, with spans that must still refer to
@@ -368,6 +372,16 @@ mod tests {
         let parsed = UntypedProcessSpecification::parse(&spec).unwrap();
         let body = &parsed.process_declarations[0].body;
         assert_eq!(&spec[body.span.start..body.span.end], terms.join(" + "));
+        // Every guard is parsed as a condition without an else branch.
+        let mut conditions = 0;
+        body.visit::<(), _>(|node| {
+            if let ProcessExprKind::Condition { else_, .. } = &node.node {
+                assert!(else_.is_none());
+                conditions += 1;
+            }
+            ControlFlow::Continue(())
+        });
+        assert_eq!(conditions, 200);
     }
 
     /// The condition of `->` is a unit, as in mCRL2: in `c(3) | a(x) . P(x) + (x == 3) -> e`
@@ -377,10 +391,9 @@ mod tests {
     fn condition_is_a_unit() {
         let spec = "act a, c: Nat; e;\nproc P(x: Nat) = c(3) | a(x) . P(x) + (x == 3) -> e;\ninit P(1);";
         let parsed = UntypedProcessSpecification::parse(spec).unwrap();
-        let printed = parsed.to_string();
-        assert!(
-            printed.contains("(((c(3) | a(x)) . P(x)) + ((x == 3) -> (e)))"),
-            "{printed}"
+        assert_eq!(
+            parsed.process_declarations[0].body.to_string(),
+            "(((c(3) | a(x)) . P(x)) + ((x == 3) -> (e)))"
         );
     }
 
@@ -390,7 +403,9 @@ mod tests {
     fn dangling_else_binds_to_nearest_if() {
         let spec = "act a, b, e;\nproc P(x, y: Bool) = x -> y -> a <> b <> e;\ninit P(true, true);";
         let parsed = UntypedProcessSpecification::parse(spec).unwrap();
-        let printed = parsed.to_string();
-        assert!(printed.contains("(x -> ((y -> (a) <> (b))) <> (e))"), "{printed}");
+        assert_eq!(
+            parsed.process_declarations[0].body.to_string(),
+            "(x -> ((y -> (a) <> (b))) <> (e))"
+        );
     }
 }

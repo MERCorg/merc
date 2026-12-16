@@ -1605,7 +1605,6 @@ impl Solver<'_> {
 mod tests {
     use std::collections::HashMap;
 
-    use merc_syntax::ComplexSort;
     use merc_syntax::EqnSpecId;
     use merc_syntax::EquationId;
     use merc_syntax::UntypedDataSpecification;
@@ -1615,7 +1614,6 @@ mod tests {
     use crate::ExprId;
     use crate::InferenceError;
     use crate::NameTarget;
-    use crate::ResolvedSort;
     use crate::ResolvedSortId;
     use crate::Roots;
     use crate::WellTypedError;
@@ -1623,10 +1621,10 @@ mod tests {
     use crate::subtree_sizes;
 
     fn typed(text: &str) -> DataSpecification {
-        DataSpecification::from_untyped(UntypedDataSpecification::parse(text).unwrap())
-            .unwrap_or_else(|err| panic!("expected {text} to typecheck, got {err}"))
+        DataSpecification::from_untyped(UntypedDataSpecification::parse(text).unwrap()).unwrap()
     }
 
+    #[track_caller]
     fn inference_error(text: &str) -> InferenceError {
         match DataSpecification::from_untyped(UntypedDataSpecification::parse(text).unwrap()) {
             Err(WellTypedError::Inference(error)) => error,
@@ -1635,19 +1633,14 @@ mod tests {
         }
     }
 
+    /// The variable keeps its declared sort and the function its declared signature.
     #[test]
     #[cfg_attr(miri, ignore)] // Test is too slow under miri
     fn test_infers_basic_equation() {
-        let spec = typed("map f: Nat -> Bool; var n: Nat; eqn f(n) = true;");
-
-        // Ids: 0 = `f(n)`, 1 = `n` (arguments before the function), 2 = `f`,
-        // 3 = `true`.
-        let EquationTyping { sorts, names, .. } = spec.equation_typing((EqnSpecId::new(0), EquationId::new(0)));
-        let interner = &spec.context().sorts;
-        assert_eq!(sorts[0], interner.bool_sort());
-        assert_eq!(sorts[1], interner.nat_sort());
-        assert_eq!(sorts[3], interner.bool_sort());
-        assert_eq!(names[&ExprId::new(1)], NameTarget::Variable);
+        assert_eq!(
+            typed_equation("map f: Nat -> Bool; var n: Nat; eqn f(n) = true;"),
+            "f(n: Nat): (Nat -> Bool) = true: Bool;"
+        );
     }
 
     #[test]
@@ -1687,82 +1680,61 @@ mod tests {
         let EquationTyping { .. } = spec.equation_typing((EqnSpecId::new(0), EquationId::new(0)));
     }
 
+    /// Literals keep their minimal sort `Pos`, and `+` resolves to its `Pos` overload.
     #[test]
     #[cfg_attr(miri, ignore)] // Test is too slow under miri
     fn test_numeric_literals_stay_positive() {
-        let spec = typed("map p: Pos; eqn p = 1 + 2;");
-
-        // Ids: 0 = `p`, 1 = `+(1, 2)`, 2 = `1`, 3 = `2`, 4 = `+`.
-        let EquationTyping { sorts, .. } = spec.equation_typing((EqnSpecId::new(0), EquationId::new(0)));
-        let interner = &spec.context().sorts;
-        assert_eq!(sorts[1], interner.pos_sort());
-        assert_eq!(sorts[2], interner.pos_sort());
-        assert_eq!(sorts[3], interner.pos_sort());
+        assert_eq!(
+            typed_equation("map p: Pos; eqn p = 1 + 2;"),
+            "p: Pos = +(1: Pos, 2: Pos): (Pos # Pos -> Pos);"
+        );
     }
 
+    /// The literal argument keeps its minimal sort; lowering inserts the upcast to `Int`.
     #[test]
     #[cfg_attr(miri, ignore)] // Test is too slow under miri
     fn test_literal_argument_keeps_minimal_sort_under_upcast() {
-        let spec = typed("map f: Int -> Bool; b: Bool; eqn b = f(1);");
-
-        // Ids: 0 = `b`, 1 = `f(1)`, 2 = `1`, 3 = `f`. The literal keeps its
-        // minimal sort; lowering inserts the upcast to `Int`.
-        let EquationTyping { sorts, .. } = spec.equation_typing((EqnSpecId::new(0), EquationId::new(0)));
-        let interner = &spec.context().sorts;
-        assert_eq!(sorts[1], interner.bool_sort());
-        assert_eq!(sorts[2], interner.pos_sort());
+        assert_eq!(
+            typed_equation("map f: Int -> Bool; b: Bool; eqn b = f(1);"),
+            "b: Bool = f(1: Pos): (Int -> Bool);"
+        );
     }
 
+    /// The polymorphic `==` is instantiated at the user sort.
     #[test]
     #[cfg_attr(miri, ignore)] // Test is too slow under miri
     fn test_equality_scheme_on_user_sort() {
-        let spec = typed("sort D; cons d: D; map b: Bool; eqn b = d == d;");
-
-        // Ids: 0 = `b`, 1 = `==(d, d)`, 2/3 = `d`, 4 = `==`.
-        let EquationTyping { sorts, names, .. } = spec.equation_typing((EqnSpecId::new(0), EquationId::new(0)));
-        assert_eq!(names[&ExprId::new(4)], NameTarget::Builtin);
-        assert_eq!(sorts[1], spec.context().sorts.bool_sort());
-        assert_eq!(sorts[2], spec.sort_of_constructor(merc_syntax::ConstructorId::new(0)));
+        assert_eq!(
+            typed_equation("sort D; cons d: D; map b: Bool; eqn b = d == d;"),
+            "b: Bool = ==(d: D, d: D): (D # D -> Bool);"
+        );
     }
 
+    /// The branches of `if` stay `Pos`; the equation joins them to `Nat`.
     #[test]
     #[cfg_attr(miri, ignore)] // Test is too slow under miri
     fn test_if_scheme_infers_element_sort() {
-        let spec = typed("map n: Nat; eqn n = if(true, 1, 2);");
-
-        // Ids: 0 = `n`, 1 = the application, 2 = `true`, 3 = `1`, 4 = `2`,
-        // 5 = `if`. The branches stay `Pos`; the join upcasts to `Nat`.
-        let EquationTyping { sorts, names, .. } = spec.equation_typing((EqnSpecId::new(0), EquationId::new(0)));
-        assert_eq!(names[&ExprId::new(5)], NameTarget::Builtin);
-        assert_eq!(sorts[1], spec.context().sorts.pos_sort());
+        assert_eq!(
+            typed_equation("map n: Nat; eqn n = if(true, 1, 2);"),
+            "n: Nat = if(true: Bool, 1: Pos, 2: Pos): (Bool # Pos # Pos -> Pos);"
+        );
     }
 
+    /// The element sort of an empty list that nothing constrains defaults to `Bool`.
     #[test]
     #[cfg_attr(miri, ignore)] // Test is too slow under miri
     fn test_free_element_sort_defaults_to_bool() {
-        // A free element sort (the element of an empty list whose sort is
-        // never constrained by context) defaults to Bool rather than causing
-        // UnderdeterminedSort.
-        let spec = typed("map b: Bool; eqn b = [] == [];");
-        // Ids: 0 = `b`, 1 = `==([], [])`, 2 = first `[]`, 3 = second
-        // `[]`, 4 = `==`. Both empty lists take List(Bool).
-        let (sorts, _) = typing(&spec);
-        let interner = &spec.context().sorts;
-        for &list_sort in &sorts[2..=3] {
-            let ResolvedSort::Container { op, subsort } = interner.get(list_sort) else {
-                panic!("expected a container sort");
-            };
-            assert_eq!(*op, ComplexSort::List);
-            assert_eq!(*subsort, interner.bool_sort());
-        }
+        assert_eq!(
+            typed_equation("map b: Bool; eqn b = [] == [];"),
+            "b: Bool = ==([]: List(Bool), []: List(Bool)): (List(Bool) # List(Bool) -> Bool);"
+        );
     }
 
     #[test]
     #[cfg_attr(miri, ignore)] // Test is too slow under miri
     fn test_undeclared_name() {
         let text = "map b: Bool; eqn b = undeclared;";
-        let error = inference_error(text);
-        match &error {
+        match inference_error(text) {
             InferenceError::UndeclaredName { name, span } => {
                 assert_eq!(name, "undeclared");
                 assert_eq!(&text[span.start..span.end], "undeclared");
@@ -1773,128 +1745,80 @@ mod tests {
 
     #[test]
     #[cfg_attr(miri, ignore)] // Test is too slow under miri
-    fn test_incompatible_sides_have_no_typing() {
-        let text = "map f: Bool; eqn f = 1;";
-        let error = inference_error(text);
-        match &error {
-            InferenceError::NoTyping { expression, sort, span } => {
-                // The whole equation (including its trailing `;`) is the
-                // offending unit; nothing narrower pins down a sort to blame.
-                assert_eq!(&text[span.start..span.end], "f = 1;");
-                assert_eq!(expression, "f = 1");
-                // An equation is not checked against an expected sort.
-                assert_eq!(sort, &None);
-            }
-            other => panic!("expected NoTyping, got {other}"),
-        }
-    }
-
-    #[test]
-    #[cfg_attr(miri, ignore)] // Test is too slow under miri
     fn test_non_boolean_condition() {
         let text = "map f: Nat -> Bool; var n: Nat; eqn n -> f(n) = true;";
-        let error = inference_error(text);
-        match &error {
+        match inference_error(text) {
             InferenceError::ConditionNotBool { condition, span } => {
                 assert_eq!(condition, "n");
-                // The span points at the condition `n`, not the variable
-                // declaration earlier in the text.
-                assert_eq!(&text[span.start..span.end], "n");
-                assert_eq!(span.start, text.rfind("n ->").expect("condition is present"));
+                // The span points at the condition, not at the variable declaration.
+                assert_eq!(span.start, text.rfind("n ->").unwrap());
+                assert_eq!(span.end, span.start + 1);
             }
             other => panic!("expected ConditionNotBool, got {other}"),
         }
     }
 
+    /// The literal stays `Pos` and is upcast into the join with the `Nat` left-hand side.
     #[test]
     #[cfg_attr(miri, ignore)] // Test is too slow under miri
     fn test_sides_join_through_upcast() {
-        let spec = typed("map f: Nat; eqn f = 1;");
-
-        // Ids: 0 = `f`, 1 = `1`. The literal stays `Pos` and is upcast into
-        // the join with the `Nat` left-hand side.
-        let EquationTyping { sorts, .. } = spec.equation_typing((EqnSpecId::new(0), EquationId::new(0)));
-        let interner = &spec.context().sorts;
-        assert_eq!(sorts[0], interner.nat_sort());
-        assert_eq!(sorts[1], interner.pos_sort());
+        assert_eq!(typed_equation("map f: Nat; eqn f = 1;"), "f: Nat = 1: Pos;");
     }
 
+    /// A lambda has the function sort from its bound variable's sort to its body's sort.
     #[test]
     #[cfg_attr(miri, ignore)] // Test is too slow under miri
     fn test_lambda_infers_function_sort() {
-        let spec = typed("map f: Nat -> Bool; eqn f = lambda n: Nat. true;");
-
-        // Ids: 0 = `f`, 1 = `lambda n: Nat. true`, 2 = `true`. The lambda's
-        // own sort is the function from its bound variable's declared sort to
-        // its body's sort; the bound variable `n` has no id of its own.
-        let (sorts, _) = typing(&spec);
-        let interner = &spec.context().sorts;
-        assert_eq!(sorts[0], spec.sort_of_map(merc_syntax::MapId::new(0)));
-        match interner.get(sorts[1]) {
-            ResolvedSort::Function { domain, range } => {
-                assert_eq!(domain.as_slice(), [interner.nat_sort()]);
-                assert_eq!(*range, interner.bool_sort());
-            }
-            other => panic!("expected a function sort, got {other:?}"),
-        }
-        assert_eq!(sorts[2], interner.bool_sort());
+        assert_eq!(
+            typed_equation("map f: Nat -> Bool; eqn f = lambda n: Nat. true;"),
+            "f: (Nat -> Bool) = (lambda n: Nat . true: Bool): (Nat -> Bool);"
+        );
     }
 
+    /// A quantifier is `Bool`, and its variable has the declared sort.
     #[test]
     #[cfg_attr(miri, ignore)] // Test is too slow under miri
     fn test_quantifier_infers_bool_sort() {
-        let spec = typed("map b: Bool; eqn b = forall n: Nat. n >= 0;");
-
-        // A `forall`/`exists` is always `Bool`, regardless of the body.
-        let (sorts, _) = typing(&spec);
-        let interner = &spec.context().sorts;
-        assert_eq!(sorts[0], interner.bool_sort());
-        assert_eq!(sorts[1], interner.bool_sort());
+        assert_eq!(
+            typed_equation("map b: Bool; eqn b = forall n: Nat. n >= 0;"),
+            "b: Bool = (forall n: Nat . >=(n: Nat, 0: Nat): (Nat # Nat -> Bool)): Bool;"
+        );
     }
 
     #[test]
     #[cfg_attr(miri, ignore)] // Test is too slow under miri
     fn test_quantifier_requires_boolean_body() {
         let text = "map b: Bool; eqn b = forall n: Nat. n;";
-        let error = inference_error(text);
-        match &error {
+        match inference_error(text) {
             InferenceError::QuantifierNotBool { body, span } => {
                 assert_eq!(body, "n");
-                // The span points at the body `n`, not the bound variable
-                // declaration `n: Nat` just before it.
-                assert_eq!(&text[span.start..span.end], "n");
-                assert_eq!(span.start, text.len() - 2, "the body is the last token before ';'");
+                // The span points at the body, not at the bound variable just before it.
+                assert_eq!(span.start, text.len() - 2);
+                assert_eq!(span.end, text.len() - 1);
             }
             other => panic!("expected QuantifierNotBool, got {other}"),
         }
     }
 
+    /// A `whr` variable takes the sort of its assignment, not a declared sort.
     #[test]
     #[cfg_attr(miri, ignore)] // Test is too slow under miri
     fn test_where_binds_variable_to_assignment_sort() {
-        // `x` inside the body takes the sort inferred for its assignment `2`
-        // (here upcast to `Nat`, matching `g`'s declared sort), rather than a
-        // declared binder sort.
-        let spec = typed("map g: Nat; eqn g = (x + 1) whr x = 2 end;");
-        let EquationTyping { .. } = spec.equation_typing((EqnSpecId::new(0), EquationId::new(0)));
+        assert_eq!(
+            typed_equation("map g: Nat; eqn g = (x + 1) whr x = 2 end;"),
+            "g: Nat = +(x: Pos, 1: Pos): (Pos # Pos -> Pos) whr x = 2: Pos end: Pos;"
+        );
     }
 
+    /// Every assignment is typed in the outer scope, so `y`'s `x` is the declared `Nat` variable even
+    /// though the same `whr` rebinds `x` to a `Bool`.
     #[test]
     #[cfg_attr(miri, ignore)] // Test is too slow under miri
     fn test_where_assignments_do_not_see_each_other() {
-        // Every assignment's right-hand side is typed against the outer
-        // scope, not against sibling bindings, so `y`'s `x` resolves to the
-        // declared `Nat` variable even though this `whr` also rebinds `x` to
-        // a `Bool` (every assignment is typed against the original declared
-        // variables, the context being extended once, for the body).
-        let spec = typed("map f: Nat -> Bool; var x: Nat; eqn f(x) = true whr x = false, y = x end;");
-
-        // Ids: 0 = `f(x)`, 1 = `x`, 2 = `f`, 3 = the `whr` expression,
-        // 4 = `false` (the `x` assignment), 5 = `x` (the `y` assignment,
-        // resolved before either name is shadowed), 6 = `true` (the body).
-        let (sorts, _) = typing(&spec);
-        let interner = &spec.context().sorts;
-        assert_eq!(sorts[5], interner.nat_sort());
+        assert_eq!(
+            typed_equation("map f: Nat -> Bool; var x: Nat; eqn f(x) = true whr x = false, y = x end;"),
+            "f(x: Nat): (Nat -> Bool) = true: Bool whr x = false: Bool, y = x: Nat end: Bool;"
+        );
     }
 
     /// Extracts the inferred sorts and name targets of the first equation.
@@ -1906,98 +1830,58 @@ mod tests {
     #[test]
     #[cfg_attr(miri, ignore)] // Test is too slow under miri
     fn test_set_literal_takes_finite_set_sort() {
-        let spec = typed("map s: FSet(Pos); eqn s = {1, 2};");
-
-        // Ids: 0 = `s`, 1 = `{1, 2}`, 2 = `1`, 3 = `2`. The literal's sort is
-        // the declared `FSet(Pos)`.
-        let (sorts, _) = typing(&spec);
-        assert_eq!(sorts[1], spec.sort_of_map(merc_syntax::MapId::new(0)));
-        assert_eq!(sorts[2], spec.context().sorts.pos_sort());
+        assert_eq!(
+            typed_equation("map s: FSet(Pos); eqn s = {1, 2};"),
+            "s: FSet(Pos) = { 1: Pos, 2: Pos }: FSet(Pos);"
+        );
     }
 
+    /// The enumeration stays `FSet(Nat)` under the `Set(Nat)` join and the literals keep `Pos`.
     #[test]
     #[cfg_attr(miri, ignore)] // Test is too slow under miri
     fn test_set_literal_widens_to_set_at_use() {
-        let spec = typed("map s: Set(Nat); eqn s = {1, 2};");
-
-        // Ids: 0 = `s`, 1 = `{1, 2}`, 2/3 = the literals. The enumeration
-        // stays `FSet(Nat)` — lowering materializes the widening to
-        // the `Set(Nat)` join — and the literals keep their minimal `Pos`.
-        let (sorts, _) = typing(&spec);
-        let interner = &spec.context().sorts;
-        let ResolvedSort::Container { op, subsort } = interner.get(sorts[1]) else {
-            panic!("expected a container sort");
-        };
-        assert_eq!(*op, ComplexSort::FSet);
-        assert_eq!(*subsort, interner.nat_sort());
-        assert_eq!(sorts[2], interner.pos_sort());
+        assert_eq!(
+            typed_equation("map s: Set(Nat); eqn s = {1, 2};"),
+            "s: Set(Nat) = { 1: Pos, 2: Pos }: FSet(Nat);"
+        );
     }
 
+    /// The element sort is the join `Int`; the literal itself stays `Pos`.
     #[test]
     #[cfg_attr(miri, ignore)] // Test is too slow under miri
     fn test_set_elements_join_to_common_supersort() {
-        let spec = typed("map s: Int -> FSet(Int); var n: Int; eqn s(n) = {1, n};");
-
-        // Ids: 0 = `s(n)`, 1 = `n`, 2 = `s`, 3 = `{1, n}`, 4 = `1`, 5 = `n`. The element sort is
-        // the join `Int`; the literal itself stays `Pos`.
-        let (sorts, _) = typing(&spec);
-        assert_eq!(sorts[2], spec.sort_of_map(merc_syntax::MapId::new(0)));
-        assert_eq!(sorts[4], spec.context().sorts.pos_sort());
-        assert_eq!(sorts[5], spec.context().sorts.int_sort());
-    }
-
-    #[test]
-    #[cfg_attr(miri, ignore)] // Test is too slow under miri
-    fn test_incompatible_set_elements_have_no_typing() {
-        let error = inference_error("map s: FSet(Nat); eqn s = {1, true};");
-        assert!(matches!(error, InferenceError::NoTyping { .. }), "{error}");
+        assert_eq!(
+            typed_equation("map s: Int -> FSet(Int); var n: Int; eqn s(n) = {1, n};"),
+            "s(n: Int): (Int -> FSet(Int)) = { 1: Pos, n: Int }: FSet(Int);"
+        );
     }
 
     #[test]
     #[cfg_attr(miri, ignore)] // Test is too slow under miri
     fn test_empty_set_takes_element_sort_from_context() {
-        let spec = typed("map s: Set(Nat); eqn s = {};");
-
-        // Ids: 0 = `s`, 1 = `{}`, typed `FSet(Nat)` under the `Set(Nat)` join.
-        let (sorts, _) = typing(&spec);
-        let interner = &spec.context().sorts;
-        let ResolvedSort::Container { op, subsort } = interner.get(sorts[1]) else {
-            panic!("expected a container sort");
-        };
-        assert_eq!(*op, ComplexSort::FSet);
-        assert_eq!(*subsort, interner.nat_sort());
+        assert_eq!(
+            typed_equation("map s: Set(Nat); eqn s = {};"),
+            "s: Set(Nat) = {}: FSet(Nat);"
+        );
     }
 
     #[test]
     #[cfg_attr(miri, ignore)] // Test is too slow under miri
     fn test_free_empty_set_defaults_to_bool() {
-        // Same as test_free_element_sort_defaults_to_bool: a free element sort
-        // of an empty finite set defaults to Bool.
-        let spec = typed("map b: Bool; eqn b = {} == {};");
-        // Ids: 0 = `b`, 1 = `==({}, {})`, 2 = first `{}`, 3 = second
-        // `{}`, 4 = `==`. Both empty sets take FSet(Bool).
-        let (sorts, _) = typing(&spec);
-        let interner = &spec.context().sorts;
-        for &set_sort in &sorts[2..=3] {
-            let ResolvedSort::Container { op, subsort } = interner.get(set_sort) else {
-                panic!("expected a container sort");
-            };
-            assert_eq!(*op, ComplexSort::FSet);
-            assert_eq!(*subsort, interner.bool_sort());
-        }
+        assert_eq!(
+            typed_equation("map b: Bool; eqn b = {} == {};"),
+            "b: Bool = ==({}: FSet(Bool), {}: FSet(Bool)): (FSet(Bool) # FSet(Bool) -> Bool);"
+        );
     }
 
+    /// The element is `Nat`, the count keeps its minimal sort `Pos`.
     #[test]
     #[cfg_attr(miri, ignore)] // Test is too slow under miri
     fn test_bag_literal_counts_are_natural() {
-        let spec = typed("map b: FBag(Nat); eqn b = {0: 2};");
-
-        // Ids: 0 = `b`, 1 = the bag, 2 = `0`, 3 = the count `2`. The count
-        // keeps its minimal `Pos` and is upcast into the `Nat` it must have.
-        let (sorts, _) = typing(&spec);
-        assert_eq!(sorts[1], spec.sort_of_map(merc_syntax::MapId::new(0)));
-        assert_eq!(sorts[2], spec.context().sorts.nat_sort());
-        assert_eq!(sorts[3], spec.context().sorts.pos_sort());
+        assert_eq!(
+            typed_equation("map b: FBag(Nat); eqn b = {0: 2};"),
+            "b: FBag(Nat) = { 0: Nat: 2: Pos }: FBag(Nat);"
+        );
     }
 
     #[test]
@@ -2010,84 +1894,62 @@ mod tests {
     #[test]
     #[cfg_attr(miri, ignore)] // Test is too slow under miri
     fn test_empty_bag_takes_element_sort_from_context() {
-        let spec = typed("map b: Bag(Pos); eqn b = {:};");
-
-        let (sorts, _) = typing(&spec);
-        let interner = &spec.context().sorts;
-        let ResolvedSort::Container { op, subsort } = interner.get(sorts[1]) else {
-            panic!("expected a container sort");
-        };
-        assert_eq!(*op, ComplexSort::FBag);
-        assert_eq!(*subsort, interner.pos_sort());
+        assert_eq!(
+            typed_equation("map b: Bag(Pos); eqn b = {:};"),
+            "b: Bag(Pos) = {:}: FBag(Pos);"
+        );
     }
 
     #[test]
     #[cfg_attr(miri, ignore)] // Test is too slow under miri
     fn test_set_comprehension_from_boolean_body() {
-        let spec = typed("map s: Set(Nat); eqn s = { n: Nat | n < 3 };");
-
-        // Ids: 0 = `s`, 1 = the comprehension, 2 = `<(n, 3)`, 3 = `n`,
-        // 4 = `3`, 5 = `<`. The boolean body makes a `Set(Nat)`; the bound
-        // variable resolves like an equation variable.
-        let (sorts, names) = typing(&spec);
-        assert_eq!(sorts[1], spec.sort_of_map(merc_syntax::MapId::new(0)));
-        assert_eq!(sorts[2], spec.context().sorts.bool_sort());
-        assert_eq!(sorts[3], spec.context().sorts.nat_sort());
-        assert_eq!(names[&ExprId::new(3)], NameTarget::Variable);
+        assert_eq!(
+            typed_equation("map s: Set(Nat); eqn s = { n: Nat | n < 3 };"),
+            "s: Set(Nat) = { n: Nat | <(n: Nat, 3: Pos): (Nat # Nat -> Bool) }: Set(Nat);"
+        );
     }
 
+    /// A numeric body makes a bag; the body itself keeps its sort `Pos`.
     #[test]
     #[cfg_attr(miri, ignore)] // Test is too slow under miri
     fn test_bag_comprehension_from_numeric_body() {
-        let spec = typed("map b: Pos -> Bag(Nat); var m: Pos; eqn b(m) = { n: Nat | m };");
-
-        // Ids: 0 = `b(m)`, 1 = `m`, 2 = `b`, 3 = the comprehension, 4 = `m` (its body). The
-        // body keeps its sort `Pos` and is read as the multiplicity of a `Bag(Nat)`.
-        let (sorts, _) = typing(&spec);
-        assert_eq!(sorts[2], spec.sort_of_map(merc_syntax::MapId::new(0)));
-        assert_eq!(sorts[1], spec.context().sorts.pos_sort());
-        assert_eq!(sorts[4], spec.context().sorts.pos_sort());
+        assert_eq!(
+            typed_equation("map b: Pos -> Bag(Nat); var m: Pos; eqn b(m) = { n: Nat | m };"),
+            "b(m: Pos): (Pos -> Bag(Nat)) = { n: Nat | m: Pos }: Bag(Nat);"
+        );
     }
 
     #[test]
     #[cfg_attr(miri, ignore)] // Test is too slow under miri
     fn test_bag_comprehension_from_positive_body() {
-        let spec = typed("map b: Bag(Pos); eqn b = { p: Pos | 2 };");
-
-        // The `Pos` body also reads as a bag; the body keeps its minimal sort
-        // and lowering inserts the `Pos` → `Nat` coercion, as mCRL2
-        // does.
-        let (sorts, _) = typing(&spec);
-        assert_eq!(sorts[1], spec.sort_of_map(merc_syntax::MapId::new(0)));
-        assert_eq!(sorts[2], spec.context().sorts.pos_sort());
+        assert_eq!(
+            typed_equation("map b: Bag(Pos); eqn b = { p: Pos | 2 };"),
+            "b: Bag(Pos) = { p: Pos | 2: Pos }: Bag(Pos);"
+        );
     }
 
-    #[test]
-    #[cfg_attr(miri, ignore)] // Test is too slow under miri
-    fn test_comprehension_body_must_be_bool_or_number() {
-        let error = inference_error("map r: Real; s: Set(Nat); eqn s = { n: Nat | r };");
-        assert!(matches!(error, InferenceError::NoTyping { .. }), "{error}");
-    }
-
+    /// `f(n)` types as both `Bool` (a set) and `Nat` (a bag), and `==` accepts either pair.
     #[test]
     #[cfg_attr(miri, ignore)] // Test is too slow under miri
     fn test_comprehension_readings_can_be_ambiguous() {
-        // `f(n)` types as both `Bool` (a set) and `Nat` (a bag), and `==`
-        // accepts either pair, so the equation is genuinely ambiguous.
-        let error = inference_error(
-            "map f: Nat -> Bool; f: Nat -> Nat; b: Bool; eqn b = { n: Nat | f(n) } == { n: Nat | f(n) };",
-        );
-        assert!(matches!(error, InferenceError::AmbiguousExpression { .. }), "{error}");
+        let text = "map f: Nat -> Bool; f: Nat -> Nat; b: Bool; eqn b = { n: Nat | f(n) } == { n: Nat | f(n) };";
+        match inference_error(text) {
+            InferenceError::AmbiguousExpression { expression, span } => {
+                assert_eq!(expression, "b = ==({ n: Nat | f(n) }, { n: Nat | f(n) })");
+                assert_eq!(&text[span.start..span.end], &text[text.find("b = {").unwrap()..]);
+            }
+            other => panic!("expected AmbiguousExpression, got {other}"),
+        }
     }
 
+    /// The bound `n: Nat` shadows the `Bool` mapping `n` inside the comprehension only.
     #[test]
     #[cfg_attr(miri, ignore)] // Test is too slow under miri
     fn test_comprehension_variable_shadows_declarations() {
-        // The bound `n: Nat` shadows the boolean map `n` inside the predicate
-        // and stops shadowing it after the comprehension.
-        let spec = typed("map n: Bool; s: Set(Nat); b: Bool; eqn b = ({ n: Nat | n < 3 } == s) && n;");
-
-        let EquationTyping { .. } = spec.equation_typing((EqnSpecId::new(0), EquationId::new(0)));
+        assert_eq!(
+            typed_equation("map n: Bool; s: Set(Nat); b: Bool; eqn b = ({ n: Nat | n < 3 } == s) && n;"),
+            "b: Bool = &&(==({ n: Nat | <(n: Nat, 3: Pos): (Nat # Nat -> Bool) }: Set(Nat), s: Set(Nat)): (Set(Nat) # Set(Nat) -> Bool), n: Bool): (Bool # Bool -> Bool);"
+        );
     }
 
     #[test]
@@ -2103,62 +1965,168 @@ mod tests {
     #[test]
     #[cfg_attr(miri, ignore)] // Test is too slow under miri
     fn test_product_binder_sort_is_rejected() {
-        // A bare product is not a valid variable sort, so a binder over one is rejected.
         let text = "map s: Set(Nat); eqn s = { x: Nat # Nat | true };";
-        let err = inference_error(text);
-        match &err {
+        match inference_error(text) {
             InferenceError::InvalidBinderSort { sort, span, .. } => {
-                // `Display` parenthesizes the product sort; the span still
-                // points at the unparenthesized source text.
+                // `Display` parenthesizes the product; the span is the binder's own identifier.
                 assert_eq!(sort, "(Nat # Nat)");
-                // The span is precisely the binder's own identifier.
-                assert_eq!(&text[span.start..span.end], "x");
+                assert_eq!(span.start, text.find("x:").unwrap());
+                assert_eq!(span.end, span.start + 1);
             }
             other => panic!("expected InvalidBinderSort, got {other}"),
         }
     }
 
+    /// No container sort is declared, so `in` exists only through the polymorphic template.
     #[test]
     #[cfg_attr(miri, ignore)] // Test is too slow under miri
     fn test_polymorphic_membership_over_undeclared_container_sort() {
-        // No container sort occurs in any declaration, so `in` exists only
-        // through the polymorphic template signature (the mCRL2 corpus uses
-        // this pattern heavily: `x in { a, b }` over an enumerated sort).
-        let spec = typed("sort D = struct a | b | c; map f: D -> Bool; var x: D; eqn f(x) = x in { a, b };");
-
-        // Ids: 0 = `f(x)`, 1 = `x`, 2 = `f`, 3 = `in(x, {a, b})`, 4 = `x`,
-        // 5 = `{a, b}`, 6 = `a`, 7 = `b`, 8 = `in`.
-        let (sorts, names) = typing(&spec);
-        let interner = &spec.context().sorts;
-        let ResolvedSort::Container { op, subsort } = interner.get(sorts[5]) else {
-            panic!("expected a container sort");
-        };
-        assert_eq!(*op, ComplexSort::FSet);
-        assert_eq!(*subsort, spec.sort_of_constructor(merc_syntax::ConstructorId::new(0)));
-        assert_eq!(names[&ExprId::new(8)], NameTarget::Builtin);
+        assert_eq!(
+            typed_equation("sort D = struct a | b | c; map f: D -> Bool; var x: D; eqn f(x) = x in { a, b };"),
+            "f(x: D): (D -> Bool) = in(x: D, { a: D, b: D }: FSet(D)): (D # FSet(D) -> Bool);"
+        );
     }
 
+    /// `head` and `|>` come from the list template; the elements stay `Pos`.
     #[test]
     #[cfg_attr(miri, ignore)] // Test is too slow under miri
     fn test_polymorphic_list_operations() {
-        // `head` and `|>` come from the list template; no `List` sort is
-        // declared anywhere.
-        let spec = typed("map n: Nat; eqn n = head([1, 2]);");
-        let (sorts, _) = typing(&spec);
-        // Ids: 0 = `n`, 1 = `head([1, 2])`. The list elements stay `Pos` and
-        // the result is upcast into the `Nat` join.
-        assert_eq!(sorts[1], spec.context().sorts.pos_sort());
+        assert_eq!(
+            typed_equation("map n: Nat; eqn n = head([1, 2]);"),
+            "n: Nat = head(|>(1: Pos, |>(2: Pos, []: List(Pos)): (Pos # List(Pos) -> List(Pos))): (Pos # List(Pos) -> List(Pos))): (List(Pos) -> Pos);"
+        );
     }
 
     #[test]
     #[cfg_attr(miri, ignore)] // Test is too slow under miri
     fn test_function_update_is_polymorphic() {
-        let spec = typed("map f: Nat -> Bool; g: Nat -> Bool; eqn g = f[1 -> true];");
+        assert_eq!(
+            typed_equation("map f: Nat -> Bool; g: Nat -> Bool; eqn g = f[1 -> true];"),
+            "g: (Nat -> Bool) = @func_update(f: (Nat -> Bool), 1: Pos, true: Bool): (Nat -> Bool # Nat # Bool -> Nat -> Bool);"
+        );
+    }
 
-        // Ids: 0 = `g`, 1 = the update, 2 = `f`, 3 = `1`, 4 = `true`,
-        // 5 = `@func_update`.
-        let (sorts, names) = typing(&spec);
-        assert_eq!(sorts[1], spec.sort_of_map(merc_syntax::MapId::new(0)));
-        assert_eq!(names[&ExprId::new(5)], NameTarget::Builtin);
+    #[test]
+    #[cfg_attr(miri, ignore)] // Test is too slow under miri
+    fn test_comprehension_over_alias() {
+        assert_eq!(
+            typed_equation("sort A = Nat; map s: Set(A); eqn s = { a: A | a < 3 };"),
+            "s: Set(Nat) = { a: Nat | <(a: Nat, 3: Pos): (Nat # Nat -> Bool) }: Set(Nat);"
+        );
+    }
+
+    #[test]
+    #[cfg_attr(miri, ignore)] // Test is too slow under miri
+    fn test_comprehension_over_user_sort() {
+        assert_eq!(
+            typed_equation("sort D = struct d1 | d2; map s: Set(D); eqn s = { x: D | x == d1 };"),
+            "s: Set(D) = { x: D | ==(x: D, d1: D): (D # D -> Bool) }: Set(D);"
+        );
+    }
+
+    #[test]
+    #[cfg_attr(miri, ignore)] // Test is too slow under miri
+    fn test_equations_without_typing() {
+        assert_no_typing("map f: Bool; eqn f = 1;", "f = 1");
+        assert_no_typing("map s: FSet(Nat); eqn s = {1, true};", "s = { 1, true }");
+        // A bag count must be a natural number.
+        assert_no_typing("map b: FBag(Nat); r: Real; eqn b = {0: r};", "b = { 0: r }");
+        // A comprehension body must be `Bool` or a number.
+        assert_no_typing(
+            "map r: Real; s: Set(Nat); eqn s = { n: Nat | r };",
+            "s = { n: Nat | r }",
+        );
+    }
+
+    /// Declared sorts resolve through aliases to their normal form; a struct is its own nominal sort,
+    /// also behind an alias chain; function sorts keep their (flattened) domain.
+    #[test]
+    #[cfg_attr(miri, ignore)] // Test is too slow under miri
+    fn test_declared_sorts_are_resolved() {
+        assert_eq!(mapping_sorts("map f: Nat;"), ["f: Nat"]);
+        assert_eq!(mapping_sorts("sort D = Nat; map f: List(D);"), ["f: List(Nat)"]);
+        assert_eq!(mapping_sorts("map f: Nat # Bool -> Real;"), ["f: (Nat # Bool -> Real)"]);
+        assert_eq!(
+            mapping_sorts("map f: (Nat -> Bool) -> Bool; g: Nat -> Bool;"),
+            ["f: ((Nat -> Bool) -> Bool)", "g: (Nat -> Bool)"]
+        );
+        assert_eq!(mapping_sorts("sort D = struct a | b; map f: D;"), ["f: D"]);
+        assert_eq!(
+            mapping_sorts("sort A = B; B = struct c; map f: A; g: B;"),
+            ["f: B", "g: B"]
+        );
+    }
+
+    /// An equation variable has its declared sort, also through an alias onto a struct.
+    #[test]
+    #[cfg_attr(miri, ignore)] // Test is too slow under miri
+    fn test_equation_variable_has_its_declared_sort() {
+        assert_eq!(
+            typed_equation("sort D; A = B; B = struct s; cons c: A; map g: A -> Bool; var x: A; eqn g(x) = x == c;"),
+            "g(x: B): (B -> Bool) = ==(x: B, c: B): (B # B -> Bool);"
+        );
+    }
+
+    /// The operators of the basic sorts come from their system-defined signatures, overloads
+    /// included.
+    #[test]
+    #[cfg_attr(miri, ignore)] // Test is too slow under miri
+    fn test_basic_sort_operators_are_resolved() {
+        assert_eq!(
+            typed_equation("map b: Bool; eqn b = true && false;"),
+            "b: Bool = &&(true: Bool, false: Bool): (Bool # Bool -> Bool);"
+        );
+        assert_eq!(
+            typed_equation("map n: Nat; eqn n = max(1, 0);"),
+            "n: Nat = max(1: Pos, 0: Nat): (Pos # Nat -> Pos);"
+        );
+        assert_eq!(
+            typed_equation("map n: Nat; eqn n = max(0, 0);"),
+            "n: Nat = max(0: Nat, 0: Nat): (Nat # Nat -> Nat);"
+        );
+    }
+
+    /// The single equation of `text`, with every subexpression annotated with its inferred sort.
+    #[track_caller]
+    fn typed_equation(text: &str) -> String {
+        let spec = DataSpecification::from_untyped(UntypedDataSpecification::parse(text).unwrap())
+            .unwrap_or_else(|err| panic!("expected {text} to typecheck, got {err}"));
+        let typed = spec.to_typed_string().to_string();
+        let (_, equations) = typed.split_once("eqn\n").expect("the specification has an eqn section");
+        let lines: Vec<_> = equations.lines().collect();
+        assert_eq!(lines.len(), 1, "expected a single equation in {typed}");
+        lines[0].trim().to_string()
+    }
+
+    /// Asserts that `text` is rejected because its equation, which prints as `expression`, has no
+    /// typing; the whole equation including its `;`, which ends `text`, is blamed.
+    #[track_caller]
+    fn assert_no_typing(text: &str, expression: &str) {
+        match inference_error(text) {
+            InferenceError::NoTyping {
+                expression: actual,
+                sort,
+                span,
+            } => {
+                assert_eq!(actual, expression);
+                assert_eq!(span.start, text.find("eqn ").unwrap() + "eqn ".len());
+                assert_eq!(span.end, text.len());
+                // A whole-equation check has no externally supplied expected sort.
+                assert_eq!(sort, None);
+            }
+            other => panic!("expected NoTyping, got {other}"),
+        }
+    }
+
+    /// The resolved sorts of the mappings of `text`, as `name: sort`.
+    fn mapping_sorts(text: &str) -> Vec<String> {
+        let spec = DataSpecification::from_untyped(UntypedDataSpecification::parse(text).unwrap()).unwrap();
+        let typed = spec.to_typed_string().to_string();
+        let (_, mappings) = typed.split_once("map\n").expect("the specification has a map section");
+        mappings
+            .lines()
+            .take_while(|line| !line.trim().is_empty())
+            .map(|line| line.trim().trim_end_matches(';').to_string())
+            .collect()
     }
 }

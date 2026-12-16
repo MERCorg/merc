@@ -576,7 +576,7 @@ mod tests {
             &[b.clone(), DataVariable::with_sort("b", SortExpression::nat().copy())],
             &PbesExpression::from(DataExpression::from(b.clone())),
         );
-        assert!(matches!(
+        assert_eq!(
             check(
                 &[],
                 vec![PbesEquation::new(
@@ -585,8 +585,11 @@ mod tests {
                     formula
                 )]
             ),
-            Err(PbesWellTypedError::QuantifierShadowsQuantifier { .. })
-        ));
+            Err(PbesWellTypedError::QuantifierShadowsQuantifier {
+                location: at_x(),
+                variable: "b".into()
+            })
+        );
     }
 
     #[test]
@@ -641,7 +644,13 @@ mod tests {
                 PbesExpression::from(DataExpression::from(b.clone())),
             )],
         );
-        assert!(matches!(error, Err(PbesWellTypedError::UndeclaredFreeVariable { .. })));
+        assert_eq!(
+            error,
+            Err(PbesWellTypedError::UndeclaredFreeVariable {
+                location: at_x(),
+                variable: "b".into()
+            })
+        );
     }
 
     #[test]
@@ -677,13 +686,14 @@ mod tests {
                 PbesExpression::true_constant(),
             )],
         );
-        assert!(matches!(
+        assert_eq!(
             error,
             Err(PbesWellTypedError::InstantiationMismatch {
                 location: PbesLocation::Init,
-                ..
+                instantiation: "X".into(),
+                declaration: "X(b: Bool)".into(),
             })
-        ));
+        );
 
         // An argument of the wrong sort.
         let x = PbesEquation::new(
@@ -697,6 +707,13 @@ mod tests {
             PbesExpression::true_constant(),
         );
         let error = check(std::slice::from_ref(&n), vec![x, y]);
-        assert!(matches!(error, Err(PbesWellTypedError::InstantiationMismatch { .. })));
+        assert_eq!(
+            error,
+            Err(PbesWellTypedError::InstantiationMismatch {
+                location: at_x(),
+                instantiation: "Y(n)".into(),
+                declaration: "Y(b: Bool)".into(),
+            })
+        );
     }
 }

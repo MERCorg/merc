@@ -147,6 +147,7 @@ mod tests {
     use merc_syntax::UntypedDataSpecification;
 
     use crate::DataSpecification;
+    use crate::InferenceError;
     use crate::NumberEncoding;
     use crate::ResolvedSort;
     use crate::ResolvedSortId;
@@ -208,10 +209,7 @@ mod tests {
     #[test]
     #[cfg_attr(miri, ignore)] // Test is too slow under miri
     fn test_constructor_for_basic_sort_is_allowed_when_trusted() {
-        // The system-defined specification declares constructors for basic
-        // sorts on purpose (`@c0: Nat`) — `push_declarations`'s `trusted`
-        // parameter is what exempts this, the one signature rule trusted
-        // content legitimately breaks.
+        // The system-defined specification declares constructors for basic sorts on purpose.
         let spec = DataSpecification::from_untyped(UntypedDataSpecification::parse("map f: Bool;").unwrap()).unwrap();
         let mut ctx = TypeCheckContext::new();
         crate::build_signature(&mut ctx, spec.data_specification()).unwrap();
@@ -224,9 +222,6 @@ mod tests {
     #[test]
     #[cfg_attr(miri, ignore)] // Test is too slow under miri
     fn test_constructor_for_function_sort_is_rejected_even_when_trusted() {
-        // Unlike the basic-sort rule, this one is not exempted for trusted
-        // content: no template legitimately declares a function-sort
-        // constructor, so this only ever fires on an editing mistake.
         let spec = DataSpecification::from_untyped(UntypedDataSpecification::parse("map f: Bool;").unwrap()).unwrap();
         let mut ctx = TypeCheckContext::new();
         crate::build_signature(&mut ctx, spec.data_specification()).unwrap();
@@ -327,18 +322,6 @@ mod tests {
 
     #[test]
     #[cfg_attr(miri, ignore)] // Test is too slow under miri
-    fn test_full_signature_validates_equation_binder_sorts() {
-        // `Set` pulls in the `forall c:S. ...` extensionality equation, whose
-        // binder sort must resolve; `from_untyped` fails otherwise.
-        let spec = resolve_full("map f: Set(Nat);");
-        assert!(
-            !spec.system_defined_specification().equation_declarations.is_empty(),
-            "the Set template should contribute equations to walk"
-        );
-    }
-
-    #[test]
-    #[cfg_attr(miri, ignore)] // Test is too slow under miri
     fn test_merge_signatures_unions_overloads_by_name() {
         let a = Signature {
             constructors: HashMap::from([("c".to_string(), vec![ResolvedSortId::new(0)])]),
@@ -366,76 +349,52 @@ mod tests {
         );
     }
 
+    /// The nullary constructor `a` of `A` and the projection `a` of another struct.
     #[test]
     #[cfg_attr(miri, ignore)] // Test is too slow under miri
-    fn test_struct_nullary_constant_colliding_with_unrelated_struct_function_is_rejected() {
-        // Confirmed bug 1 (`docs/typecheck-struct-system-unification-plan.md`): a nullary
-        // constructor of one struct sharing a literal name with an unrelated struct's ≥1-ary
-        // constructor makes the whole specification rejected with `AmbiguousExpression` on struct
-        // A's own generated, unconstrained reflexivity equation `a == a = true` — `==` is
-        // polymorphic over any single sort, so once B's unrelated `a: Nat -> B` is pooled in there
-        // are two self-consistent readings with nothing to prefer one over the other.
-        //
-        // A per-struct signature scoping fix existed for this (see the plan's "Bug 1"/"Bug 2"), but
-        // was removed: it special-cased compiler-generated equations rather than fixing name
-        // resolution in general, so the byte-identical collision written by hand (see
-        // `test_user_written_equivalent_of_bug_1_is_still_rejected`) was rejected regardless. This
-        // is now a known, accepted regression, left failing rather than routed around by scoping.
-        let result = DataSpecification::from_untyped(
-            UntypedDataSpecification::parse(
-                "sort A = struct a?is_a; \
-                 B = struct a(x: Nat)?is_b;",
-            )
-            .unwrap(),
-        );
-        assert!(
-            result.is_err(),
-            "expected struct A's own reflexivity equation to be rejected as ambiguous now that \
-             struct equations pool with the full signature unfiltered"
+    fn test_struct_constant_and_unrelated_projection_sharing_a_name() {
+        assert_ambiguous(
+            "sort A = struct a?is_a; sort APos = struct ca(a: A)?is_ca | cpos(p: Pos)?is_cpos; map f: A -> Bool;",
+            "==(a, a) = true",
         );
     }
 
+    /// The nullary constructor `a` of `A` and the unary constructor `a` of `B`.
     #[test]
     #[cfg_attr(miri, ignore)] // Test is too slow under miri
-    fn test_two_structs_sharing_same_arity_constructor_name_is_rejected() {
-        // Confirmed bug 2 (`docs/typecheck-struct-system-unification-plan.md`): two unrelated
-        // structs whose constructors share a name at the same ≥1 arity (differing only in
-        // codomain) make the whole specification rejected with `AmbiguousExpression` on struct C's
-        // own generated equality equation `c(@x0_0) == c(@y0_0) = @x0_0 == @y0_0`, for the same
-        // pooling reason as bug 1 above — see that test's doc comment for why this is now a known,
-        // accepted regression rather than one routed around by per-struct signature scoping.
-        let result = DataSpecification::from_untyped(
-            UntypedDataSpecification::parse(
-                "sort C = struct c(v: Nat)?is_c; \
-                 D = struct c(w: Nat)?is_d;",
-            )
-            .unwrap(),
-        );
-        assert!(
-            result.is_err(),
-            "expected struct C's own equality equation to be rejected as ambiguous now that \
-             struct equations pool with the full signature unfiltered"
+    fn test_struct_constant_and_unrelated_struct_function_sharing_a_name() {
+        assert_ambiguous("sort A = struct a?is_a; B = struct a(x: Nat)?is_b;", "==(a, a) = true");
+    }
+
+    /// Two unary constructors `c` that differ only in their codomain.
+    #[test]
+    #[cfg_attr(miri, ignore)] // Test is too slow under miri
+    fn test_two_structs_sharing_same_arity_constructor_name() {
+        assert_ambiguous(
+            "sort C = struct c(v: Nat)?is_c; D = struct c(w: Nat)?is_d;",
+            "==(c(@x0_0), c(@y0_0)) = ==(@x0_0, @y0_0)",
         );
     }
 
+    /// The same collision written as a user equation is rejected in the same way.
     #[test]
     #[cfg_attr(miri, ignore)] // Test is too slow under miri
-    fn test_user_written_equivalent_of_bug_1_is_still_rejected() {
-        // The byte-identical collision to `test_struct_nullary_constant_colliding_with_unrelated_struct_function_is_rejected`,
-        // written by hand as a user equation instead of generated for a struct — resolves against
-        // the full pooled signature exactly the same way, and is rejected exactly the same way.
-        // Real mCRL2 accepts both this and the struct-generated form via a non-backtracking
-        // heuristic that is not actually sound in general — see
-        // `docs/typecheck-struct-system-unification-plan.md`'s "Bug 1" root-cause section.
-        let result = DataSpecification::from_untyped(
-            UntypedDataSpecification::parse(
-                "sort A = struct a?is_a; \
-                 B = struct a(x: Nat)?is_b; \
-                 map t: Bool; \
-                 eqn t = (a == a);",
-            )
-            .unwrap(),
+    fn test_user_written_equivalent_is_rejected() {
+        assert_ambiguous(
+            "sort A = struct a?is_a; B = struct a(x: Nat)?is_b; map t: Bool; eqn t = (a == a);",
+            "t = ==(a, a)",
         );
-        assert!(result.is_err(), "expected this collision to be rejected as ambiguous");
+    }
+
+    /// Asserts that `text` is rejected as ambiguous in the equation printed as `expression`.
+    #[track_caller]
+    fn assert_ambiguous(text: &str, expression: &str) {
+        match DataSpecification::from_untyped(UntypedDataSpecification::parse(text).unwrap()) {
+            Err(WellTypedError::Inference(InferenceError::AmbiguousExpression { expression: actual, .. })) => {
+                assert_eq!(actual, expression)
+            }
+            Err(other) => panic!("unexpected error {other:?}"),
+            Ok(_) => panic!("expected {text} to be rejected"),
+        }
     }
 }

@@ -325,15 +325,8 @@ mod tests {
     fn typecheck_err(text: &str) -> WellTypedError {
         match DataSpecification::from_untyped(UntypedDataSpecification::parse(text).unwrap()) {
             Err(err) => err,
-            Ok(_) => panic!("expected the specification to be rejected"),
+            Ok(_) => panic!("expected {text} to be rejected"),
         }
-    }
-
-    #[test]
-    #[cfg_attr(miri, ignore)] // Test is too slow under miri
-    fn test_signature_collects_overloads() {
-        let spec = typecheck("map f: Nat; f: Bool -> Bool;");
-        assert_eq!(spec.signature().mappings["f"].len(), 2);
     }
 
     #[test]
@@ -367,108 +360,52 @@ mod tests {
 
     #[test]
     #[cfg_attr(miri, ignore)] // Test is too slow under miri
-    fn test_duplicate_declaration_is_one_symbol() {
-        let spec = typecheck("map f: Nat; f: Nat;");
-        assert_eq!(spec.signature().mappings["f"].len(), 1);
-    }
-
-    #[test]
-    #[cfg_attr(miri, ignore)] // Test is too slow under miri
     fn test_constructor_and_mapping_conflict() {
         match typecheck_err("sort D; cons c: D; map c: D;") {
             WellTypedError::ConstructorAndMappingConflict { constructor, map, .. } => {
-                assert_eq!(constructor, "c");
-                assert_eq!(map, "c");
+                assert_eq!((constructor.as_str(), map.as_str()), ("c", "c"));
+            }
+            other => panic!("unexpected error {other:?}"),
+        }
+        // `A` and `(Nat -> Bool)` denote the same sort, so the two `c` are the same symbol even
+        // though their written sorts differ.
+        match typecheck_err("sort A = Nat -> Bool; sort D; cons c: A -> D; d: D; map c: (Nat -> Bool) -> D;") {
+            WellTypedError::ConstructorAndMappingConflict { constructor, map, .. } => {
+                assert_eq!((constructor.as_str(), map.as_str()), ("c", "c"));
             }
             other => panic!("unexpected error {other:?}"),
         }
     }
 
+    /// A constructor and a mapping that share a name but not a sort are distinct overloads.
     #[test]
     #[cfg_attr(miri, ignore)] // Test is too slow under miri
     fn test_constructor_and_mapping_overload_is_allowed() {
-        // The name `c` is shared, but the sorts differ, so these are distinct
-        // symbols to be disambiguated by overload resolution.
-        let spec = typecheck("sort D; cons c: Bool -> D; d: D; map c: Nat -> D;");
-        let signature = spec.signature();
-        assert_eq!(signature.constructors["c"].len(), 1);
-        assert_eq!(signature.mappings["c"].len(), 1);
-        assert_ne!(signature.constructors["c"], signature.mappings["c"]);
-    }
-
-    #[test]
-    #[cfg_attr(miri, ignore)] // Test is too slow under miri
-    fn test_conflict_through_alias_is_detected() {
-        // `A` and `(Nat -> Bool)` denote the same sort, so the constructor and
-        // mapping `c` are the same symbol even though their written sorts
-        // differ; the conflict is decided on the interned sort ids.
-        match typecheck_err("sort A = Nat -> Bool; sort D; cons c: A -> D; d: D; map c: (Nat -> Bool) -> D;") {
-            WellTypedError::ConstructorAndMappingConflict { constructor, .. } => assert_eq!(constructor, "c"),
-            other => panic!("unexpected error {other:?}"),
-        }
-    }
-
-    #[test]
-    #[cfg_attr(miri, ignore)] // Test is too slow under miri
-    fn test_constructor_for_alias_of_basic_sort_reports_written_name() {
-        // The target of `c` denotes the built-in `Nat` and is rejected, but the
-        // error refers to the sort as the user wrote it, not to its expansion.
-        match typecheck_err("sort D = Nat; cons c: D;") {
-            WellTypedError::ConstructorForBasicSort { constructor, sort, .. } => {
-                assert_eq!(constructor, "c");
-                assert_eq!(sort, "D");
-            }
-            other => panic!("unexpected error {other:?}"),
-        }
+        let spec = typed("sort D; cons c: Bool -> D; d: D; map c: Nat -> D; g: D -> Bool; eqn g(c(true)) = g(c(0));");
+        assert!(
+            spec.to_typed_string()
+                .to_string()
+                .contains("g(c(true: Bool): (Bool -> D)): (D -> Bool) = g(c(0: Nat): (Nat -> D)): (D -> Bool);")
+        );
     }
 
     #[test]
     #[cfg_attr(miri, ignore)] // Test is too slow under miri
     fn test_constructor_for_function_sort_is_rejected() {
-        // The higher-order target is written directly, without alias indirection.
-        match typecheck_err("cons c: Bool -> (Nat -> Bool);") {
-            WellTypedError::ConstructorForFunctionSort { constructor, sort, .. } => {
-                assert_eq!(constructor, "c");
-                assert_eq!(sort, "(Nat -> Bool)");
-            }
-            other => panic!("unexpected error {other:?}"),
-        }
+        assert_constructor_for_function_sort("cons c: Bool -> (Nat -> Bool);", "c", "(Nat -> Bool)");
+        assert_constructor_for_function_sort("sort A = Nat -> Bool; cons c: Bool -> A;", "c", "A");
     }
 
-    #[test]
-    #[cfg_attr(miri, ignore)] // Test is too slow under miri
-    fn test_constructor_for_alias_of_function_sort_reports_written_name() {
-        match typecheck_err("sort A = Nat -> Bool; cons c: Bool -> A;") {
-            WellTypedError::ConstructorForFunctionSort { constructor, sort, .. } => {
-                assert_eq!(constructor, "c");
-                assert_eq!(sort, "A");
-            }
-            other => panic!("unexpected error {other:?}"),
-        }
-    }
-
-    #[test]
-    #[cfg_attr(miri, ignore)] // Test is too slow under miri
-    fn test_constructor_whose_whole_sort_is_a_function_alias() {
-        // `c: A` with `A = Nat -> Bool` makes `c` a constructor for the basic
-        // sort `Bool`; the error reports the written sort `A`, the closest the
-        // user came to writing the target.
-        match typecheck_err("sort A = Nat -> Bool; cons c: A;") {
-            WellTypedError::ConstructorForBasicSort { constructor, sort, .. } => {
-                assert_eq!(constructor, "c");
-                assert_eq!(sort, "A");
-            }
-            other => panic!("unexpected error {other:?}"),
-        }
-    }
-
+    /// An aliased function sort that ranges over a declared sort makes a valid unary constructor.
     #[test]
     #[cfg_attr(miri, ignore)] // Test is too slow under miri
     fn test_constructor_whose_function_alias_targets_a_declared_sort() {
-        // As above, but the aliased function sort ranges over the declared sort
-        // `D`, so `c` is a valid (unary) constructor for `D`.
-        let spec = typecheck("sort D; A = Nat -> D; cons c: A; d: D;");
-        assert_eq!(spec.signature().constructors["c"].len(), 1);
+        let spec = typed("sort D; A = Nat -> D; cons c: A; d: D; map g: D -> Bool; eqn g(c(0)) = true;");
+        assert!(
+            spec.to_typed_string()
+                .to_string()
+                .contains("g(c(0: Nat): (Nat -> D)): (D -> Bool) = true: Bool;")
+        );
     }
 
     #[test]
@@ -483,5 +420,73 @@ mod tests {
             std::ptr::eq(first, second),
             "the second call must return the already-stored signature"
         );
+    }
+
+    /// The error names the target sort as written, not its expansion.
+    #[test]
+    #[cfg_attr(miri, ignore)] // Test is too slow under miri
+    fn test_constructor_for_basic_sort_is_rejected() {
+        assert_constructor_for_basic_sort("sort D;\ncons f: D -> Nat;", "f", "Nat");
+        assert_constructor_for_basic_sort("sort D = Nat; cons c: D;", "c", "D");
+        // `c: A` with `A = Nat -> Bool` is a constructor for `Bool`; `A` is the closest the user came
+        // to writing the target.
+        assert_constructor_for_basic_sort("sort A = Nat -> Bool; cons c: A;", "c", "A");
+    }
+
+    /// Mappings with the same name are overloads, resolved by use; a repeated declaration is one
+    /// symbol, so its use is not ambiguous.
+    #[test]
+    #[cfg_attr(miri, ignore)] // Test is too slow under miri
+    fn test_mapping_overloads() {
+        let spec = typed("map f: Nat; f: Bool -> Bool; b: Bool; eqn b = f(f == 0);");
+        assert!(
+            spec.to_typed_string()
+                .to_string()
+                .contains("b: Bool = f(==(f: Nat, 0: Nat): (Nat # Nat -> Bool)): (Bool -> Bool);")
+        );
+        let spec = typed("map f: Nat; f: Nat; eqn f = 1;");
+        assert!(spec.to_typed_string().to_string().contains("f: Nat = 1: Pos;"));
+    }
+
+    /// Parenthesised products inside a domain are still domain separators, also in a nested
+    /// higher-order function sort.
+    #[test]
+    #[cfg_attr(miri, ignore)] // Test is too slow under miri
+    fn test_product_sort_in_function_domain_is_allowed() {
+        typed("map f: (Pos # Pos) # Pos -> Bool;");
+        typed("map f: ((Pos # Pos) -> Bool) -> Bool;");
+    }
+
+    fn typed(text: &str) -> DataSpecification {
+        DataSpecification::from_untyped(UntypedDataSpecification::parse(text).unwrap())
+            .unwrap_or_else(|err| panic!("expected {text} to typecheck, got {err}"))
+    }
+
+    /// Asserts that `text` is rejected because constructor `constructor` targets the basic sort
+    /// written as `sort`.
+    #[track_caller]
+    fn assert_constructor_for_basic_sort(text: &str, constructor: &str, sort: &str) {
+        match typecheck_err(text) {
+            WellTypedError::ConstructorForBasicSort {
+                constructor: actual,
+                sort: actual_sort,
+                ..
+            } => assert_eq!((actual.as_str(), actual_sort.as_str()), (constructor, sort)),
+            other => panic!("unexpected error {other:?}"),
+        }
+    }
+
+    /// Asserts that `text` is rejected because constructor `constructor` targets the function sort
+    /// written as `sort`.
+    #[track_caller]
+    fn assert_constructor_for_function_sort(text: &str, constructor: &str, sort: &str) {
+        match typecheck_err(text) {
+            WellTypedError::ConstructorForFunctionSort {
+                constructor: actual,
+                sort: actual_sort,
+                ..
+            } => assert_eq!((actual.as_str(), actual_sort.as_str()), (constructor, sort)),
+            other => panic!("unexpected error {other:?}"),
+        }
     }
 }

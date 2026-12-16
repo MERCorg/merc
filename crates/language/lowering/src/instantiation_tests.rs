@@ -1,20 +1,19 @@
-//! End-to-end tests of the template instantiations that `lower_data_specification` adds: a
-//! container, function-update, or comparison instantiation is only generated there.
+//! The template instantiations that `lower_data_specification` adds: a container,
+//! function-update, or comparison instantiation is only generated there.
 
+use merc_data::Mcrl2DataSpecification;
 use merc_syntax::UntypedDataSpecification;
 use merc_typecheck::DataSpecification;
 
 use crate::lower_data_specification;
-use crate::lowering::lower_syntax_sort;
 
-/// Whether the *lowered* spec of `text` declares the function-update
-/// operators, checked through the full `from_untyped`/`lower_data_specification`
-/// path: that's where a container/function-update instantiation is
-/// generated at all — `system_defined_specification()` itself does not
-/// carry one.
+fn lowered(text: &str) -> Mcrl2DataSpecification {
+    lower_data_specification(&DataSpecification::from_untyped(UntypedDataSpecification::parse(text).unwrap()).unwrap())
+}
+
+/// Whether the lowered specification of `text` declares the function-update operators.
 fn has_function_update(text: &str) -> bool {
-    let spec = DataSpecification::from_untyped(UntypedDataSpecification::parse(text).unwrap()).unwrap();
-    lower_data_specification(&spec)
+    lowered(text)
         .mappings()
         .iter()
         .any(|map| map.name().value().contains("func_update"))
@@ -53,31 +52,23 @@ fn test_multi_argument_function_over_containers_terminates() {
     assert!(has_function_update("map f: List(Nat) # Bool -> List(Nat);"));
 }
 
-/// As `merc_typecheck`'s `spec_has_comparison_equations_for`, but over the *lowered* spec,
-/// checked through the full `from_untyped`/`lower_data_specification` path
-/// (which flattens function sorts, desugars structs, drives sort
-/// inference, and — since the monomorphization-to-lowering milestone — is
-/// also where a comparison-operator instantiation is generated at all).
-///
-/// Compares by aterm equality rather than `Display`: `SortCons`'s own
-/// `Display` renders only the element sort (`"Nat"`, not `"List(Nat)"`) —
-/// a binary-aterm-format quirk unrelated to this milestone, since the
-/// container *kind* is a separate structural tag there, not part of a
-/// name — so a `sort_name` like `"List(Nat)"` is instead parsed and
-/// lowered through the same [`lower_syntax_sort`] every other
-/// declaration sort goes through, and compared against that.
-fn has_comparison_equations_for(text: &str, sort_name: &str) -> bool {
-    let spec = DataSpecification::from_untyped(UntypedDataSpecification::parse(text).unwrap()).unwrap();
-    let lowered = lower_data_specification(&spec);
+/// Whether the lowered specification of `text` has an equation for `if` on the sort of the
+/// mapping `q` of `sort_text`, with a variable of that sort.
+fn has_comparison_equations_for(text: &str, sort_text: &str) -> bool {
+    let sort_spec = lowered(sort_text);
+    let expected_sort = sort_spec
+        .mappings()
+        .iter()
+        .find(|mapping| mapping.name().value() == "q")
+        .expect("sort_text declares q")
+        .sort()
+        .protect();
 
-    let sort_spec = UntypedDataSpecification::parse(&format!("map q: {sort_name};")).unwrap();
-    let expected_sort = lower_syntax_sort(&sort_spec.map_declarations[0].sort);
-
-    lowered.equations().iter().any(|eqn| {
+    lowered(text).equations().iter().any(|eqn| {
         eqn.variables()
             .into_iter()
             .any(|var| var.sort().protect() == expected_sort)
-            && eqn.lhs().to_string().contains("if(")
+            && eqn.lhs().to_string().starts_with("if(")
     })
 }
 
@@ -88,7 +79,7 @@ fn test_container_sort_gets_comparison_equations() {
     // type-check (the polymorphic scheme accepts any sort) but had no
     // equation to rewrite it with, since `list.mcrl2` defines its own
     // structural `==`/`<` but never a generic `if`.
-    assert!(has_comparison_equations_for("map f: List(Nat);", "List(Nat)"));
+    assert!(has_comparison_equations_for("map f: List(Nat);", "map q: List(Nat);"));
 }
 
 #[test]
@@ -97,7 +88,10 @@ fn test_struct_sort_gets_comparison_equations() {
     // A `struct` gets its own componentwise `==`/`<`/`<=` from
     // `structured_sort_equations`, but never `if` — that still has to
     // come from the generic scheme.
-    assert!(has_comparison_equations_for("sort D = struct c1 | c2; map f: D;", "D"));
+    assert!(has_comparison_equations_for(
+        "sort D = struct c1 | c2; map f: D;",
+        "sort D = struct c1 | c2; map q: D;"
+    ));
 }
 
 #[test]
@@ -107,7 +101,7 @@ fn test_unused_basic_sort_has_no_comparison_equations() {
     // a basic sort that never occurs in the specification gets no
     // comparison equations, even though its own sort/arithmetic
     // declarations are still unconditionally present.
-    assert!(!has_comparison_equations_for("map f: Bool;", "Real"));
+    assert!(!has_comparison_equations_for("map f: Bool;", "map q: Real;"));
 }
 
 #[test]
@@ -117,5 +111,126 @@ fn test_sort_inferred_only_from_a_literal_gets_comparison_equations() {
     // must catch a sort that is never spelled out anywhere in the
     // specification's own text — the comparison-operator counterpart of
     // the enumeration-literal container gap.
-    assert!(has_comparison_equations_for("map f: Bool; eqn f = (1 == 1);", "Pos"));
+    assert!(has_comparison_equations_for(
+        "map f: Bool; eqn f = (1 == 1);",
+        "map q: Pos;"
+    ));
+}
+
+/// The container constructors of the lowered specification of `text`, with their sorts.
+fn container_constructors(text: &str) -> Vec<String> {
+    let lowered = lowered(text);
+    let mut symbols: Vec<String> = lowered
+        .constructors()
+        .iter()
+        .chain(lowered.mappings())
+        .filter(|symbol| ["@fset_insert", "@fbag_cinsert", "@set", "@bag", "|>"].contains(&symbol.name().value()))
+        .map(|symbol| format!("{}: {}", symbol.name().value(), symbol.sort()))
+        .collect();
+    symbols.sort();
+    symbols.dedup();
+    symbols
+}
+
+/// A container sort pulls in exactly the containers it is defined in terms of, for its element
+/// sort, wherever in the specification it occurs.
+#[test]
+#[cfg_attr(miri, ignore)] // Test is too slow under miri
+fn test_containers_are_instantiated_with_their_dependencies() {
+    let fset = "@fset_insert: [Nat,FSet(Nat)] -> FSet(Nat)";
+    let set = "@set: [[Nat] -> Bool,FSet(Nat)] -> Set(Nat)";
+    let fbag = "@fbag_cinsert: [Nat,Nat,FBag(Nat)] -> FBag(Nat)";
+    let bag = "@bag: [[Nat] -> Nat,FBag(Nat)] -> Bag(Nat)";
+
+    assert!(container_constructors("map f: Bool;").is_empty());
+    assert_eq!(container_constructors("map f: Set(Nat);"), [fset, set]);
+    assert_eq!(container_constructors("map f: Bag(Nat);"), [bag, fbag, fset, set]);
+    assert_eq!(
+        container_constructors("map f: List(Set(Nat));"),
+        [fset, set, "|>: [Set(Nat),List(Set(Nat))] -> List(Set(Nat))"]
+    );
+    // A template instantiated with a user sort.
+    assert_eq!(
+        container_constructors("sort D = struct s; map f: List(D);"),
+        ["|>: [D,List(D)] -> List(D)"]
+    );
+    // A sort that only occurs on a quantifier.
+    assert_eq!(
+        container_constructors("map b: Bool; eqn b = forall l: List(Nat). l == [];"),
+        ["|>: [Nat,List(Nat)] -> List(Nat)"]
+    );
+    // A comprehension may denote a set or a bag of its element sort.
+    assert_eq!(
+        container_constructors("map b: Bool; eqn b = 1 in { n: Pos | n < 3 };"),
+        [
+            "@bag: [[Pos] -> Nat,FBag(Pos)] -> Bag(Pos)",
+            "@fbag_cinsert: [Pos,Nat,FBag(Pos)] -> FBag(Pos)",
+            "@fset_insert: [Pos,FSet(Pos)] -> FSet(Pos)",
+            "@set: [[Pos] -> Bool,FSet(Pos)] -> Set(Pos)",
+        ]
+    );
+}
+
+/// The template's binder sorts are instantiated like every other sort, so no equation refers to
+/// the template variable `S`.
+#[test]
+#[cfg_attr(miri, ignore)] // Test is too slow under miri
+fn test_template_binder_sorts_are_instantiated() {
+    let equations: Vec<String> = lowered("map f: Bag(Nat);")
+        .equations()
+        .iter()
+        .map(|equation| format!("{} = {}", equation.lhs(), equation.rhs()))
+        .collect();
+    assert!(
+        equations.iter().all(|equation| !equation.contains("SortId(S)")),
+        "{equations:#?}"
+    );
+
+    let set_equality = equations
+        .iter()
+        .find(|equation| equation.starts_with("==(@set(f, s), @set(g, t)) = "))
+        .expect("the set extensionality equation");
+    assert!(
+        set_equality.contains("Binder(Forall, [DataVarId(c, SortId(Nat))]"),
+        "{set_equality}"
+    );
+}
+
+/// The function-update operators take one index argument per domain sort.
+#[test]
+#[cfg_attr(miri, ignore)] // Test is too slow under miri
+fn test_function_update_follows_the_arity() {
+    for (text, sort, equation) in [
+        (
+            "map f: Nat -> Bool;",
+            "[[Nat] -> Bool,Nat,Bool] -> [Nat] -> Bool",
+            "@func_update(@f, @x0, @v) = @if_always_else(==(@f(@x0), @v), @f, @func_update_stable(@f, @x0, @v))",
+        ),
+        (
+            "map f: Nat # Bool -> Nat;",
+            "[[Nat,Bool] -> Nat,Nat,Bool,Nat] -> [Nat,Bool] -> Nat",
+            "@func_update(@f, @x0, @x1, @v) = @if_always_else(==(@f(@x0, @x1), @v), @f, @func_update_stable(@f, @x0, @x1, @v))",
+        ),
+        (
+            "map f: Nat # Bool # Nat -> Bool;",
+            "[[Nat,Bool,Nat] -> Bool,Nat,Bool,Nat,Bool] -> [Nat,Bool,Nat] -> Bool",
+            "@func_update(@f, @x0, @x1, @x2, @v) = @if_always_else(==(@f(@x0, @x1, @x2), @v), @f, @func_update_stable(@f, @x0, @x1, @x2, @v))",
+        ),
+    ] {
+        let lowered = lowered(text);
+        let sorts: Vec<String> = lowered
+            .mappings()
+            .iter()
+            .filter(|map| map.name().value() == "@func_update")
+            .map(|map| map.sort().to_string())
+            .collect();
+        assert_eq!(sorts, [sort], "{text}");
+        assert!(
+            lowered
+                .equations()
+                .iter()
+                .any(|e| format!("{} = {}", e.lhs(), e.rhs()) == equation),
+            "{text}: missing {equation}"
+        );
+    }
 }

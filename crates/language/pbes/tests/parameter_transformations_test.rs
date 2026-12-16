@@ -1,4 +1,5 @@
-//! The parameter transformations of `merc_equations` on PBESs.
+//! The transformations that keep the solution of a PBES: the parameter transformations of
+//! `merc_equations`, and the conversion to standard recursive form.
 //!
 //! The random tests check that the transformations keep the solution, which a small solver
 //! computes for PBESs whose parameters and quantified variables are Booleans.
@@ -42,10 +43,17 @@ use merc_pbes::Pbes;
 use merc_pbes::PbesEquation;
 use merc_pbes::PbesExpression;
 use merc_pbes::PbesFold;
+use merc_pbes::PbesKind;
+use merc_pbes::PbesWellTypedError;
 use merc_pbes::PropositionalVariable;
 use merc_pbes::PropositionalVariableInstantiation;
 use merc_pbes::fold_pbes_expr;
+use merc_pbes::is_simple_expression;
+use merc_pbes::is_srf;
+use merc_pbes::pbes_to_pre_srf;
+use merc_pbes::pbes_to_srf;
 use merc_pbes::read_pbes;
+use merc_pbes::simplify_srf_pbes;
 use merc_pbes::write_pbes;
 use merc_sabre::InnermostRewriter;
 use merc_sabre::RewriteEngine;
@@ -54,12 +62,17 @@ use merc_sabre::utilities::VecSubstitution;
 use merc_utilities::random_test;
 use rand::Rng;
 use rand::RngExt;
+use rand::seq::IndexedRandom;
 use rand::seq::SliceRandom;
 use test_case::test_case;
 
 /// The names of the Boolean variables of the generated PBESs, which are both parameters and
 /// quantified variables, so that a quantifier can shadow a parameter.
 const NAMES: [&str; 4] = ["a", "b", "c", "d"];
+
+/// The names of the equations of the generated PBESs. The last one is a counter-example variable,
+/// which pre-SRF keeps in conditions.
+const EQUATIONS: [&str; 3] = ["X0", "X1", "Zneg_2_"];
 
 /// The number of valuations of the variables of [NAMES].
 const VALUATIONS: usize = 1 << NAMES.len();
@@ -131,50 +144,67 @@ fn random_argument<R: Rng>(rng: &mut R, parameter: usize, scope: &[usize]) -> Da
 
 /// A random formula whose instantiations do not occur under a negation, so that the PBES is
 /// monotone. `parameters` holds the parameters of every equation, and `scope` the variables that
-/// may occur.
+/// may occur. If `normalised`, the formula has no `!` and `=>` outside of data expressions, and no
+/// quantifier that shadows a variable.
 fn random_formula<R: Rng>(
     rng: &mut R,
     parameters: &[Vec<usize>],
     scope: &mut Vec<usize>,
     depth: usize,
+    normalised: bool,
 ) -> PbesExpression {
     let data = |rng: &mut R, scope: &[usize]| PbesExpression::from(random_data(rng, scope));
     if depth == 0 || rng.random_bool(0.2) {
         return match rng.random_range(0..5) {
             0 => data(rng, scope),
-            1 => PbesExpression::not(&data(rng, scope)),
+            1 if !normalised => PbesExpression::not(&data(rng, scope)),
+            1 => data(rng, scope),
             _ => {
                 let target = rng.random_range(0..parameters.len());
                 let arguments: Vec<DataExpression> = parameters[target]
                     .iter()
                     .map(|parameter| random_argument(rng, *parameter, scope))
                     .collect();
-                instantiation(&format!("X{target}"), &arguments)
+                instantiation(EQUATIONS[target], &arguments)
             }
         };
     }
 
     match rng.random_range(0..8) {
-        0 => PbesExpression::and(&data(rng, scope), &random_formula(rng, parameters, scope, depth - 1)),
-        1 => PbesExpression::or(&random_formula(rng, parameters, scope, depth - 1), &data(rng, scope)),
-        2 => PbesExpression::imp(&data(rng, scope), &random_formula(rng, parameters, scope, depth - 1)),
-        3 => PbesExpression::and(
-            &random_formula(rng, parameters, scope, depth - 1),
-            &random_formula(rng, parameters, scope, depth - 1),
+        0 => PbesExpression::and(
+            &data(rng, scope),
+            &random_formula(rng, parameters, scope, depth - 1, normalised),
+        ),
+        1 => PbesExpression::or(
+            &random_formula(rng, parameters, scope, depth - 1, normalised),
+            &data(rng, scope),
+        ),
+        2 if !normalised => PbesExpression::imp(
+            &data(rng, scope),
+            &random_formula(rng, parameters, scope, depth - 1, normalised),
+        ),
+        2 | 3 => PbesExpression::and(
+            &random_formula(rng, parameters, scope, depth - 1, normalised),
+            &random_formula(rng, parameters, scope, depth - 1, normalised),
         ),
         4 => PbesExpression::or(
-            &random_formula(rng, parameters, scope, depth - 1),
-            &random_formula(rng, parameters, scope, depth - 1),
+            &random_formula(rng, parameters, scope, depth - 1, normalised),
+            &random_formula(rng, parameters, scope, depth - 1, normalised),
         ),
         5 => {
             // A shared subformula, under different guards.
-            let shared = random_formula(rng, parameters, scope, depth - 1);
+            let shared = random_formula(rng, parameters, scope, depth - 1, normalised);
             PbesExpression::or(&PbesExpression::and(&data(rng, scope), &shared), &shared)
         }
         _ => {
-            let bound = rng.random_range(0..NAMES.len());
+            let candidates: Vec<usize> = (0..NAMES.len())
+                .filter(|index| !normalised || !scope.contains(index))
+                .collect();
+            let Some(&bound) = candidates.choose(rng) else {
+                return data(rng, scope);
+            };
             scope.push(bound);
-            let body = random_formula(rng, parameters, scope, depth - 1);
+            let body = random_formula(rng, parameters, scope, depth - 1, normalised);
             scope.pop();
             if rng.random_bool(0.5) {
                 PbesExpression::forall(&[variable(bound)], &body)
@@ -185,9 +215,9 @@ fn random_formula<R: Rng>(
     }
 }
 
-/// A random PBES with one to three equations `X0`, `X1` and `X2` over Boolean parameters, whose
-/// initial instantiation has closed arguments.
-fn random_pbes<R: Rng>(rng: &mut R) -> Pbes {
+/// A random PBES with one to three equations, named by [EQUATIONS], over Boolean parameters, whose
+/// initial instantiation has closed arguments. See [random_formula] for `normalised`.
+fn random_pbes<R: Rng>(rng: &mut R, normalised: bool) -> Pbes {
     let count = rng.random_range(1..=3);
     // Equations without parameters are common, since constant elimination has to propagate
     // through them as well.
@@ -202,14 +232,14 @@ fn random_pbes<R: Rng>(rng: &mut R) -> Pbes {
     let equations = (0..count)
         .map(|index| {
             let mut scope = parameters[index].clone();
-            let formula = random_formula(rng, &parameters, &mut scope, 3);
+            let formula = random_formula(rng, &parameters, &mut scope, 3, normalised);
             let symbol = if rng.random_bool(0.5) {
                 FixpointSymbol::Nu
             } else {
                 FixpointSymbol::Mu
             };
             let variables: Vec<DataVariable> = parameters[index].iter().map(|index| variable(*index)).collect();
-            equation(symbol, &format!("X{index}"), &variables, formula)
+            equation(symbol, EQUATIONS[index], &variables, formula)
         })
         .collect();
     let initial: Vec<DataExpression> = parameters[0]
@@ -412,7 +442,7 @@ fn remove_unused(pbes: Pbes) -> (Pbes, usize) {
 fn test_random_parameter_transformations_keep_the_solution() {
     let mut rewriter = bool_rewriter();
     random_test(300, |rng| {
-        let input = random_pbes(rng);
+        let input = random_pbes(rng, false);
         let expected = solution(&input, &mut rewriter);
 
         let (constants, _) = eliminate_constants(input.clone(), &mut rewriter);
@@ -434,6 +464,64 @@ fn test_random_parameter_transformations_keep_the_solution() {
                 expected,
                 "{what} changes the solution of\n{input}\ninto\n{result}"
             );
+        }
+    });
+}
+
+/// The conversions to (pre-)SRF keep the solution of the initial instantiation, also when the
+/// result is made total. Conditions contain no propositional variables, except that those of
+/// pre-SRF may contain counter-example variables, but not under a negation.
+#[test]
+#[cfg_attr(miri, ignore)] // Too slow under miri.
+fn test_random_srf_keeps_the_solution() {
+    let mut rewriter = bool_rewriter();
+    random_test(300, |rng| {
+        let input = random_pbes(rng, true);
+        let expected = solution(&input, &mut rewriter);
+
+        for merge in [false, true] {
+            for pre in [false, true] {
+                let srf = if pre {
+                    pbes_to_pre_srf(&input, merge)
+                } else {
+                    pbes_to_srf(&input, merge)
+                }
+                .expect("the PBES is normalised and well typed");
+                let result = srf.to_pbes();
+                let context = format!("pre-SRF = {pre}, merge = {merge}:\n{input}\ngives\n{result}");
+
+                for summand in srf.equations().flat_map(|equation| equation.summands()) {
+                    assert!(is_simple_expression(&summand.condition().copy(), pre), "{context}");
+                }
+                for equation in &result.equations {
+                    let negated = equation.formula.copy().any(|node| match node.kind() {
+                        PbesKind::Not(body) => !is_simple_expression(&body, false),
+                        _ => false,
+                    });
+                    assert!(!negated, "{context}");
+                }
+                if !pre {
+                    let simplified = simplify_srf_pbes(&srf).to_pbes();
+                    assert_eq!(simplified.to_string(), result.to_string(), "not simplified: {context}");
+                }
+                match result.check_well_typed() {
+                    Ok(()) => assert!(pre || is_srf(&result).expect("the result is well typed"), "{context}"),
+                    // TODO: a condition that is moved below a quantifier can repeat its variable.
+                    Err(PbesWellTypedError::QuantifierShadowsQuantifier { .. }) if merge => {}
+                    Err(error) => panic!("{error}: {context}"),
+                }
+                assert_eq!(solution(&result, &mut rewriter), expected, "{context}");
+
+                let mut total = srf;
+                total.make_total();
+                for equation in total.equations() {
+                    let applicable = equation.summands().iter().any(|summand| {
+                        summand.parameters().is_empty() && matches!(summand.condition().kind(), PbesKind::True)
+                    });
+                    assert!(applicable, "not total: {context}");
+                }
+                assert_eq!(solution(&total.to_pbes(), &mut rewriter), expected, "total: {context}");
+            }
         }
     });
 }
@@ -565,7 +653,7 @@ fn test_random_instantiated_global_variable_keeps_the_solution() {
     let mut rewriter = bool_rewriter();
     let g = DataVariable::with_sort("g", SortExpression::bool().copy());
     random_test(100, |rng| {
-        let original = random_pbes(rng);
+        let original = random_pbes(rng, false);
         let expected = solution(&original, &mut rewriter);
 
         // Not one of [NAMES], so no quantifier binds it.

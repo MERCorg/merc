@@ -808,7 +808,10 @@ fn collect_system_sorts(sort: &SortExpression, out: &mut Vec<SortExpression>, mo
 /// function-update arity the specification actually needs on demand. So nothing here infers
 /// anything; the context is cloned only so that interning a substituted sort (the `resolve_sort`
 /// calls of `instantiate_system_equations`) does not mutate the context `data` still holds.
-#[cfg_attr(not(feature = "internal"), allow(dead_code))]
+#[cfg_attr(
+    not(feature = "internal"),
+    expect(dead_code, reason = "only the `internal` API uses it")
+)]
 pub fn instantiate_used_templates(data: &DataSpecification) -> (TypeCheckContext, UntypedDataSpecification) {
     let spec = data.data_specification();
     let context_sorts = data.context_sorts();
