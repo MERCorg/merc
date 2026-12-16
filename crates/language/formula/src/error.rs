@@ -49,10 +49,11 @@ pub enum ModalError {
         /// Every declared action name, regardless of arity.
         candidates: Vec<String>,
     },
-    #[error("no overload of '{name}' accepts these arguments")]
+    #[error("no overload of '{name}' accepts these arguments (first overload: {cause})")]
     NoMatchingOverload {
         name: String,
         span: Span,
+        /// Why the first overload that was tried does not accept the arguments.
         #[source]
         cause: Box<ModalError>,
     },
