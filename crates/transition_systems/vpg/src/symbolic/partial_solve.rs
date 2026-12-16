@@ -1,20 +1,16 @@
 use std::ops::ControlFlow;
 
 use merc_symbolic::LddBackend;
-use merc_symbolic::merge;
 use merc_utilities::MercError;
 
+use crate::ExtendedParityGame;
+use crate::LayeredStrategy;
 use crate::Player;
 use crate::symbolic::AttractorProgress;
 use crate::symbolic::RecursionProgress;
 use crate::symbolic::SymbolicParityGame;
 use crate::symbolic::SymbolicSolution;
-use crate::symbolic::symbolic_zielonka::ExtendedParityGame;
-use crate::symbolic::symbolic_zielonka::empty_set;
-use crate::symbolic::symbolic_zielonka::empty_strategy_pair;
 use crate::symbolic::symbolic_zielonka::includes;
-use crate::symbolic::symbolic_zielonka::total_graph_with_early_exit;
-use crate::symbolic::symbolic_zielonka::zielonka;
 
 /// Which of two equivalent ways [`detect_solitair_cycles`]/[`detect_forced_cycles`]/
 /// [`detect_fatal_attractors`] (and their `_within_safe_vertices` counterparts) stay sound against
@@ -57,6 +53,11 @@ impl<B: LddBackend> SafetyMode<B> {
 /// Extends `partial_solution` rather than replacing it, and returns early once
 /// `epg.initial_vertex` is resolved; sound but not necessarily complete, so a real subset of
 /// `epg.game.vertices()` going unresolved is expected, not a bug.
+///
+/// # Panics
+///
+/// When `partial_solution` tracks a strategy and `epg.game` does not compute one, or the other way
+/// around.
 pub fn partial_solve<B: LddBackend>(
     epg: &ExtendedParityGame<B>,
     incomplete: &B::Ldd,
@@ -64,12 +65,13 @@ pub fn partial_solve<B: LddBackend>(
     recursion_progress: &RecursionProgress,
     attractor_progress: &AttractorProgress,
 ) -> Result<SymbolicSolution<B>, MercError> {
+    assert_tracks_strategy(&epg.game, &partial_solution);
     let SymbolicSolution {
         mut winning,
         mut strategy,
     } = partial_solution;
 
-    let total = match total_graph_with_early_exit(epg, incomplete, &mut winning, &mut strategy, attractor_progress)? {
+    let total = match epg.total_graph_with_early_exit(incomplete, &mut winning, &mut strategy, attractor_progress)? {
         ControlFlow::Break(solution) => return Ok(solution),
         ControlFlow::Continue(total) => total,
     };
@@ -77,39 +79,24 @@ pub fn partial_solve<B: LddBackend>(
     let m = game.manager();
 
     let safe_even = game.safe_vertices(Player::Even, &total, incomplete, attractor_progress)?;
-    let mut solution0 = zielonka(game, &safe_even, recursion_progress, attractor_progress)?;
+    let mut solution0 = game.zielonka(&safe_even, recursion_progress, attractor_progress)?;
     solution0.winning[0] = m.union(&solution0.winning[0], &winning[0])?;
-    if game.compute_strategy() {
-        let updated = m.union(
-            solution0.strategy[0].as_ref().expect("compute_strategy is set"),
-            strategy[0].as_ref().expect("compute_strategy is set"),
-        )?;
-        solution0.strategy[0] = Some(updated);
-    }
+    let [even_strategy, odd_strategy] = strategy;
+    LayeredStrategy::append_pair(&mut solution0.strategy, [even_strategy, None]);
 
     if includes(m, &solution0.winning[0], &epg.initial_vertex)? {
         solution0.winning[1] = winning[1].clone();
-        if game.compute_strategy() {
-            solution0.strategy[1] = strategy[1].clone();
-        }
+        solution0.strategy[1] = odd_strategy;
         return Ok(solution0);
     }
 
     let safe_odd = game.safe_vertices(Player::Odd, &total, incomplete, attractor_progress)?;
-    let mut solution1 = zielonka(game, &safe_odd, recursion_progress, attractor_progress)?;
+    let mut solution1 = game.zielonka(&safe_odd, recursion_progress, attractor_progress)?;
     solution1.winning[1] = m.union(&solution1.winning[1], &winning[1])?;
-    if game.compute_strategy() {
-        let updated = m.union(
-            solution1.strategy[1].as_ref().expect("compute_strategy is set"),
-            strategy[1].as_ref().expect("compute_strategy is set"),
-        )?;
-        solution1.strategy[1] = Some(updated);
-    }
+    LayeredStrategy::append_pair(&mut solution1.strategy, [None, odd_strategy]);
 
     solution1.winning[0] = solution0.winning[0].clone();
-    if game.compute_strategy() {
-        solution1.strategy[0] = solution0.strategy[0].clone();
-    }
+    solution1.strategy[0] = solution0.strategy[0].take();
 
     Ok(solution1)
 }
@@ -121,6 +108,11 @@ pub fn partial_solve<B: LddBackend>(
 /// Folds `incomplete` directly into every attractor call — see
 /// [`detect_solitair_cycles_within_safe_vertices`] for the variant that instead restricts the
 /// whole search up front to the safe vertices of each player.
+///
+/// # Panics
+///
+/// When `partial_solution` tracks a strategy and `epg.game` does not compute one, or the other way
+/// around.
 pub fn detect_solitair_cycles<B: LddBackend>(
     epg: &ExtendedParityGame<B>,
     incomplete: &B::Ldd,
@@ -151,12 +143,13 @@ fn detect_solitair_cycles_impl<B: LddBackend>(
     partial_solution: SymbolicSolution<B>,
     attractor_progress: &AttractorProgress,
 ) -> Result<SymbolicSolution<B>, MercError> {
+    assert_tracks_strategy(&epg.game, &partial_solution);
     let SymbolicSolution {
         mut winning,
         mut strategy,
     } = partial_solution;
 
-    let total = match total_graph_with_early_exit(epg, incomplete, &mut winning, &mut strategy, attractor_progress)? {
+    let total = match epg.total_graph_with_early_exit(incomplete, &mut winning, &mut strategy, attractor_progress)? {
         ControlFlow::Break(solution) => return Ok(solution),
         ControlFlow::Continue(total) => total,
     };
@@ -170,7 +163,7 @@ fn detect_solitair_cycles_impl<B: LddBackend>(
     for alpha in [Player::Even, Player::Odd] {
         let i = alpha.to_index();
 
-        let mut u = empty_set(game)?;
+        let mut u = m.empty_set();
         let mut u_next = m.intersection(&parity[i], &vplayer[i])?;
         if let SafetyMode::Restricted(safe) = &mode {
             u_next = m.intersection(&u_next, &safe[i])?;
@@ -206,6 +199,11 @@ fn detect_solitair_cycles_impl<B: LddBackend>(
 /// Folds `incomplete` directly into every attractor/control-predecessor call — see
 /// [`detect_forced_cycles_within_safe_vertices`] for the variant that instead restricts the whole
 /// search up front to the safe vertices of each player.
+///
+/// # Panics
+///
+/// When `partial_solution` tracks a strategy and `epg.game` does not compute one, or the other way
+/// around.
 pub fn detect_forced_cycles<B: LddBackend>(
     epg: &ExtendedParityGame<B>,
     incomplete: &B::Ldd,
@@ -235,12 +233,13 @@ fn detect_forced_cycles_impl<B: LddBackend>(
     partial_solution: SymbolicSolution<B>,
     attractor_progress: &AttractorProgress,
 ) -> Result<SymbolicSolution<B>, MercError> {
+    assert_tracks_strategy(&epg.game, &partial_solution);
     let SymbolicSolution {
         mut winning,
         mut strategy,
     } = partial_solution;
 
-    let total = match total_graph_with_early_exit(epg, incomplete, &mut winning, &mut strategy, attractor_progress)? {
+    let total = match epg.total_graph_with_early_exit(incomplete, &mut winning, &mut strategy, attractor_progress)? {
         ControlFlow::Break(solution) => return Ok(solution),
         ControlFlow::Continue(total) => total,
     };
@@ -254,7 +253,7 @@ fn detect_forced_cycles_impl<B: LddBackend>(
     for alpha in [Player::Even, Player::Odd] {
         let i = alpha.to_index();
 
-        let mut u = empty_set(game)?;
+        let mut u = m.empty_set();
         let mut u_next = parity[i].clone();
         if let SafetyMode::Restricted(safe) = &mode {
             u_next = m.intersection(&u_next, &safe[i])?;
@@ -291,8 +290,8 @@ fn detect_forced_cycles_impl<B: LddBackend>(
     Ok(SymbolicSolution { winning, strategy })
 }
 
-/// Records `U` as won, with an overapproximate `merge(U, U)` strategy and
-/// extends `winning`/`strategy` with the attractor into `U`.
+/// Records `U` as won, with the strategy piece `[U, U]` (every vertex of `alpha` in `U` has an
+/// edge staying in `U`), and extends `winning`/`strategy` with the attractor into `U`.
 ///
 /// Shared by [`detect_solitair_cycles_impl`] and [`detect_forced_cycles_impl`],
 /// which differ only in how they compute `u`, not in what happens once they
@@ -307,27 +306,21 @@ fn accept_cycle<B: LddBackend>(
     mode: &SafetyMode<B>,
     incomplete: &B::Ldd,
     winning: &mut [B::Ldd; 2],
-    strategy: &mut [Option<B::Ldd>; 2],
+    strategy: &mut [Option<LayeredStrategy<B>>; 2],
     attractor_progress: &AttractorProgress,
 ) -> Result<(), MercError> {
     let i = alpha.to_index();
     let m = game.manager();
 
-    if game.compute_strategy() {
-        let extra = merge(game.manager(), u, u)?;
-        let existing = strategy[i].take().expect("compute_strategy is set");
-        strategy[i] = Some(m.union(&existing, &extra)?);
-    }
-
-    let (attracted, attr_strategy) = match mode {
-        SafetyMode::Safe => game.attractor(alpha, u, total, vplayer, Some(incomplete), None, attractor_progress)?,
-        SafetyMode::Restricted(safe) => game.attractor(alpha, u, &safe[i], vplayer, None, None, attractor_progress)?,
+    let (attracted, attr_layers) = match mode {
+        SafetyMode::Safe => game.attractor(alpha, u, total, vplayer, Some(incomplete), attractor_progress)?,
+        SafetyMode::Restricted(safe) => game.attractor(alpha, u, &safe[i], vplayer, None, attractor_progress)?,
     };
 
     winning[i] = m.union(&winning[i], &attracted)?;
-    if game.compute_strategy() {
-        let existing = strategy[i].take().expect("compute_strategy is set");
-        strategy[i] = Some(m.union(&existing, &attr_strategy.expect("compute_strategy is set"))?);
+    if let Some(strategy) = &mut strategy[i] {
+        strategy.allow_moves(u.clone(), u.clone());
+        strategy.push_attractor(attr_layers.expect("compute_strategy is set"));
     }
 
     Ok(())
@@ -337,44 +330,50 @@ fn accept_cycle<B: LddBackend>(
 /// priority-`c` vertices that `alpha = Player::from_priority(c)` can force play
 /// to always return to — winning `alpha` the whole attractor into that set.
 ///
-/// This operation does not yield a strategy; it only updates the winning sets.
+/// Extends `partial_solution` rather than replacing it. When the game computes strategies, a
+/// fatal attractor `Z ⊇ X` adds the layers of the monotone attractor `[X, M₁, …]`, which keep play
+/// returning to `X` through priorities at most `c`, and the layers of the attractor into `Z`. A
+/// vertex that `alpha` had already won keeps its earlier moves: it is left out of the layers after
+/// the first, so every play only moves into regions claimed earlier and eventually stays in one.
 ///
-/// `w0`/`w1` seed the winning sets.
+/// # Panics
+///
+/// When `partial_solution` tracks a strategy and `epg.game` does not compute one, or the other way
+/// around.
 pub fn detect_fatal_attractors<B: LddBackend>(
     epg: &ExtendedParityGame<B>,
     incomplete: &B::Ldd,
-    w0: &B::Ldd,
-    w1: &B::Ldd,
+    partial_solution: SymbolicSolution<B>,
     attractor_progress: &AttractorProgress,
-) -> Result<[B::Ldd; 2], MercError> {
-    detect_fatal_attractors_impl(epg, incomplete, false, w0, w1, attractor_progress)
+) -> Result<SymbolicSolution<B>, MercError> {
+    detect_fatal_attractors_impl(epg, incomplete, false, partial_solution, attractor_progress)
 }
 
 /// Like [`detect_fatal_attractors`], but restricted to safe vertices.
 pub fn detect_fatal_attractors_within_safe_vertices<B: LddBackend>(
     epg: &ExtendedParityGame<B>,
     incomplete: &B::Ldd,
-    w0: &B::Ldd,
-    w1: &B::Ldd,
+    partial_solution: SymbolicSolution<B>,
     attractor_progress: &AttractorProgress,
-) -> Result<[B::Ldd; 2], MercError> {
-    detect_fatal_attractors_impl(epg, incomplete, true, w0, w1, attractor_progress)
+) -> Result<SymbolicSolution<B>, MercError> {
+    detect_fatal_attractors_impl(epg, incomplete, true, partial_solution, attractor_progress)
 }
 
-#[allow(clippy::too_many_arguments)]
 fn detect_fatal_attractors_impl<B: LddBackend>(
     epg: &ExtendedParityGame<B>,
     incomplete: &B::Ldd,
     restrict_to_safe_vertices: bool,
-    w0: &B::Ldd,
-    w1: &B::Ldd,
+    partial_solution: SymbolicSolution<B>,
     attractor_progress: &AttractorProgress,
-) -> Result<[B::Ldd; 2], MercError> {
-    let mut winning = [w0.clone(), w1.clone()];
-    let mut strategy = empty_strategy_pair(&epg.game)?;
+) -> Result<SymbolicSolution<B>, MercError> {
+    assert_tracks_strategy(&epg.game, &partial_solution);
+    let SymbolicSolution {
+        mut winning,
+        mut strategy,
+    } = partial_solution;
 
-    let total = match total_graph_with_early_exit(epg, incomplete, &mut winning, &mut strategy, attractor_progress)? {
-        ControlFlow::Break(solution) => return Ok(solution.winning),
+    let total = match epg.total_graph_with_early_exit(incomplete, &mut winning, &mut strategy, attractor_progress)? {
+        ControlFlow::Break(solution) => return Ok(solution),
         ControlFlow::Continue(total) => total,
     };
     let game = &epg.game;
@@ -395,11 +394,11 @@ fn detect_fatal_attractors_impl<B: LddBackend>(
         // Restricting the seed to `search_space` up front saves a wasted
         // `monotone_attractor` fixpoint.
         let mut x = m.intersection(block, search_space)?;
-        let mut y = empty_set(game)?;
+        let mut y = m.empty_set();
 
         while !m.is_empty(&x) && x != y {
             y = x.clone();
-            let z = game.monotone_attractor(
+            let (z, monotone_layers) = game.monotone_attractor(
                 &x,
                 alpha,
                 priority,
@@ -410,14 +409,21 @@ fn detect_fatal_attractors_impl<B: LddBackend>(
             )?;
 
             if includes(m, &z, &x)? {
-                let (attracted, _) = match &mode {
+                let (attracted, attractor_layers) = match &mode {
                     SafetyMode::Safe => {
-                        game.attractor(alpha, &z, &total, &vplayer, Some(incomplete), None, attractor_progress)?
+                        game.attractor(alpha, &z, &total, &vplayer, Some(incomplete), attractor_progress)?
                     }
                     SafetyMode::Restricted(_) => {
-                        game.attractor(alpha, &z, search_space, &vplayer, None, None, attractor_progress)?
+                        game.attractor(alpha, &z, search_space, &vplayer, None, attractor_progress)?
                     }
                 };
+
+                if let Some(strategy) = &mut strategy[i] {
+                    for layers in [monotone_layers, attractor_layers] {
+                        let layers = layers.expect("compute_strategy is set");
+                        strategy.push_attractor(layers.without_sources(m, &winning[i])?);
+                    }
+                }
                 winning[i] = m.union(&winning[i], &attracted)?;
                 break;
             }
@@ -425,5 +431,17 @@ fn detect_fatal_attractors_impl<B: LddBackend>(
         }
     }
 
-    Ok(winning)
+    Ok(SymbolicSolution { winning, strategy })
+}
+
+/// Panics unless `solution` tracks a strategy for each player exactly when `game` computes one, the
+/// invariant of [`SymbolicSolution`] that the detectors rely on when they add their pieces.
+fn assert_tracks_strategy<B: LddBackend>(game: &SymbolicParityGame<B>, solution: &SymbolicSolution<B>) {
+    for strategy in &solution.strategy {
+        assert_eq!(
+            strategy.is_some(),
+            game.compute_strategy(),
+            "partial solving: the solution must track a strategy exactly when the game computes one"
+        );
+    }
 }

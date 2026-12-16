@@ -127,6 +127,109 @@ pub fn encode_parity_game<B: LddBackend, G: PG, R: Rng>(
     Ok((symbolic_game, all_vertices, cubes))
 }
 
+/// Builds a random total symbolic parity game whose transition groups are local, unlike those of
+/// [`encode_parity_game`], so that groups start below position 0.
+///
+/// # Details
+///
+/// The vertices are all vectors of `width` values below `domain`. Every position `i` has a group that
+/// reads and writes only `i`, moving each value to one or two random values, so every vertex has a
+/// successor. Every pair of positions `i, i + 1` has a group that reads `i` and changes `i + 1`, on
+/// random pairs of values. The owner and priority of a vertex are random per value at position 0.
+pub fn random_local_parity_game<B: LddBackend, R: Rng>(
+    manager: &B,
+    rng: &mut R,
+    width: usize,
+    domain: u32,
+    num_priorities: usize,
+    compute_strategy: bool,
+) -> Result<(SymbolicParityGame<B>, B::Ldd), MercError> {
+    assert!(width >= 1 && domain >= 1, "the game must have at least one vertex");
+    manager.reserve_levels(2 * width);
+
+    let mut vectors = vec![Vec::new()];
+    for _ in 0..width {
+        vectors = vectors
+            .into_iter()
+            .flat_map(|prefix: Vec<u32>| {
+                (0..domain).map(move |value| {
+                    let mut vector = prefix.clone();
+                    vector.push(value);
+                    vector
+                })
+            })
+            .collect();
+    }
+    let all_vertices = from_iter(manager, vectors.iter())?;
+
+    let mut groups = Vec::new();
+    let mut add_group =
+        |read: Vec<usize>, write: Vec<usize>, pairs: Vec<(Vec<u32>, Vec<u32>)>| -> Result<(), MercError> {
+            if pairs.is_empty() {
+                return Ok(());
+            }
+            let BackendRelationMeta {
+                meta,
+                read_positions,
+                write_positions,
+            } = manager.relation_meta(&read, &write)?;
+            let relation_vectors: Vec<Vec<u32>> = pairs
+                .iter()
+                .map(|(from, to)| {
+                    let mut vector = vec![0; read_positions.len() + write_positions.len()];
+                    for (i, &pos) in read_positions.iter().enumerate() {
+                        vector[pos] = from[i];
+                    }
+                    for (i, &pos) in write_positions.iter().enumerate() {
+                        vector[pos] = to[i];
+                    }
+                    vector
+                })
+                .collect();
+            groups.push(SylvanTransitionGroup::new(
+                from_iter(manager, relation_vectors.iter())?,
+                meta,
+                read.iter().map(|&i| i as u32).collect(),
+                write.iter().map(|&i| i as u32).collect(),
+            ));
+            Ok(())
+        };
+
+    for i in 0..width {
+        let mut pairs = Vec::new();
+        for value in 0..domain {
+            for _ in 0..rng.random_range(1..=2) {
+                pairs.push((vec![value], vec![rng.random_range(0..domain)]));
+            }
+        }
+        add_group(vec![i], vec![i], pairs)?;
+    }
+    for i in 0..width.saturating_sub(1) {
+        let mut pairs = Vec::new();
+        for first in 0..domain {
+            for second in 0..domain {
+                if rng.random_bool(0.3) {
+                    pairs.push((vec![first, second], vec![rng.random_range(0..domain)]));
+                }
+            }
+        }
+        add_group(vec![i, i + 1], vec![i + 1], pairs)?;
+    }
+
+    let blocks: Vec<(u32, Player, crate::Priority)> = (0..domain)
+        .map(|value| {
+            (
+                value,
+                Player::from_index(rng.random_range(0..2)),
+                crate::Priority::new(rng.random_range(0..num_priorities)),
+            )
+        })
+        .collect();
+    let game =
+        SymbolicParityGame::from_block_index(manager, &groups, all_vertices.clone(), 0, &blocks, compute_strategy)?;
+    Ok((game, all_vertices))
+}
+
 /// Returns the smallest `k` such that `radix^k >= num_of_vertices` (and at least 1).
 fn num_of_vertices_to_width(num_of_vertices: usize, radix: u32) -> usize {
     let mut k = 1;
