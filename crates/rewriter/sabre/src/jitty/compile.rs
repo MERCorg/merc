@@ -25,6 +25,7 @@ use crate::rewrite_machine::TermStackId;
 use crate::rewrite_machine::TermStacks;
 use crate::set_automaton::SetAutomaton;
 use crate::set_automaton::is_supported_rule_with;
+use crate::set_automaton::remove_rules_with_conflicting_arities;
 use crate::utilities::DataPosition;
 use crate::utilities::Replacement;
 use crate::utilities::TermStack;
@@ -96,12 +97,15 @@ impl Strategies {
         spec: &RewriteSpecification,
         term_stacks: &RefCell<TermStacks<LazyHook>>,
     ) -> (SetAutomaton<Annotation>, Strategies) {
-        let rules: Vec<Rule> = spec
+        let mut rules: Vec<Rule> = spec
             .rewrite_rules()
             .iter()
             .filter(|rule| is_supported_rule_with(rule, true))
             .cloned()
             .collect();
+        // The rules are divided over several automata, each of which only sees the conflicts among
+        // its own rules.
+        remove_rules_with_conflicting_arities(spec, &mut rules);
         let lazy = lazy_strategies(spec, &rules);
         let symbols = lazy_symbols(&lazy);
 

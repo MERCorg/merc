@@ -1,4 +1,4 @@
-//! Tests that the three rewrite engines compute the same, correct normal forms: for rules whose
+//! Tests that the rewrite engines compute the same, correct normal forms: for rules whose
 //! delayed equivalence or condition checks fail, for symbols without rules, for rules that are not
 //! supported, and on random terms.
 
@@ -16,6 +16,7 @@ use merc_data::DataWhrDecl;
 use merc_data::to_untyped_data_expression;
 use merc_sabre::Condition;
 use merc_sabre::InnermostRewriter;
+use merc_sabre::JittyRewriter;
 use merc_sabre::NaiveRewriter;
 use merc_sabre::RewriteEngine;
 use merc_sabre::RewriteSpecification;
@@ -38,6 +39,9 @@ fn assert_all_engines(spec: &RewriteSpecification, input: &str, expected: &str) 
 
     let mut inner = InnermostRewriter::new(spec);
     assert_eq!(inner.rewrite(&input), expected, "InnermostRewriter result mismatch");
+
+    let mut jitty = JittyRewriter::new(spec);
+    assert_eq!(jitty.rewrite(&input), expected, "JittyRewriter result mismatch");
 
     let mut naive = NaiveRewriter::new(spec);
     assert_eq!(naive.rewrite(&input), expected, "NaiveRewriter result mismatch");
@@ -131,6 +135,20 @@ fn test_symbol_with_two_arities_disables_only_its_rules() {
     assert_all_engines(&spec, "h(a)", "d");
 }
 
+/// As [test_symbol_with_two_arities_disables_only_its_rules], for rules of different head symbols,
+/// one of which rewrites its second argument only when the rule does not apply.
+#[test]
+fn test_symbol_with_two_arities_in_rules_of_different_symbols() {
+    let spec = RewriteSpecification::new(vec![
+        create_rewrite_rule("k(f, x)", "x", &["x"]).unwrap(),
+        create_rewrite_rule("g(f(x))", "b", &["x"]).unwrap(),
+        create_rewrite_rule("h(a)", "d", &[]).unwrap(),
+    ]);
+
+    assert_all_engines(&spec, "k(f, h(a))", "k(f, d)");
+    assert_all_engines(&spec, "g(f(h(a)))", "g(f(d))");
+}
+
 /// A rule with a variable that has no value after matching, or with a where clause or lambda in its
 /// right-hand side, is not supported. The engines do not apply it, but still use the other rules.
 #[test]
@@ -163,9 +181,9 @@ fn test_unsupported_rules_are_not_applied() {
     }
 }
 
-/// Only the innermost rewriter applies a rule with a quantifier in its right-hand side.
+/// Only the innermost and jitty rewriters apply a rule with a quantifier in its right-hand side.
 #[test]
-fn test_quantifier_in_right_hand_side_is_only_applied_by_innermost() {
+fn test_quantifier_in_right_hand_side_is_only_applied_by_innermost_and_jitty() {
     let variables = ["x", "y"];
     let y = DataVariable::new("y");
     let exists = |body: &str| -> DataExpression {
@@ -177,6 +195,7 @@ fn test_quantifier_in_right_hand_side_is_only_applied_by_innermost() {
     let spec = RewriteSpecification::new(vec![rule, create_rewrite_rule("h(x)", "x", &["x"]).unwrap()]);
     let input = term("f(h(a))", &[]);
     assert_eq!(InnermostRewriter::new(&spec).rewrite(&input), exists("p(a, y)"));
+    assert_eq!(JittyRewriter::new(&spec).rewrite(&input), exists("p(a, y)"));
     assert_eq!(SabreRewriter::new(&spec).rewrite(&input), term("f(a)", &[]));
     assert_eq!(NaiveRewriter::new(&spec).rewrite(&input), term("f(a)", &[]));
 }
@@ -298,6 +317,7 @@ fn test_engines_rewrite_arithmetic() {
 fn test_random_engines_agree_with_innermost() {
     let spec = arithmetic_spec();
     let mut inner = InnermostRewriter::new(&spec);
+    let mut jitty = JittyRewriter::new(&spec);
     let mut sabre = SabreRewriter::new(&spec);
     let mut naive = NaiveRewriter::new(&spec);
 
@@ -305,6 +325,7 @@ fn test_random_engines_agree_with_innermost() {
         let input = term(&random_term(rng, 3), &[]);
         let expected = inner.rewrite(&input);
 
+        assert_eq!(jitty.rewrite(&input), expected, "jitty on {input}");
         assert_eq!(sabre.rewrite(&input), expected, "sabre on {input}");
         assert_eq!(naive.rewrite(&input), expected, "naive on {input}");
     });

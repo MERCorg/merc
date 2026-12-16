@@ -1,8 +1,8 @@
 #![forbid(unsafe_code)]
 
+use merc_data::DataExpressionKind;
 use merc_data::DataExpressionRef;
 use merc_data::DataFunctionSymbolRef;
-use merc_data::is_data_machine_number;
 
 use crate::set_automaton::machine_number_symbol;
 use crate::utilities::DataPosition;
@@ -42,20 +42,24 @@ impl<'a> Subject<'a> {
     }
 
     /// Returns the operation id of the function symbol at `position` as the set automaton sees
-    /// it, or `None` for a variable. A machine number has no function symbol, so it is seen as
-    /// the stand-in symbol that the automaton reserves for them.
-    pub fn operation_at(&self, position: &DataPosition) -> Option<usize> {
-        if let Subject::Arguments(symbol, _) = self
+    /// it, and its number of arguments there, or `None` for a term without a head symbol, such as
+    /// a variable. A machine number has no function symbol, so it is seen as the stand-in symbol
+    /// that the automaton reserves for them.
+    pub fn operation_at(&self, position: &DataPosition) -> Option<(usize, usize)> {
+        if let Subject::Arguments(symbol, arguments) = self
             && position.is_empty()
         {
-            return Some(symbol.operation_id());
+            return Some((symbol.operation_id(), arguments.len()));
         }
 
         let term = self.get_data_position(position);
-        if is_data_machine_number(&term) {
-            Some(machine_number_symbol().operation_id())
-        } else {
-            Some(term.try_data_function_symbol()?.operation_id())
+        match term.kind() {
+            DataExpressionKind::Application(_) | DataExpressionKind::FunctionSymbol(_) => Some((
+                term.try_data_function_symbol()?.operation_id(),
+                term.data_arguments().len(),
+            )),
+            DataExpressionKind::MachineNumber(_) => Some((machine_number_symbol().operation_id(), 0)),
+            _ => None,
         }
     }
 }

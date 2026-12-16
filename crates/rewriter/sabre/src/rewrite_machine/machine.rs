@@ -328,8 +328,6 @@ impl<E: Enumerator, S: Scheduler> RewriteContext<'_, E, S> {
 ///       variables of the rule, and their values are the normal forms of the matched subterms,
 ///       which are rewritten like any other argument first. These are already substituted, so
 ///       its body is rewritten under the values instead of `sigma`.
-///
-/// See [binders in right-hand sides](https://mercorg.github.io/merc-website/developer/rewriting/quantifiers/#binders-in-right-hand-sides).
 fn rewrite_aux<Sigma: RewriteSubstitution, E: Enumerator, S: Scheduler>(
     context: &mut RewriteContext<'_, E, S>,
     input_term: &DataExpression,
@@ -786,12 +784,20 @@ fn walk<'a>(
             metrics.symbol_compared();
         }
 
-        // A variable at the position of the label matches no pattern.
         let Some(transition) = subject
             .operation_at(state.label())
-            .and_then(|operation| automaton.get_transition(cursor.state, operation))
+            .and_then(|(operation, arity)| automaton.get_transition_with_arity(cursor.state, operation, arity))
         else {
-            return Walk::Done(None);
+            // No rule has this symbol here, or the label holds a variable: only the match goals
+            // that do not inspect the label remain.
+            let Some((_, destination)) = automaton.fallback_destinations(cursor.state).first() else {
+                return Walk::Done(None);
+            };
+            cursor = Cursor {
+                state: *destination,
+                announcement: 0,
+            };
+            continue;
         };
 
         // The very first transition observes the redex's own head symbol (state 0's label is

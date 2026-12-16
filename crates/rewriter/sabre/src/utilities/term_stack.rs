@@ -19,7 +19,6 @@ use merc_data::free_variables;
 use merc_data::is_data_variable;
 
 use crate::Rule;
-use crate::set_automaton::free_variables;
 use crate::subject::Subject;
 
 use super::DataPosition;
@@ -224,7 +223,7 @@ impl<H> TermStack<H> {
                         // Closing the binder over its free variables records which variables
                         // the values are for, so they need not be computed again for every
                         // instance.
-                        let free: Vec<DataVariable> = free_variables(&term).collect();
+                        let free = free_variables(&term);
                         let template = DataAbstraction::new(BinderType::Lambda, &free, term.clone());
                         let arity = free.len();
                         for variable in free {
@@ -338,6 +337,7 @@ mod tests {
     use merc_data::DataWhereClause;
     use merc_data::DataWhrDecl;
     use merc_data::is_data_application;
+    use merc_utilities::random_test;
     use merc_utilities::test_logger;
     use rand::Rng;
     use rand::RngExt;
@@ -345,6 +345,7 @@ mod tests {
     use crate::Rule;
     use crate::test_utility::create_rewrite_rule;
     use crate::utilities::DataPosition;
+    use crate::utilities::DataPositionIndexed;
     use crate::utilities::Instruction;
     use crate::utilities::Replacement;
     use crate::utilities::TermStack;
@@ -458,9 +459,9 @@ mod tests {
     }
 
     #[test]
-    fn test_create_varmap() {
-        let t = DataExpression::from_string_untyped("f(x,x)", &AHashSet::from([String::from("x")])).unwrap();
-        let x = DataVariable::new("x");
+    fn test_create_var_map_points_at_each_variable() {
+        let variables = ["x", "y"];
+        let t = term("f(x, g(y, x))", &variables);
 
         let map = create_var_map(&t);
 
@@ -523,7 +524,7 @@ mod tests {
                 );
             }
 
-            let stack = TermStack::new(&Rule::new(lhs.clone(), rhs.clone()));
+            let stack = TermStack::from_rule(&Rule::new(lhs.clone(), rhs.clone()));
             assert_eq!(
                 stack.evaluate(&apply_substitution(&lhs, &sigma)),
                 apply_substitution(&rhs, &sigma),

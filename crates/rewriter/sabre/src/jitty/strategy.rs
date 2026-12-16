@@ -9,11 +9,11 @@ use merc_data::DataExpressionKind;
 use merc_data::DataExpressionRef;
 use merc_data::DataFunctionSymbolRef;
 use merc_data::DataVariableRef;
-use merc_data::visit_data_expr;
+use merc_data::free_variables;
 use merc_utilities::Step;
+use merc_utilities::TermTraverse;
 
 use crate::Rule;
-use crate::set_automaton::free_variables;
 use crate::utilities::DataPosition;
 
 /// A set of argument indices of a function symbol, with one bit per argument.
@@ -183,7 +183,11 @@ pub(crate) fn needed_arguments(rule: &Rule, arity: usize) -> ArgumentSet {
     let condition_variables: Vec<_> = rule
         .conditions
         .iter()
-        .flat_map(|condition| free_variables(&condition.lhs).chain(free_variables(&condition.rhs)))
+        .flat_map(|condition| {
+            free_variables(&condition.lhs)
+                .into_iter()
+                .chain(free_variables(&condition.rhs))
+        })
         .collect();
 
     for (index, argument) in lhs.data_arguments().enumerate().take(arity) {
@@ -221,8 +225,8 @@ impl Occurrences {
         let mut occurrences = Occurrences::default();
 
         // The context is whether the node is inside a binder.
-        let _: Option<()> = visit_data_expr(term, false, |expr, in_binder| match expr.kind() {
-            DataExpressionKind::Variable(occurrence) if occurrence == *variable => {
+        let _: Option<()> = term.copy().visit_with(false, |_expr, kind, in_binder| match kind {
+            DataExpressionKind::Variable(occurrence) if occurrence.copy() == *variable => {
                 occurrences.total += 1;
                 occurrences.under_binder |= in_binder;
                 if occurrences.total > 1 {
