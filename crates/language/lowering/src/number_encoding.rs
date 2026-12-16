@@ -5,7 +5,6 @@ use merc_data::DataExpression;
 use merc_data::DataExpressionKind;
 use merc_data::DataExpressionRef;
 use merc_typecheck::NumberEncoding;
-use merc_utilities::Step;
 use merc_utilities::TermTraverse;
 
 use crate::system_symbols::C_DUB;
@@ -23,21 +22,17 @@ where
     I: IntoIterator<Item = DataExpression>,
 {
     let expressions: Vec<DataExpression> = expressions.into_iter().collect();
-    // Terms are maximally shared, so a subexpression that was seen before is pruned.
     let mut visited: HashSet<DataExpressionRef<'_>> = HashSet::new();
 
     for expression in &expressions {
-        let binary = expression.copy().visit_with((), |expr, _kind, context| {
-            if !visited.insert(expr.copy()) {
-                return ControlFlow::Continue(Step::Prune);
-            }
-            // The visit does not visit the head of an application, which is the function symbol
-            // of a number constructor, so the head is checked here.
+        let binary = expression.copy().visit_distinct(&mut visited, |expr, _kind| {
+            // The visit does not visit the function symbol that an application applies, such as a
+            // number constructor, so the head is checked here.
             match expr.data_head().kind() {
                 DataExpressionKind::FunctionSymbol(symbol) if matches!(symbol.name().value(), C_DUB | C_NAT) => {
                     ControlFlow::Break(())
                 }
-                _ => ControlFlow::Continue(Step::Into(context)),
+                _ => ControlFlow::Continue(()),
             }
         });
         if binary.is_some() {

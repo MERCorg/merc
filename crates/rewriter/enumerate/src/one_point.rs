@@ -1,5 +1,6 @@
 #![forbid(unsafe_code)]
 
+use std::collections::HashSet;
 use std::ops::ControlFlow;
 
 use merc_data::BoolConnective;
@@ -12,7 +13,6 @@ use merc_sabre::RewriteEngine;
 use merc_sabre::utilities::VecSubstitution;
 use merc_utilities::ChainIter;
 use merc_utilities::ChainStack;
-use merc_utilities::Step;
 use merc_utilities::TermTraverse;
 
 use crate::QuantifierKind;
@@ -155,13 +155,13 @@ fn find_one_point_equation<'a>(
 /// Returns whether `term` mentions any variable in `vars`.
 fn mentions_any(term: &DataExpressionRef<'_>, vars: &[DataVariable]) -> bool {
     term.copy()
-        .visit_with((), |_expr, kind, context| {
+        .visit_distinct(&mut HashSet::new(), |_expr, kind| {
             if let DataExpressionKind::Variable(variable) = kind
                 && vars.iter().any(|v| v.copy() == *variable)
             {
                 return ControlFlow::Break(());
             }
-            ControlFlow::Continue(Step::Into(context))
+            ControlFlow::Continue(())
         })
         .is_some()
 }

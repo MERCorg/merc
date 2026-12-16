@@ -6,7 +6,6 @@ use merc_data::DataExpression;
 use merc_data::DataVariable;
 use merc_data::Mcrl2DataSpecification;
 use merc_utilities::MercError;
-use merc_utilities::Step;
 use merc_utilities::TermTraverse;
 
 use crate::FixpointSymbol;
@@ -72,10 +71,7 @@ impl Pbes {
         let mut visited = HashSet::new();
         for equation in &self.equations {
             expressions.extend(equation.variable.parameters().iter().map(DataExpression::from));
-            let _: Option<()> = equation.formula.copy().visit_with((), |expr, kind, ()| {
-                if !visited.insert(expr.protect()) {
-                    return ControlFlow::Continue(Step::Prune);
-                }
+            let _: Option<()> = equation.formula.copy().visit_distinct(&mut visited, |_, kind| {
                 match kind {
                     PbesKind::Data(data) => expressions.push(data.protect()),
                     PbesKind::Instantiation(instantiation) => expressions.extend(instantiation.arguments().iter()),
@@ -84,7 +80,7 @@ impl Pbes {
                     }
                     _ => {}
                 }
-                ControlFlow::Continue(Step::Into(()))
+                ControlFlow::Continue(())
             });
         }
 

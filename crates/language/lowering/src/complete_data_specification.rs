@@ -1,4 +1,5 @@
 use std::collections::HashSet;
+use std::convert::Infallible;
 use std::fmt;
 use std::hash::Hash;
 use std::ops::ControlFlow;
@@ -21,7 +22,6 @@ use merc_syntax::UntypedDataSpecification;
 use merc_typecheck::DataSpecification;
 use merc_utilities::MercError;
 use merc_utilities::Span;
-use merc_utilities::Step;
 use merc_utilities::TermTraverse;
 
 use crate::lower_data_specification;
@@ -201,25 +201,19 @@ fn collect_context_sorts(
         add(sort);
     }
 
-    // The visit does not visit the head of an application, nor the variables that a binder or a
-    // where clause declares, so these are handled here. A head that is not a function symbol or a
-    // variable is visited afterwards.
+    // The visit does not visit the function symbol that an application applies, nor the variables
+    // that a binder or a where clause declares, so these are handled with the surrounding term.
     let mut visited: HashSet<DataExpressionRef<'_>> = HashSet::new();
-    let mut pending: Vec<DataExpressionRef<'_>> = expressions.iter().map(|expression| expression.copy()).collect();
-    while let Some(expression) = pending.pop() {
-        let _: Option<()> = expression.copy().visit_with((), |expr, kind, context| {
-            if !visited.insert(expr.copy()) {
-                return ControlFlow::Continue(Step::Prune);
-            }
-
-            let head = expr.data_head();
-            match head.kind() {
+    for expression in expressions {
+        let _: Option<Infallible> = expression.copy().visit_distinct(&mut visited, |expr, kind| {
+            match kind {
                 DataExpressionKind::FunctionSymbol(symbol) => add(symbol.sort().protect()),
                 DataExpressionKind::Variable(variable) => add(variable.sort().protect()),
-                _ if matches!(kind, DataExpressionKind::Application(_)) => pending.push(head),
-                _ => {}
-            }
-            match kind {
+                DataExpressionKind::Application(_) => {
+                    if let DataExpressionKind::FunctionSymbol(symbol) = expr.data_head().kind() {
+                        add(symbol.sort().protect());
+                    }
+                }
                 DataExpressionKind::Abstraction(binder) => {
                     for variable in binder.variables().iter() {
                         add(variable.sort().protect());
@@ -230,9 +224,9 @@ fn collect_context_sorts(
                         add(declaration.variable().sort().protect());
                     }
                 }
-                _ => {}
+                DataExpressionKind::MachineNumber(_) => {}
             }
-            ControlFlow::Continue(Step::Into(context))
+            ControlFlow::Continue(())
         });
     }
 

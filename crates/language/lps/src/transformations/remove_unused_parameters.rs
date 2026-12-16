@@ -12,7 +12,7 @@ use crate::LinearProcessSpecification;
 /// next values, gives a strongly bisimilar LPS.
 ///
 /// A summation variable that has the name and sort of a parameter only keeps that parameter, so
-/// [resolve_name_clashes](crate::transformations::resolve_name_clashes) is not required.
+/// [resolve_name_clashes](crate::transformations::resolve_name_clashes()) is not required.
 pub fn remove_unused_parameters(
     mut lps: LinearProcessSpecification,
 ) -> (LinearProcessSpecification, Vec<DataVariable>) {

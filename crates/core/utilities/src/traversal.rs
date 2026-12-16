@@ -1,4 +1,7 @@
+use std::collections::HashSet;
 use std::convert::Infallible;
+use std::hash::BuildHasher;
+use std::hash::Hash;
 use std::ops::ControlFlow;
 
 /// What a traversal does below the node that its callback has just seen.
@@ -47,7 +50,7 @@ pub type Visit<N, C, T, E> = Result<ControlFlow<T, Step<N, C>>, E>;
 /// Terms are maximally shared, so the same subterm is typically reachable along many paths. A
 /// callback whose work per node is not trivial remembers the nodes it has seen and prunes the
 /// repeats, which keeps the traversal linear in the size of the term graph rather than of the
-/// tree it unfolds to.
+/// tree it unfolds to. [TermTraverse::visit_distinct] does this for a callback without a context.
 pub trait TermTraverse: Sized {
     /// The top-level shape of a term, which the callbacks and [TermTraverse::push_children]
     /// match on.
@@ -126,6 +129,40 @@ pub trait TermTraverse: Sized {
         F: FnMut(&Self, &Self::Kind) -> ControlFlow<T>,
     {
         match self.try_visit::<T, Infallible, _>(|node, kind| Ok(visitor(node, kind))) {
+            Ok(result) => result,
+            Err(error) => match error {},
+        }
+    }
+
+    /// See [TermTraverse::try_visit], but visits every distinct subterm only once: a subterm that
+    /// is in `visited` is skipped, and every subterm that is visited is added to it.
+    ///
+    /// Passing the same `visited` for several terms skips the subterms that they share.
+    fn try_visit_distinct<T, E, H, F>(self, visited: &mut HashSet<Self, H>, mut visitor: F) -> Result<Option<T>, E>
+    where
+        Self: Clone + Eq + Hash,
+        H: BuildHasher,
+        F: FnMut(&Self, &Self::Kind) -> Result<ControlFlow<T>, E>,
+    {
+        self.try_visit_with((), |node, kind, ()| {
+            if !visited.insert(node.clone()) {
+                return Ok(ControlFlow::Continue(Step::Prune));
+            }
+            Ok(match visitor(node, kind)? {
+                ControlFlow::Break(result) => ControlFlow::Break(result),
+                ControlFlow::Continue(()) => ControlFlow::Continue(Step::Into(())),
+            })
+        })
+    }
+
+    /// See [TermTraverse::try_visit_distinct], for callbacks that cannot fail.
+    fn visit_distinct<T, H, F>(self, visited: &mut HashSet<Self, H>, mut visitor: F) -> Option<T>
+    where
+        Self: Clone + Eq + Hash,
+        H: BuildHasher,
+        F: FnMut(&Self, &Self::Kind) -> ControlFlow<T>,
+    {
+        match self.try_visit_distinct::<T, Infallible, _, _>(visited, |node, kind| Ok(visitor(node, kind))) {
             Ok(result) => result,
             Err(error) => match error {},
         }

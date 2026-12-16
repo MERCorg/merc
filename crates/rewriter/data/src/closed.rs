@@ -3,6 +3,8 @@ use std::ops::ControlFlow;
 
 use ahash::AHashSet;
 use merc_aterm::Term;
+use merc_utilities::ScopeIndex;
+use merc_utilities::Scopes;
 use merc_utilities::Step;
 use merc_utilities::TermTraverse;
 
@@ -19,22 +21,11 @@ use crate::DataVariableRef;
 /// Occurrences of variables bound by a binder or a where clause also count, so such a term may
 /// be reported as not closed even though it is; that is conservative for the caching above.
 pub fn is_closed<'a, 'b, T: Term<'a, 'b>>(term: &'b T) -> bool {
-    // Terms are maximally shared, so the same subterm is typically reachable along many paths.
-    // Remembering the ones already seen keeps this linear in the size of the term graph rather
-    // than the size of the tree it unfolds to.
-    let mut visited: AHashSet<DataExpressionRef<'a>> = AHashSet::new();
-
-    let variable: Option<()> = DataExpressionRef::from(term.copy()).visit_with((), |expr, kind, context| {
-        if !visited.insert(expr.copy()) {
-            ControlFlow::Continue(Step::Prune)
-        } else if let DataExpressionKind::Variable(_) = kind {
-            ControlFlow::Break(())
-        } else {
-            // A function symbol and a machine number have no children, and a head that is not a
-            // function symbol is visited as a child, so none needs to be recognised separately.
-            ControlFlow::Continue(Step::Into(context))
-        }
-    });
+    let variable: Option<()> =
+        DataExpressionRef::from(term.copy()).visit_distinct(&mut AHashSet::new(), |_, kind| match kind {
+            DataExpressionKind::Variable(_) => ControlFlow::Break(()),
+            _ => ControlFlow::Continue(()),
+        });
 
     variable.is_none()
 }
@@ -53,25 +44,17 @@ pub fn mark_occurrences<'a, 'b, T: Term<'a, 'b>>(term: &'b T, variables: &[DataV
         return;
     }
 
-    // See is_closed for why keying on the term address is valid.
-    let mut visited = AHashSet::new();
-
-    let _: Option<()> = DataExpressionRef::from(term.copy()).visit_with((), |expr, kind, context| {
-        if !visited.insert(expr.index()) {
-            ControlFlow::Continue(Step::Prune)
-        } else if let DataExpressionKind::Variable(_) = kind {
+    let _: Option<()> = DataExpressionRef::from(term.copy()).visit_distinct(&mut AHashSet::new(), |expr, kind| {
+        if let DataExpressionKind::Variable(_) = kind {
             for (variable, found) in variables.iter().zip(occurs.iter_mut()) {
                 *found |= variable.index() == expr.index();
             }
 
             if occurs.iter().all(|found| *found) {
-                ControlFlow::Break(())
-            } else {
-                ControlFlow::Continue(Step::Prune)
+                return ControlFlow::Break(());
             }
-        } else {
-            ControlFlow::Continue(Step::Into(context))
         }
+        ControlFlow::Continue(())
     });
 }
 
@@ -79,18 +62,11 @@ pub fn mark_occurrences<'a, 'b, T: Term<'a, 'b>>(term: &'b T, variables: &[DataV
 ///
 /// As for [is_closed], occurrences bound by a binder or a where clause inside `term` count too.
 pub fn collect_variables<'a, 'b, T: Term<'a, 'b>>(term: &'b T, variables: &mut AHashSet<DataVariable>) {
-    // See is_closed for why keying on the term address is valid.
-    let mut visited = AHashSet::new();
-
-    let _: Option<()> = DataExpressionRef::from(term.copy()).visit_with((), |expr, kind, context| {
-        if !visited.insert(expr.index()) {
-            ControlFlow::Continue(Step::Prune)
-        } else if let DataExpressionKind::Variable(_) = kind {
-            variables.insert(DataVariable::from(expr.protect()));
-            ControlFlow::Continue(Step::Prune)
-        } else {
-            ControlFlow::Continue(Step::Into(context))
+    let _: Option<Infallible> = DataExpressionRef::from(term.copy()).visit_distinct(&mut AHashSet::new(), |_, kind| {
+        if let DataExpressionKind::Variable(variable) = kind {
+            variables.insert(variable.protect());
         }
+        ControlFlow::Continue(())
     });
 }
 
@@ -102,12 +78,11 @@ pub fn collect_variables<'a, 'b, T: Term<'a, 'b>>(term: &'b T, variables: &mut A
 /// The variables are in the order of their first visit by [TermTraverse::visit_with], so the
 /// result does not depend on hashing and is the same in every run.
 pub fn free_variables<'a, 'b, T: Term<'a, 'b>>(term: &'b T) -> Vec<DataVariable> {
-    // The context is the innermost scope, an index into `scopes`, which forms a linked list of
-    // the variables bound around the visited node; `None` is the scope of the visited term.
-    let mut scopes: Vec<(DataVariable, Option<usize>)> = Vec::new();
+    // Every bound variable has its own scope; `None` is the scope of the visited term.
+    let mut scopes: Scopes<DataVariable> = Scopes::new();
     // Whether an occurrence is free depends on the scope, so a shared subterm is visited once per
     // scope in which it occurs.
-    let mut visited: AHashSet<(DataExpressionRef<'a>, Option<usize>)> = AHashSet::new();
+    let mut visited: AHashSet<(DataExpressionRef<'a>, Option<ScopeIndex>)> = AHashSet::new();
     let mut seen: AHashSet<DataVariableRef<'a>> = AHashSet::new();
     let mut free = Vec::new();
 
@@ -118,23 +93,20 @@ pub fn free_variables<'a, 'b, T: Term<'a, 'b>>(term: &'b T) -> Vec<DataVariable>
 
         match kind {
             DataExpressionKind::Variable(variable) => {
-                let bound = std::iter::successors(scope, |&index| scopes[index].1)
-                    .any(|index| scopes[index].0.copy() == *variable);
+                let bound = scopes.chain(scope).any(|bound| bound.copy() == *variable);
                 if !bound && seen.insert(variable.copy()) {
                     free.push(variable.protect());
                 }
             }
             DataExpressionKind::Abstraction(binder) => {
                 for variable in binder.variables().iter() {
-                    scopes.push((variable, scope));
-                    scope = Some(scopes.len() - 1);
+                    scope = Some(scopes.push(scope, variable));
                 }
             }
             // The traversal passes this scope only to the body, the values stay outside it.
             DataExpressionKind::WhereClause(clause) => {
                 for declaration in clause.declarations().iter() {
-                    scopes.push((declaration.variable().protect(), scope));
-                    scope = Some(scopes.len() - 1);
+                    scope = Some(scopes.push(scope, declaration.variable().protect()));
                 }
             }
             DataExpressionKind::FunctionSymbol(_)
