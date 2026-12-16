@@ -87,6 +87,21 @@ impl Pbes {
         merc_lowering::complete_data_specification(&self.data_specification, expressions, std::iter::empty())
     }
 
+    /// Returns this PBES with `f` applied to the right-hand side of every equation, in order.
+    pub(crate) fn map_formulas(&self, mut f: impl FnMut(&PbesExpression) -> PbesExpression) -> Pbes {
+        let equations = self
+            .equations
+            .iter()
+            .map(|equation| PbesEquation::new(equation.symbol, equation.variable.clone(), f(&equation.formula)))
+            .collect();
+        Pbes::new(
+            self.data_specification.clone(),
+            self.global_variables.clone(),
+            equations,
+            self.initial_state.clone(),
+        )
+    }
+
     pub fn new(
         data_specification: Mcrl2DataSpecification,
         global_variables: Vec<DataVariable>,

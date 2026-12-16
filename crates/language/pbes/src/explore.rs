@@ -49,6 +49,7 @@ use crate::PbesExpressionRef;
 use crate::PbesKind;
 use crate::PropositionalVariableInstantiation;
 use crate::one_point_rule_rewrite;
+use crate::quantifiers_inside;
 use crate::simplify_pbes;
 use crate::split_and;
 use crate::split_or;
@@ -232,7 +233,7 @@ impl<'a> PbesExplorer<'a> {
         // moves the operands that do not use them out of the quantifiers. This keeps every
         // enumeration in [PbesExplorer::instantiate_quantifier] to the variables that it needs; an
         // unused variable over an infinite sort would otherwise be enumerated forever.
-        let pbes = simplify_pbes(pbes);
+        let pbes = quantifiers_inside(&simplify_pbes(pbes));
         let rewrite_specification = RewriteSpecification::from_data_specification(&pbes.data_specification);
         let pbes = &one_point_rule_rewrite(&pbes, &mut InnermostRewriter::new(&rewrite_specification));
         let is_mu: Vec<bool> = pbes
