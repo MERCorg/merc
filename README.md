@@ -13,7 +13,7 @@ Every release provides installers and portable binaries on the [releases page](h
 
 ## Contributing
 
-The toolset is still in quite early stages, but contributions and ideas are more than welcome so feel free to contact the authors or open discussions. The toolset can be built using `cargo build`. By default this will build in `dev` or debug mode, and a release build can be obtained by passing the `--release` flag. Several tools will be built that can be found in the `target/debug` (or `release`) directory. The optional `sylvan` feature, which adds the [Sylvan](https://github.com/trolando/sylvan) decision diagram backend, also requires a C compiler and `libclang`; on Windows the latter is available as the "C++ Clang tools for Windows" component of the Visual Studio installer. See [`CONTRIBUTING.md`](./CONTRIBUTING.md) for more information on the testing and formatting of code. LLMs are used for reviewing and occasionally code can be written by AI, but slop is strictly forbidden. Extensive (random) testing under various [sanitizers](https://github.com/google/sanitizers/wiki/addresssanitizer) and [miri](https://github.com/rust-lang/miri) is used to gain confidence in the `unsafe` parts of the implementation.
+The toolset is still in quite early stages, but contributions and ideas are more than welcome so feel free to contact the authors or open discussions. The toolset can be built using `cargo build`. By default this will build in `dev` or debug mode, and a release build can be obtained by passing the `--release` flag. Several tools will be built that can be found in the `target/debug` (or `release`) directory. Optional functionality with additional requirements is described in [Features](#features). See [`CONTRIBUTING.md`](./CONTRIBUTING.md) for more information on the testing and formatting of code. LLMs are used for reviewing and occasionally code can be written by AI, but slop is strictly forbidden. Extensive (random) testing under various [sanitizers](https://github.com/google/sanitizers/wiki/addresssanitizer) and [miri](https://github.com/rust-lang/miri) is used to gain confidence in the `unsafe` parts of the implementation.
 
 Bugs and issues can be reported in the [issue tracker](https://github.com/MERCorg/merc/issues).
 
@@ -30,6 +30,26 @@ Various tools have been implemented so far:
 
 Various crates are also published on [crates.io](https://crates.io/users/mlaveaux), see the [crates](./crates) directory for an overview.
 
+## Features
+
+The default build of the tools in the root workspace only requires a [Rust
+toolchain](https://rust-lang.org/tools/install/), including the linker and C
+compiler that Rust itself relies on. The following optional cargo features have
+additional requirements:
+
+ - `sylvan` adds the multi-core decision diagram library [Sylvan](https://github.com/trolando/sylvan) as an alternative LDD backend, which is selected with `--backend sylvan` in the tools that use decision diagrams. This additionally requires `libclang`.
+ - `cadp` adds support for the [`.bcg`](https://cadp.inria.fr/man/bcg.html) format to `merc_lts`, and as such the command line tools. It requires an installation of [CADP](https://cadp.inria.fr/), which must be obtained separately, and `libclang`. The `CADP` environment variable must be set to the installation directory of CADP, both when building and when running the tools.
+
+Features are enabled when building from the root of the repository, for example:
+
+```bash
+cargo build --release --features sylvan
+cargo build --release --features cadp
+```
+
+The `sylvan` feature can be enabled in the same way in the `tools/mcrl2` workspace. To enable `cadp` for only the `merc-lts` tool use `cargo build -p merc-lts --features merc_lts/cadp`, since the feature belongs to the `merc_lts` library.
+
+The `libclang` library is used by [bindgen](https://rust-lang.github.io/rust-bindgen/requirements.html) to generate the bindings. It is part of the `libclang-dev` package on Debian and Ubuntu, and of the "C++ Clang tools for Windows" component in the Visual Studio installer. Set the `LIBCLANG_PATH` environment variable to the directory that contains the library if it cannot be found.
 ## License
 
 The work is licensed under the Boost Software License, see the [`LICENSE`](./LICENSE) for details. Furthermore, `cargo deny` is used to ensure that no `crates.io` dependencies with incompatible licenses are added.
