@@ -33,7 +33,7 @@ jobs:
         submodules: true
 
     - name: Run Loom tests
-      run: cargo xtask loom nextest run --no-fail-fast --release -- --include-ignored loom
+      run: cargo xtask loom nextest run --features sylvan --no-fail-fast --release -- --include-ignored loom
       env:
         RUST_BACKTRACE: full
         RUST_LOG: debug

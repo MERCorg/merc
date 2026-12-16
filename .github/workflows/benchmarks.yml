@@ -47,7 +47,7 @@ jobs:
         submodules: true
 
     - name: Build Benchmarks
-      run: cargo bench --no-run
+      run: cargo bench --no-run --features sylvan
       env:
         RUSTC_WRAPPER: sccache
         

@@ -50,12 +50,12 @@ jobs:
         submodules: true
 
     - name: Build Release
-      run: cargo build --release
+      run: cargo build --release --features sylvan
       env:        
         RUSTC_WRAPPER: sccache
 
     - name: Run tests
-      run: cargo nextest run --release --no-fail-fast -- --include-ignored
+      run: cargo nextest run --features sylvan --release --no-fail-fast -- --include-ignored
       env:
         RUST_BACKTRACE: full
         RUST_LOG: debug
@@ -63,13 +63,13 @@ jobs:
         RUST_MIN_STACK: 104857600
 
     - name: Build tools/mcrl2 Release
-      run: cargo build --release
+      run: cargo build --release --features sylvan
       working-directory: tools/mcrl2
       env:        
         RUSTC_WRAPPER: sccache
 
     - name: Run tools/mcrl2 tests
-      run: cargo nextest run --release --no-fail-fast -- --include-ignored
+      run: cargo nextest run --features sylvan --release --no-fail-fast -- --include-ignored
       working-directory: tools/mcrl2
       env:
         RUST_BACKTRACE: full

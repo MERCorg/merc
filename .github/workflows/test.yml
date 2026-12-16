@@ -50,25 +50,25 @@ jobs:
         submodules: true
 
     - name: Build
-      run: cargo build
+      run: cargo build --features sylvan
       env:        
         RUSTC_WRAPPER: sccache
 
     - name: Run tests
-      run: cargo nextest run --no-fail-fast -- --include-ignored
+      run: cargo nextest run --features sylvan --no-fail-fast -- --include-ignored
       env:
         RUST_BACKTRACE: full
         RUST_LOG: debug
         RUSTC_WRAPPER: sccache
 
     - name: Build mCRL2 tools
-      run: cargo build
+      run: cargo build --features sylvan
       working-directory: tools/mcrl2
       env:        
         RUSTC_WRAPPER: sccache
         
     - name: Run mCRL2 tests
-      run: cargo nextest run --no-fail-fast -- --include-ignored
+      run: cargo nextest run --features sylvan --no-fail-fast -- --include-ignored
       working-directory: tools/mcrl2
       env:
         RUST_BACKTRACE: full

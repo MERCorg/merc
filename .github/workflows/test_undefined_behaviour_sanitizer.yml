@@ -60,14 +60,14 @@ jobs:
         submodules: true
 
     - name: Run tests
-      run: cargo +nightly xtask undefined-behaviour-sanitizer test --no-fail-fast
+      run: cargo +nightly xtask undefined-behaviour-sanitizer test --features sylvan --no-fail-fast
       env:
         RUST_BACKTRACE: full
         RUST_LOG: debug
         RUSTC_WRAPPER: sccache
         
     - name: Run tools/mcrl2 tests
-      run: cargo +nightly xtask undefined-behaviour-sanitizer test --no-fail-fast
+      run: cargo +nightly xtask undefined-behaviour-sanitizer test --features sylvan --no-fail-fast
       working-directory: tools/mcrl2
       env:
         RUST_BACKTRACE: full

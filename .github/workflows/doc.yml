@@ -69,12 +69,12 @@ jobs:
           submodules: true
 
       - name: Run doc tests
-        run: cargo test --doc
+        run: cargo test --doc --features sylvan
         env:
           RUSTC_WRAPPER: sccache
 
       - name: Run tools/mcrl2 doc tests
-        run: cargo test --doc
+        run: cargo test --doc --features sylvan
         working-directory: tools/mcrl2
         env:
           RUSTC_WRAPPER: sccache
@@ -86,7 +86,7 @@ jobs:
           RUSTC_WRAPPER: sccache
 
       - name: Generating Code Coverage
-        run: cargo +nightly xtask coverage nextest run
+        run: cargo +nightly xtask coverage nextest run --features sylvan
         env:
           RUSTC_WRAPPER: sccache
 
@@ -94,8 +94,8 @@ jobs:
       # and we do not want new nightly (deprecation) lints to break the build.
       - name: Build Documentation
         run: |
-          cargo +stable doc --no-deps --document-private-items
-          cargo +stable doc --no-deps --document-private-items --manifest-path tools/mcrl2/Cargo.toml
+          cargo +stable doc --no-deps --document-private-items --features sylvan
+          cargo +stable doc --no-deps --document-private-items --features sylvan --manifest-path tools/mcrl2/Cargo.toml
           cargo +stable doc --no-deps --document-private-items --manifest-path tools/gui/Cargo.toml
           cp -r target/coverage/html target/doc/coverage/
           echo "<meta http-equiv=\"refresh\" content=\"0; url=merc_aterm\">" > target/doc/index.html
