@@ -4,20 +4,51 @@ use std::fmt;
 use log::trace;
 
 use merc_io::TimeProgress;
+use merc_symbolic::ExplorationStrategy;
 use merc_symbolic::LddBackend;
 use merc_symbolic::OxiddBackend;
+use merc_symbolic::PredecessorEvent;
 use merc_symbolic::SatCount;
+use merc_symbolic::SaturationEpoch;
 use merc_symbolic::TransitionGroup;
 use merc_symbolic::fix_element;
-use merc_symbolic::merge;
 use merc_utilities::MercError;
 
 use crate::Player;
 use crate::Priority;
+use crate::symbolic::AttractorLayers;
+use crate::symbolic::LayeredStrategy;
+use crate::symbolic::layered_strategy::StrategyMoves;
 
 /// Progress reported by [`SymbolicParityGame::attractor`]: the iteration number and the size of
 /// the attractor set built so far.
 pub type AttractorProgress = TimeProgress<(usize, SatCount)>;
+
+/// The algorithm [`SymbolicParityGame::attractor`] uses. All compute the same attractor set; they
+/// differ in the order in which vertices are found, and so in the layers. The variant docs are also
+/// the help text of command line options, so they do not link.
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
+#[cfg_attr(feature = "clap", derive(clap::ValueEnum))]
+pub enum AttractorAlgorithm {
+    /// Control predecessors of the vertices added in the previous iteration (`attractor_frontier`).
+    #[default]
+    Frontier,
+    /// Chains the transition groups within an iteration (`attractor_chaining`).
+    Chaining,
+    /// Constrained saturation through the attracting player's vertices (`attractor_saturation`); a
+    /// game restricted to a strategy uses chaining instead.
+    Saturation,
+}
+
+impl From<ExplorationStrategy> for AttractorAlgorithm {
+    fn from(strategy: ExplorationStrategy) -> Self {
+        match strategy {
+            ExplorationStrategy::BreadthFirst | ExplorationStrategy::Fixpoint => Self::Frontier,
+            ExplorationStrategy::Chaining | ExplorationStrategy::FixpointChaining => Self::Chaining,
+            ExplorationStrategy::Saturation => Self::Saturation,
+        }
+    }
+}
 
 /// The number of vertices in `set`, exact unless the count does not fit in a `u128`.
 pub(crate) fn num_vertices<B: LddBackend>(manager: &B, set: &B::Ldd) -> SatCount {
@@ -42,6 +73,23 @@ pub struct SymbolicParityGame<B: LddBackend = OxiddBackend> {
     /// Whether we also compute a winning strategy. Set once for the whole
     /// instance so every operation on it behaves consistently.
     compute_strategy: bool,
+
+    /// The algorithm of [`Self::attractor`].
+    attractor_algorithm: AttractorAlgorithm,
+
+    /// Cache epoch shared by all [`merc_symbolic::LddOps::saturate_predecessors`] calls on this game's relations.
+    saturation_epoch: SaturationEpoch,
+
+    /// The strategy that restricts the edges of one player, set by [`Self::apply_strategy`].
+    restriction: Option<Restriction<B>>,
+}
+
+/// The edges of `player` are restricted to the moves of a strategy: a vertex of `player` in the
+/// sources of a move may take the edges into its targets, and a vertex of `player` in no sources
+/// has no edges.
+struct Restriction<B: LddBackend> {
+    player: Player,
+    moves: StrategyMoves<B>,
 }
 
 /// A transition relation of a symbolic parity game, flattened from a [`TransitionGroup`].
@@ -91,6 +139,9 @@ impl<B: LddBackend> SymbolicParityGame<B> {
             priorities,
             relations,
             compute_strategy,
+            attractor_algorithm: AttractorAlgorithm::default(),
+            saturation_epoch: SaturationEpoch::fresh(),
+            restriction: None,
         };
 
         #[cfg(debug_assertions)]
@@ -176,6 +227,17 @@ impl<B: LddBackend> SymbolicParityGame<B> {
         self.compute_strategy
     }
 
+    /// Returns this game with `algorithm` as the algorithm of [`Self::attractor`].
+    pub fn with_attractor_algorithm(mut self, algorithm: AttractorAlgorithm) -> Self {
+        self.attractor_algorithm = algorithm;
+        self
+    }
+
+    /// Returns the algorithm of [`Self::attractor`].
+    pub fn attractor_algorithm(&self) -> AttractorAlgorithm {
+        self.attractor_algorithm
+    }
+
     fn empty(&self) -> Result<B::Ldd, MercError> {
         Ok(self.manager.empty_set())
     }
@@ -211,23 +273,62 @@ impl<B: LddBackend> SymbolicParityGame<B> {
         Ok(result)
     }
 
-    /// `predecessors(u, v)` restricted to a single transition relation.
+    /// `predecessors(u, v)` restricted to a single transition relation, and to the moves of
+    /// [`Self::restriction`] when it is set.
     fn predecessors_group(&self, relation: &SymbolicRelation<B>, u: &B::Ldd, v: &B::Ldd) -> Result<B::Ldd, MercError> {
-        self.manager
-            .relational_predecessors(v, &relation.relation, &relation.meta, u)
+        let Some(restriction) = &self.restriction else {
+            return self
+                .manager
+                .relational_predecessors(v, &relation.relation, &relation.meta, u);
+        };
+
+        let unrestricted = self.manager.difference(u, &self.owned[restriction.player.to_index()])?;
+        let mut result = self
+            .manager
+            .relational_predecessors(v, &relation.relation, &relation.meta, &unrestricted)?;
+        restriction
+            .moves
+            .for_each(&self.manager, u, Some(v), |sources, targets| {
+                let pred =
+                    self.manager
+                        .relational_predecessors(targets, &relation.relation, &relation.meta, sources)?;
+                result = self.manager.union(&result, &pred)?;
+                Ok(())
+            })?;
+        Ok(result)
     }
 
     /// Returns `{ w | ∃ elem ∈ u : elem -> w }`, the one-step successors of `u`.
     pub fn successors(&self, u: &B::Ldd) -> Result<B::Ldd, MercError> {
         let mut result = self.empty()?;
         for relation in &self.relations {
-            result = self.manager.union(
-                &result,
-                &self
-                    .manager
-                    .relational_successors(u, &relation.relation, &relation.meta)?,
-            )?;
+            result = self.manager.union(&result, &self.successors_group(relation, u)?)?;
         }
+        Ok(result)
+    }
+
+    /// `successors(u)` restricted to a single transition relation, and to the moves of
+    /// [`Self::restriction`] when it is set.
+    fn successors_group(&self, relation: &SymbolicRelation<B>, u: &B::Ldd) -> Result<B::Ldd, MercError> {
+        let Some(restriction) = &self.restriction else {
+            return self
+                .manager
+                .relational_successors(u, &relation.relation, &relation.meta);
+        };
+
+        let unrestricted = self.manager.difference(u, &self.owned[restriction.player.to_index()])?;
+        let mut result = self
+            .manager
+            .relational_successors(&unrestricted, &relation.relation, &relation.meta)?;
+        restriction.moves.for_each(&self.manager, u, None, |sources, targets| {
+            let succ = self
+                .manager
+                .relational_successors(sources, &relation.relation, &relation.meta)?;
+            result = self
+                .manager
+                .union(&result, &self.manager.intersection(&succ, targets)?)?;
+            Ok(())
+        })?;
         Ok(result)
     }
 
@@ -238,9 +339,7 @@ impl<B: LddBackend> SymbolicParityGame<B> {
     }
 
     /// One attractor step: the vertices of `search_space` pulled in by the
-    /// vertices most recently added to the attractor (`u`), for player `alpha`,
-    /// together with the strategy edges this step contributes (when
-    /// [`Self::compute_strategy`] is set).
+    /// vertices most recently added to the attractor (`u`), for player `alpha`.
     ///
     /// `alpha`-owned vertices in `search_space` with *any* edge into `u` are
     /// pulled in outright; `¬alpha`-owned vertices are pulled in only once
@@ -248,8 +347,6 @@ impl<B: LddBackend> SymbolicParityGame<B> {
     ///
     /// `search_space` bounds where candidates are looked for; `outside` bounds
     /// what a `¬alpha` candidate must have no edge into.
-    ///
-    /// The strategy contribution an overapproximation of the real edges.
     fn control_predecessors(
         &self,
         alpha: Player,
@@ -258,7 +355,7 @@ impl<B: LddBackend> SymbolicParityGame<B> {
         outside: &B::Ldd,
         vplayer: &[B::Ldd; 2],
         incomplete: Option<&B::Ldd>,
-    ) -> Result<(B::Ldd, Option<B::Ldd>), MercError> {
+    ) -> Result<B::Ldd, MercError> {
         let candidates = self.predecessors(search_space, u)?;
 
         let forced_owner = alpha.opponent();
@@ -270,31 +367,27 @@ impl<B: LddBackend> SymbolicParityGame<B> {
             forced = self.manager.difference(&forced, incomplete)?;
         }
 
-        let strategy = if self.compute_strategy {
-            Some(merge(&self.manager, &self.manager.difference(&pulled_in, u)?, u)?)
-        } else {
-            None
-        };
-
         for relation in &self.relations {
             let still_leaving = self.predecessors_group(relation, &forced, outside)?;
             forced = self.manager.difference(&forced, &still_leaving)?;
         }
 
-        Ok((self.manager.union(&pulled_in, &forced)?, strategy))
+        self.manager.union(&pulled_in, &forced)
     }
 
-    /// Computes the attractor set of `u` for player `alpha` within `v`, i.e.
-    /// the vertices from which `alpha` can force play into `u`, together with a
-    /// winning strategy for the vertices pulled in along the way.
+    /// Computes the attractor set of `u` for player `alpha` within `v`, the vertices from which
+    /// `alpha` can force play into `u`, together with its layers when [`Self::compute_strategy`] is
+    /// set, using the algorithm of [`Self::attractor_algorithm`].
     ///
-    /// `vplayer` denotes the sets of vertices controlled by each player within `v`.
+    /// The layers are a piece of a [`LayeredStrategy`] for `alpha`: `layers[0] = u`, the layers are
+    /// pairwise disjoint, their union is the attractor set, every `alpha` vertex in layer `i ≥ 1`
+    /// has an edge into the union of the layers before it, and every opponent vertex in layer
+    /// `i ≥ 1` has all its edges within `v` into the union of the layers before it. The last
+    /// condition makes a piece force play into `u`.
     ///
-    /// When `target` is given, the computation stops as soon as any vertex of
-    /// `target` has entered the attractor. Carries a progress reporter that
-    /// prints the iteration number and the size of the attractor set built so
-    /// far.
-    #[allow(clippy::too_many_arguments)]
+    /// `vplayer` denotes the sets of vertices controlled by each player within `v`. An opponent
+    /// vertex in `incomplete` is never forced. `progress` reports the iteration number and the size
+    /// of the attractor set built so far.
     pub fn attractor(
         &self,
         alpha: Player,
@@ -302,28 +395,42 @@ impl<B: LddBackend> SymbolicParityGame<B> {
         v: &B::Ldd,
         vplayer: &[B::Ldd; 2],
         incomplete: Option<&B::Ldd>,
-        target: Option<&B::Ldd>,
         progress: &AttractorProgress,
-    ) -> Result<(B::Ldd, Option<B::Ldd>), MercError> {
+    ) -> Result<(B::Ldd, Option<AttractorLayers<B>>), MercError> {
+        match self.attractor_algorithm {
+            AttractorAlgorithm::Frontier => self.attractor_frontier(alpha, u, v, vplayer, incomplete, progress),
+            AttractorAlgorithm::Saturation if self.restriction.is_none() => {
+                self.attractor_saturation(alpha, u, v, vplayer, incomplete, progress)
+            }
+            AttractorAlgorithm::Chaining | AttractorAlgorithm::Saturation => {
+                self.attractor_chaining(alpha, u, v, vplayer, incomplete, progress)
+            }
+        }
+    }
+
+    /// Computes the attractor of [`Self::attractor`] by iterating the control predecessor from the
+    /// vertices added in the previous iteration.
+    ///
+    /// Layer `i` holds the vertices added in iteration `i`, and every `alpha` vertex in layer `i ≥ 1`
+    /// has an edge into layer `i - 1`.
+    pub fn attractor_frontier(
+        &self,
+        alpha: Player,
+        u: &B::Ldd,
+        v: &B::Ldd,
+        vplayer: &[B::Ldd; 2],
+        incomplete: Option<&B::Ldd>,
+        progress: &AttractorProgress,
+    ) -> Result<(B::Ldd, Option<AttractorLayers<B>>), MercError> {
         let mut z = u.clone();
         let mut todo = u.clone();
         let mut z_outside = self.manager.difference(v, &z)?;
-        let mut strategy = if self.compute_strategy {
-            Some(self.empty()?)
-        } else {
-            None
-        };
+        let mut layers = self.compute_strategy.then(|| AttractorLayers::new(u.clone()));
 
         progress.reset();
         let mut iteration = 0usize;
 
         while !self.manager.is_empty(&todo) {
-            if let Some(target) = target
-                && !self.manager.is_empty(&self.manager.intersection(target, &z)?)
-            {
-                return Ok((z, strategy));
-            }
-
             progress.print((iteration, num_vertices(&self.manager, &z)));
             trace!(
                 "attractor: iteration {iteration}, |Z| = {}, |todo| = {}",
@@ -331,29 +438,230 @@ impl<B: LddBackend> SymbolicParityGame<B> {
                 num_vertices(&self.manager, &todo)
             );
 
-            let (pred, step_strategy) =
-                self.control_predecessors(alpha, &todo, &z_outside, &z_outside, vplayer, incomplete)?;
+            let pred = self.control_predecessors(alpha, &todo, &z_outside, &z_outside, vplayer, incomplete)?;
             todo = self.manager.difference(&pred, &z)?;
-            if let Some(strategy) = &mut strategy {
-                *strategy = self.manager.union(
-                    strategy,
-                    step_strategy
-                        .as_ref()
-                        .expect("control_predecessors returns Some when compute_strategy is set"),
-                )?;
+            if let Some(layers) = &mut layers
+                && !self.manager.is_empty(&todo)
+            {
+                layers.push_layer(todo.clone());
             }
             z = self.manager.union(&z, &todo)?;
             z_outside = self.manager.difference(&z_outside, &todo)?;
             iteration += 1;
         }
 
-        Ok((z, strategy))
+        Ok((z, layers))
     }
 
-    /// Computes the same attractor set as [`Self::attractor`], without a `todo` frontier: each
+    /// Computes the attractor of [`Self::attractor`], chaining the transition groups
+    /// within an iteration: the `alpha` vertices that a group pulls in join the frontier that the
+    /// next group searches from. The opponent's forced vertices are pulled in after all groups.
+    ///
+    /// The layers satisfy the same postconditions as those of [`Self::attractor_frontier`], except that every
+    /// step of an iteration that adds vertices is a layer of its own, and an `alpha` vertex in layer
+    /// `i` has an edge into the union of the layers before it.
+    pub fn attractor_chaining(
+        &self,
+        alpha: Player,
+        u: &B::Ldd,
+        v: &B::Ldd,
+        vplayer: &[B::Ldd; 2],
+        incomplete: Option<&B::Ldd>,
+        progress: &AttractorProgress,
+    ) -> Result<(B::Ldd, Option<AttractorLayers<B>>), MercError> {
+        let mut z = u.clone();
+        let mut todo = u.clone();
+        let mut z_outside = self.manager.difference(v, &z)?;
+        let mut layers = self.compute_strategy.then(|| AttractorLayers::new(u.clone()));
+
+        progress.reset();
+        let mut iteration = 0usize;
+
+        while !self.manager.is_empty(&todo) {
+            progress.print((iteration, num_vertices(&self.manager, &z)));
+            trace!(
+                "attractor_chaining: iteration {iteration}, |Z| = {}, |todo| = {}",
+                num_vertices(&self.manager, &z),
+                num_vertices(&self.manager, &todo)
+            );
+
+            // `frontier` holds `todo` and everything added in this iteration so far.
+            let mut frontier = todo.clone();
+            for relation in &self.relations {
+                let candidates = self.manager.intersection(&z_outside, &vplayer[alpha.to_index()])?;
+                let pulled_in = self.predecessors_group(relation, &candidates, &frontier)?;
+                if self.manager.is_empty(&pulled_in) {
+                    continue;
+                }
+
+                if let Some(layers) = &mut layers {
+                    layers.push_layer(pulled_in.clone());
+                }
+                frontier = self.manager.union(&frontier, &pulled_in)?;
+                z = self.manager.union(&z, &pulled_in)?;
+                z_outside = self.manager.difference(&z_outside, &pulled_in)?;
+            }
+
+            let forced_owner = alpha.opponent();
+            let candidates = self
+                .manager
+                .intersection(&z_outside, &vplayer[forced_owner.to_index()])?;
+            let mut forced = self.predecessors(&candidates, &frontier)?;
+            if let Some(incomplete) = incomplete {
+                forced = self.manager.difference(&forced, incomplete)?;
+            }
+            for relation in &self.relations {
+                let still_leaving = self.predecessors_group(relation, &forced, &z_outside)?;
+                forced = self.manager.difference(&forced, &still_leaving)?;
+            }
+            if !self.manager.is_empty(&forced) {
+                if let Some(layers) = &mut layers {
+                    layers.push_layer(forced.clone());
+                }
+                frontier = self.manager.union(&frontier, &forced)?;
+                z = self.manager.union(&z, &forced)?;
+                z_outside = self.manager.difference(&z_outside, &forced)?;
+            }
+
+            todo = self.manager.difference(&frontier, &todo)?;
+            iteration += 1;
+        }
+
+        Ok((z, layers))
+    }
+
+    /// Computes the attractor of [`Self::attractor`] by alternating two steps until nothing changes:
+    /// the `alpha` vertices outside the set that reach it through `alpha` vertices outside the set,
+    /// computed at once by [`merc_symbolic::LddOps::saturate_predecessors`], and the opponent's vertices whose
+    /// edges all lead into the set.
+    ///
+    /// Saturation does not record the order in which it finds vertices. For the layers, the `alpha`
+    /// vertices of a round are split by chaining the transition groups within them, as in
+    /// [`Self::attractor_chaining`]; the forced vertices of a round are one layer.
+    ///
+    /// # Panics
+    ///
+    /// When this game is the result of [`Self::apply_strategy`], whose restriction saturation would
+    /// ignore.
+    pub fn attractor_saturation(
+        &self,
+        alpha: Player,
+        u: &B::Ldd,
+        v: &B::Ldd,
+        vplayer: &[B::Ldd; 2],
+        incomplete: Option<&B::Ldd>,
+        progress: &AttractorProgress,
+    ) -> Result<(B::Ldd, Option<AttractorLayers<B>>), MercError> {
+        assert!(
+            self.restriction.is_none(),
+            "attractor_saturation: saturation fires the unrestricted relations"
+        );
+
+        let events: Vec<PredecessorEvent<B::Ldd>> = self
+            .relations
+            .iter()
+            .filter_map(|relation| {
+                let top = relation.read_indices.iter().chain(&relation.write_indices).min()?;
+                Some(PredecessorEvent {
+                    relation: relation.relation.clone(),
+                    meta: relation.meta.clone(),
+                    top: *top as usize,
+                })
+            })
+            .collect();
+
+        let forced_owner = alpha.opponent();
+        let mut z = u.clone();
+        let mut layers = self.compute_strategy.then(|| AttractorLayers::new(u.clone()));
+        // The vertices added in the previous round. The set was closed under `alpha` predecessors
+        // before them, so a new `alpha` vertex reaches the set through them, and an opponent vertex can
+        // only become forced once its last successor outside the set has been added.
+        let mut added = u.clone();
+
+        // Keeping `constraint = V ∩ V_α` constant across rounds computes the same least fixpoint
+        // as `(V \ Z) ∩ V_α` (elements already in `Z` are absorbed by `Z ∪ ...`) while letting
+        // the backend reuse cached saturation entries across rounds and Zielonka calls.
+        let constraint = self.manager.intersection(v, &vplayer[alpha.to_index()])?;
+        progress.reset();
+        let mut round = 0usize;
+        loop {
+            progress.print((round, num_vertices(&self.manager, &z)));
+
+            let saturated = self
+                .manager
+                .with_ops(|ops| ops.saturate_predecessors(&z, &constraint, &events, self.saturation_epoch))?;
+            let pulled_in = self.manager.difference(&saturated, &z)?;
+            if let Some(layers) = &mut layers {
+                self.chain_layers(&pulled_in, &added, layers)?;
+            }
+            added = self.manager.union(&added, &pulled_in)?;
+            z = saturated;
+
+            let outside = self.manager.difference(v, &z)?;
+            let candidates = self.manager.intersection(&outside, &vplayer[forced_owner.to_index()])?;
+            let mut forced = self.predecessors(&candidates, &added)?;
+            if let Some(incomplete) = incomplete {
+                forced = self.manager.difference(&forced, incomplete)?;
+            }
+            for relation in &self.relations {
+                let still_leaving = self.predecessors_group(relation, &forced, &outside)?;
+                forced = self.manager.difference(&forced, &still_leaving)?;
+            }
+
+            if self.manager.is_empty(&forced) {
+                return Ok((z, layers));
+            }
+            if let Some(layers) = &mut layers {
+                layers.push_layer(forced.clone());
+            }
+            z = self.manager.union(&z, &forced)?;
+            added = forced;
+            round += 1;
+        }
+    }
+
+    /// Splits `pulled_in` into layers appended to `layers` by chaining the transition groups: every
+    /// vertex of a layer has an edge into `frontier` or into an earlier layer of the split.
+    ///
+    /// Precondition: every vertex of `pulled_in` reaches `frontier` along edges within `pulled_in`.
+    fn chain_layers(
+        &self,
+        pulled_in: &B::Ldd,
+        frontier: &B::Ldd,
+        layers: &mut AttractorLayers<B>,
+    ) -> Result<(), MercError> {
+        let mut remaining = pulled_in.clone();
+        let mut frontier = frontier.clone();
+        while !self.manager.is_empty(&remaining) {
+            // `frontier` holds the vertices added in the previous pass and those added in this one.
+            let mut added = self.manager.empty_set();
+            for relation in &self.relations {
+                let layer = self.predecessors_group(relation, &remaining, &frontier)?;
+                if self.manager.is_empty(&layer) {
+                    continue;
+                }
+
+                remaining = self.manager.difference(&remaining, &layer)?;
+                frontier = self.manager.union(&frontier, &layer)?;
+                added = self.manager.union(&added, &layer)?;
+                layers.push_layer(layer);
+            }
+            assert!(
+                !self.manager.is_empty(&added),
+                "chain_layers: a vertex does not reach the frontier within the vertices pulled in"
+            );
+            frontier = added;
+        }
+        Ok(())
+    }
+
+    /// Computes the attractor of [`Self::attractor`] without a `todo` frontier: each
     /// iteration recomputes control predecessors of the whole set `Z` against `V \ Z`, rather
     /// than only the vertices added last round.
-    #[allow(clippy::too_many_arguments)]
+    ///
+    /// The layers satisfy the same postconditions as those of [`Self::attractor_frontier`], except that an
+    /// `alpha` vertex in layer `i` has an edge into the union of the layers before it, not
+    /// necessarily into layer `i - 1`.
     pub fn attractor_naive(
         &self,
         alpha: Player,
@@ -361,26 +669,15 @@ impl<B: LddBackend> SymbolicParityGame<B> {
         v: &B::Ldd,
         vplayer: &[B::Ldd; 2],
         incomplete: Option<&B::Ldd>,
-        target: Option<&B::Ldd>,
         progress: &AttractorProgress,
-    ) -> Result<(B::Ldd, Option<B::Ldd>), MercError> {
+    ) -> Result<(B::Ldd, Option<AttractorLayers<B>>), MercError> {
         let mut z = u.clone();
-        let mut strategy = if self.compute_strategy {
-            Some(self.empty()?)
-        } else {
-            None
-        };
+        let mut layers = self.compute_strategy.then(|| AttractorLayers::new(u.clone()));
 
         progress.reset();
         let mut iteration = 0usize;
 
         loop {
-            if let Some(target) = target
-                && !self.manager.is_empty(&self.manager.intersection(target, &z)?)
-            {
-                return Ok((z, strategy));
-            }
-
             progress.print((iteration, num_vertices(&self.manager, &z)));
             trace!(
                 "attractor_naive: iteration {iteration}, |Z| = {}",
@@ -388,20 +685,14 @@ impl<B: LddBackend> SymbolicParityGame<B> {
             );
 
             let outside = self.manager.difference(v, &z)?;
-            let (pred, step_strategy) =
-                self.control_predecessors(alpha, &z, &outside, &outside, vplayer, incomplete)?;
+            let pred = self.control_predecessors(alpha, &z, &outside, &outside, vplayer, incomplete)?;
 
             if self.manager.is_empty(&pred) {
-                return Ok((z, strategy));
+                return Ok((z, layers));
             }
 
-            if let Some(strategy) = &mut strategy {
-                *strategy = self.manager.union(
-                    strategy,
-                    step_strategy
-                        .as_ref()
-                        .expect("control_predecessors returns Some when compute_strategy is set"),
-                )?;
+            if let Some(layers) = &mut layers {
+                layers.push_layer(pred.clone());
             }
 
             z = self.manager.union(&z, &pred)?;
@@ -412,6 +703,9 @@ impl<B: LddBackend> SymbolicParityGame<B> {
     /// Removes the winning regions from `v`, growing `winning` (and `strategy`, when
     /// [`Self::compute_strategy`] is set) in place, and returns the resulting total subgraph.
     ///
+    /// The strategy gets the layers of the attractor of each player's winning set as a piece; the
+    /// deadlocks in `sinks` have no moves.
+    ///
     /// Every deadlock in `sinks` is assigned to the *opponent* of its owner
     /// (`winning[Even] |= sinks ∩ Odd-owned`, `winning[Odd] |= sinks ∩ Even-owned`).
     pub fn compute_total_graph(
@@ -419,7 +713,7 @@ impl<B: LddBackend> SymbolicParityGame<B> {
         v: &B::Ldd,
         sinks: &B::Ldd,
         winning: &mut [B::Ldd; 2],
-        strategy: &mut [Option<B::Ldd>; 2],
+        strategy: &mut [Option<LayeredStrategy<B>>; 2],
         incomplete: Option<&B::Ldd>,
         progress: &AttractorProgress,
     ) -> Result<B::Ldd, MercError> {
@@ -451,7 +745,6 @@ impl<B: LddBackend> SymbolicParityGame<B> {
             v,
             &vplayer,
             incomplete,
-            None,
             progress,
         )?;
         let (w1, s1) = self.attractor(
@@ -460,23 +753,15 @@ impl<B: LddBackend> SymbolicParityGame<B> {
             v,
             &vplayer,
             incomplete,
-            None,
             progress,
         )?;
         winning[Player::Even.to_index()] = w0;
         winning[Player::Odd.to_index()] = w1;
 
-        if self.compute_strategy {
-            let s0 = s0.expect("compute_strategy is set");
-            let s1 = s1.expect("compute_strategy is set");
-            strategy[Player::Even.to_index()] = Some(match strategy[Player::Even.to_index()].take() {
-                Some(existing) => self.manager.union(&existing, &s0)?,
-                None => s0,
-            });
-            strategy[Player::Odd.to_index()] = Some(match strategy[Player::Odd.to_index()].take() {
-                Some(existing) => self.manager.union(&existing, &s1)?,
-                None => s1,
-            });
+        for (strategy, layers) in strategy.iter_mut().zip([s0, s1]) {
+            if let Some(layers) = layers {
+                strategy.get_or_insert_with(LayeredStrategy::new).push_attractor(layers);
+            }
         }
 
         self.manager
@@ -511,7 +796,13 @@ impl<B: LddBackend> SymbolicParityGame<B> {
 
     /// Computes the monotone attractor set of `u` for player `alpha` at priority `c` within `v`:
     /// like [`Self::attractor`], but every vertex pulled in is additionally required to have
-    /// priority at most `c`.
+    /// priority at most `c`, together with its layers when [`Self::compute_strategy`] is set.
+    ///
+    /// Unlike [`Self::attractor`], the set does not include `u` itself, only the vertices pulled in.
+    /// The layers are `[u, L₁, …]`, with `L_i` the vertices pulled in at iteration `i`. The layers
+    /// `L₁, …` are pairwise disjoint with union the returned set, and may overlap `u`. Every `alpha`
+    /// vertex in `L_i` has an edge into `u ∪ L_{i-1}`, and every opponent vertex in `L_i` has all its
+    /// edges within `v` into `u ∪ L₁ ∪ … ∪ L_{i-1}`.
     #[allow(clippy::too_many_arguments)]
     pub fn monotone_attractor(
         &self,
@@ -522,29 +813,35 @@ impl<B: LddBackend> SymbolicParityGame<B> {
         vplayer: &[B::Ldd; 2],
         incomplete: Option<&B::Ldd>,
         target: Option<&B::Ldd>,
-    ) -> Result<B::Ldd, MercError> {
+    ) -> Result<(B::Ldd, Option<AttractorLayers<B>>), MercError> {
         let vc = self.vertices_with_priority_at_most(v, c)?;
 
         let mut z = self.empty()?;
         let mut todo = u.clone();
         let mut z_outside = v.clone();
+        let mut layers = self.compute_strategy.then(|| AttractorLayers::new(u.clone()));
 
         while !self.manager.is_empty(&todo) {
             if let Some(target) = target
                 && !self.manager.is_empty(&self.manager.intersection(target, &z)?)
             {
-                return Ok(z);
+                return Ok((z, layers));
             }
 
             let search_target = self.manager.union(&todo, u)?;
             let outside = self.manager.difference(&z_outside, u)?;
-            let (pred, _) = self.control_predecessors(alpha, &search_target, v, &outside, vplayer, incomplete)?;
+            let pred = self.control_predecessors(alpha, &search_target, v, &outside, vplayer, incomplete)?;
             todo = self.manager.intersection(&vc, &self.manager.difference(&pred, &z)?)?;
+            if let Some(layers) = &mut layers
+                && !self.manager.is_empty(&todo)
+            {
+                layers.push_layer(todo.clone());
+            }
             z = self.manager.union(&z, &todo)?;
             z_outside = self.manager.difference(&z_outside, &todo)?;
         }
 
-        Ok(z)
+        Ok((z, layers))
     }
 
     /// Returns the vertices of `v` for which partial solving is safe with respect to `alpha`: no
@@ -568,12 +865,12 @@ impl<B: LddBackend> SymbolicParityGame<B> {
         let seed = self.manager.intersection(incomplete, &vplayer[opponent.to_index()])?;
         let seed = self.manager.union(&seed, &sinks_of_incomplete)?;
 
-        let (attracted, _) = self.attractor(opponent, &seed, v, &vplayer, None, None, progress)?;
+        let (attracted, _) = self.attractor(opponent, &seed, v, &vplayer, None, progress)?;
         self.manager.difference(v, &attracted)
     }
 
     /// One-shot control-predecessors computation, with `outside` computed automatically as `v \
-    /// u` and its strategy contribution discarded.
+    /// u`.
     pub fn control_predecessors_within(
         &self,
         alpha: Player,
@@ -583,66 +880,46 @@ impl<B: LddBackend> SymbolicParityGame<B> {
         incomplete: Option<&B::Ldd>,
     ) -> Result<B::Ldd, MercError> {
         let outside = self.manager.difference(v, u)?;
-        Ok(self.control_predecessors(alpha, u, v, &outside, vplayer, incomplete)?.0)
+        self.control_predecessors(alpha, u, v, &outside, vplayer, incomplete)
     }
 
-    /// Returns a copy of this game where every `alpha`-owned source vertex has
-    /// had its outgoing edges restricted to `strategy`.
+    /// Returns a copy of this game in which the edges of the `alpha` vertices are restricted to
+    /// `strategy`: an `alpha` vertex keeps the edges [`LayeredStrategy`] allows it, which is none
+    /// when it is in no layer after the first of a piece.
+    /// The edges of the opponent are unchanged.
     ///
-    /// `strategy` is expected over the doubled, interleaved global vector
-    /// `[from_0, to_0, from_1, to_1, …]`. A group's row is classified as `alpha`-owned by
-    /// projecting it onto the group's own read positions and testing membership of
-    /// `owned[alpha]`; every other row passes through unchanged. This requires every group's read
-    /// positions to determine the owner of its source vertex.
-    pub fn apply_strategy(&self, alpha: Player, strategy: &B::Ldd) -> Result<Self, MercError> {
-        let all_vertices = self.vertices();
-        let strategy_is_empty = self.manager.is_empty(strategy);
-        let alpha_vertices = &self.owned[alpha.to_index()];
+    /// No edge relation is built: [`Self::predecessors`] and [`Self::successors`] of the copy
+    /// apply the moves of `strategy` to every query.
+    ///
+    /// # Panics
+    ///
+    /// When this game is itself the result of `apply_strategy`.
+    pub fn apply_strategy(&self, alpha: Player, strategy: &LayeredStrategy<B>) -> Result<Self, MercError> {
+        assert!(
+            self.restriction.is_none(),
+            "apply_strategy: the game is already restricted to a strategy"
+        );
 
-        // The interleaved cartesian product doesn't depend on the group; only its projection onto
-        // each group's own read/write shape (below) does.
-        let alpha_rows_full = merge(&self.manager, alpha_vertices, all_vertices)?;
-
-        let mut relations = Vec::with_capacity(self.relations.len());
-        for relation in &self.relations {
-            let keep: Vec<usize> = relation
-                .read_indices
-                .iter()
-                .map(|&r| 2 * r as usize)
-                .chain(relation.write_indices.iter().map(|&w| 2 * w as usize + 1))
-                .collect();
-            let projection_meta = self.manager.projection_meta(&keep)?;
-
-            // The rows of this group whose source is `alpha`-owned, in the group's own
-            // read/write shape.
-            let alpha_rows = self.manager.project(&alpha_rows_full, &projection_meta)?;
-            let alpha_part = self.manager.intersection(&relation.relation, &alpha_rows)?;
-            let other_part = self.manager.difference(&relation.relation, &alpha_part)?;
-
-            let restricted_alpha_part = if strategy_is_empty {
-                self.empty()?
-            } else {
-                let projected_strategy = self.manager.project(strategy, &projection_meta)?;
-                self.manager.intersection(&alpha_part, &projected_strategy)?
-            };
-
-            let new_relation = self.manager.union(&other_part, &restricted_alpha_part)?;
-
-            relations.push(SymbolicRelation {
-                relation: new_relation,
-                meta: relation.meta.clone(),
-                read_indices: relation.read_indices.clone(),
-                write_indices: relation.write_indices.clone(),
-            });
-        }
-
+        let moves = strategy.prepare(&self.manager, &self.owned[alpha.to_index()])?;
         Ok(Self {
             manager: self.manager.clone(),
             vertices: self.vertices.clone(),
             owned: self.owned.clone(),
             priorities: self.priorities.clone(),
-            relations,
+            relations: self
+                .relations
+                .iter()
+                .map(|relation| SymbolicRelation {
+                    relation: relation.relation.clone(),
+                    meta: relation.meta.clone(),
+                    read_indices: relation.read_indices.clone(),
+                    write_indices: relation.write_indices.clone(),
+                })
+                .collect(),
             compute_strategy: self.compute_strategy,
+            attractor_algorithm: self.attractor_algorithm,
+            saturation_epoch: SaturationEpoch::fresh(),
+            restriction: Some(Restriction { player: alpha, moves }),
         })
     }
 }

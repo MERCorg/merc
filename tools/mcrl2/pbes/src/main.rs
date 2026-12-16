@@ -23,7 +23,6 @@ use mcrl2::verbosity_to_log_level;
 use merc_symbolic::BddBackend;
 use merc_symbolic::ExplorationArgs;
 use merc_symbolic::LddBackend;
-use merc_symbolic::ReachabilityOptions;
 use merc_symbolic::ReorderArgs;
 use merc_symbolic::SummandGrouping;
 use merc_symbolic::SymbolicArgs;
@@ -65,6 +64,7 @@ use merc_pbes::write_dot;
 use merc_explore::CacheLPS;
 use merc_explore::CachingStrategy;
 use merc_explore::ExplorationStrategy;
+use merc_vpg::AttractorAlgorithm;
 use merc_vpg::ExtendedParityGame;
 use merc_vpg::PG;
 use merc_vpg::PGBuilder;
@@ -348,16 +348,6 @@ impl SymbolicExploreArgs {
             grouping: self.groups.clone(),
             order: self.reorder.variable_order()?,
         })
-    }
-
-    /// Returns the reachability options these flags select. The deadlocks are decided by the caller.
-    fn reachability_options(&self) -> ReachabilityOptions {
-        ReachabilityOptions {
-            strategy: self.exploration.strategy,
-            cached: self.cached,
-            saturation_rounds: self.exploration.saturation_rounds(),
-            ..ReachabilityOptions::default()
-        }
     }
 }
 
@@ -746,7 +736,8 @@ impl WithBackend for ExploreSymbolic<'_> {
             self.srf_pbes,
             self.rewriter,
             self.encoding,
-            &self.args.symbolic.reachability_options(),
+            self.args.symbolic.exploration.strategy,
+            self.args.symbolic.cached,
             self.timing,
         )?;
         println!(
@@ -809,7 +800,8 @@ impl WithBackend for SolveSymbolic<'_> {
                 srf_pbes,
                 rewriter,
                 encoding,
-                &args.symbolic.reachability_options(),
+                args.symbolic.exploration.strategy,
+                args.symbolic.cached,
                 args.verify_solution,
                 timing,
             )
@@ -822,7 +814,13 @@ impl WithBackend for SolveSymbolic<'_> {
             info!("Parity game written to '{}'", output.display());
         }
 
-        let epg = ExtendedParityGame::new(symbolic.game, symbolic.initial_vertex, symbolic.sinks);
+        let epg = ExtendedParityGame::new(
+            symbolic
+                .game
+                .with_attractor_algorithm(AttractorAlgorithm::from(args.symbolic.exploration.strategy)),
+            symbolic.initial_vertex,
+            symbolic.sinks,
+        );
 
         // Verifying needs the full winning partition, not just the initial vertex's winner, so it
         // disables the early termination plain solving relies on for speed.

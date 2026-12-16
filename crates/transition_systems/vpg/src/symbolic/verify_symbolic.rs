@@ -158,6 +158,7 @@ mod tests {
 
     use merc_utilities::random_test;
 
+    use crate::AttractorAlgorithm;
     use crate::ExtendedParityGame;
     use crate::encode_parity_game;
     use crate::random_parity_game;
@@ -221,7 +222,12 @@ mod tests {
             let empty_sinks = symbolic.sinks(&all_vertices, &all_vertices).unwrap();
             let initial = manager.singleton(&cubes[0]).unwrap();
 
-            let epg = ExtendedParityGame::new(symbolic, initial, empty_sinks);
+            let algorithm = [
+                AttractorAlgorithm::Frontier,
+                AttractorAlgorithm::Chaining,
+                AttractorAlgorithm::Saturation,
+            ][rng.random_range(0..3)];
+            let epg = ExtendedParityGame::new(symbolic.with_attractor_algorithm(algorithm), initial, empty_sinks);
             let (_, solution) = solve_symbolic_zielonka(&epg, false).unwrap();
 
             verify_symbolic_strategy(&epg.game, &epg.initial_vertex, &solution).unwrap();
@@ -241,7 +247,12 @@ mod tests {
             let sinks = symbolic.sinks(&all_vertices, &all_vertices).unwrap();
             let initial = manager.singleton(&cubes[0]).unwrap();
 
-            let epg = ExtendedParityGame::new(symbolic, initial, sinks);
+            let algorithm = [
+                AttractorAlgorithm::Frontier,
+                AttractorAlgorithm::Chaining,
+                AttractorAlgorithm::Saturation,
+            ][rng.random_range(0..3)];
+            let epg = ExtendedParityGame::new(symbolic.with_attractor_algorithm(algorithm), initial, sinks);
             let (_, solution) = solve_symbolic_zielonka(&epg, false).unwrap();
 
             verify_symbolic_strategy(&epg.game, &epg.initial_vertex, &solution).unwrap();
