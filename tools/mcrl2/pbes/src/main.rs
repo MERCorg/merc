@@ -23,6 +23,7 @@ use mcrl2::verbosity_to_log_level;
 use merc_symbolic::BddBackend;
 use merc_symbolic::ExplorationArgs;
 use merc_symbolic::LddBackend;
+use merc_symbolic::ReachabilityOptions;
 use merc_symbolic::ReorderArgs;
 use merc_symbolic::SummandGrouping;
 use merc_symbolic::SymbolicArgs;
@@ -731,13 +732,19 @@ impl WithBackend for ExploreSymbolic<'_> {
     type Output = ();
 
     fn run<L: LddBackend, B: BddBackend>(self, storage: &L, _new_bdd_backend: &dyn Fn() -> B) -> Result<(), MercError> {
+        let options = ReachabilityOptions {
+            cached: self.args.symbolic.cached,
+            strategy: self.args.symbolic.exploration.strategy,
+            saturation_rounds: self.args.symbolic.exploration.saturation_rounds(),
+            ..Default::default()
+        };
+
         let states = explore_pbes_symbolic(
             storage,
             self.srf_pbes,
             self.rewriter,
             self.encoding,
-            self.args.symbolic.exploration.strategy,
-            self.args.symbolic.cached,
+            &options,
             self.timing,
         )?;
         println!(
@@ -794,14 +801,20 @@ impl WithBackend for SolveSymbolic<'_> {
             timing,
         } = self;
 
+        let options = ReachabilityOptions {
+            cached: self.args.symbolic.cached,
+            strategy: self.args.symbolic.exploration.strategy,
+            saturation_rounds: self.args.symbolic.exploration.saturation_rounds(),
+            ..Default::default()
+        };
+
         let symbolic = timing.measure("instantiation", || {
             explore_pbes_symbolic_game(
                 storage,
                 srf_pbes,
                 rewriter,
                 encoding,
-                args.symbolic.exploration.strategy,
-                args.symbolic.cached,
+                &options,
                 args.verify_solution,
                 timing,
             )
