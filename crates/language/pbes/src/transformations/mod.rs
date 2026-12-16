@@ -1,10 +1,14 @@
 mod one_point_rule_rewrite;
+mod order_quantified_variables;
+mod quantifiers_inside;
 mod simple_expression;
 mod simplify;
 mod srf;
 mod srf_pbes;
 
 pub use one_point_rule_rewrite::one_point_rule_rewrite;
+pub use order_quantified_variables::order_quantified_variables;
+pub use quantifiers_inside::quantifiers_inside;
 pub use simple_expression::is_simple_expression;
 pub use simplify::replace_instantiations;
 pub use simplify::simplify;

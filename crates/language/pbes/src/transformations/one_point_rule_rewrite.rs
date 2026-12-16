@@ -21,7 +21,6 @@ use merc_utilities::optimized_not;
 use merc_utilities::optimized_or;
 
 use crate::Pbes;
-use crate::PbesEquation;
 use crate::PbesExpression;
 use crate::PbesFold;
 use crate::PbesKind;
@@ -53,38 +52,28 @@ use crate::transformations::simplify::occurring;
 pub fn one_point_rule_rewrite<R: RewriteEngine>(pbes: &Pbes, rewriter: &mut R) -> Pbes {
     let mut eliminated = 0;
     let mut cache = HashMap::new();
-    let equations = pbes
-        .equations
-        .iter()
-        .map(|equation| {
-            let formula = fold_pbes_expr(&equation.formula.copy(), &mut cache, |expr, node| match node {
-                PbesFold::Not(body) => optimized_not(body),
-                PbesFold::And(lhs, rhs) => optimized_and(lhs, rhs),
-                PbesFold::Or(lhs, rhs) => optimized_or(lhs, rhs),
-                PbesFold::Imp(lhs, rhs) => optimized_implies(lhs, rhs),
-                PbesFold::Forall(variables, body) => {
-                    let variables = variables.to_vec();
-                    eliminate(Quantifier::Forall, &variables, &body, rewriter, &mut eliminated)
-                        .unwrap_or_else(|| PbesExpression::forall(&variables, &body))
-                }
-                PbesFold::Exists(variables, body) => {
-                    let variables = variables.to_vec();
-                    eliminate(Quantifier::Exists, &variables, &body, rewriter, &mut eliminated)
-                        .unwrap_or_else(|| PbesExpression::exists(&variables, &body))
-                }
-                PbesFold::True | PbesFold::False | PbesFold::Data(_) | PbesFold::Instantiation(_) => expr.protect(),
-            });
-            PbesEquation::new(equation.symbol, equation.variable.clone(), formula)
+    let result = pbes.map_formulas(|formula| {
+        fold_pbes_expr(&formula.copy(), &mut cache, |expr, node| match node {
+            PbesFold::Not(body) => optimized_not(body),
+            PbesFold::And(lhs, rhs) => optimized_and(lhs, rhs),
+            PbesFold::Or(lhs, rhs) => optimized_or(lhs, rhs),
+            PbesFold::Imp(lhs, rhs) => optimized_implies(lhs, rhs),
+            PbesFold::Forall(variables, body) => {
+                let variables = variables.to_vec();
+                eliminate(Quantifier::Forall, &variables, &body, rewriter, &mut eliminated)
+                    .unwrap_or_else(|| PbesExpression::forall(&variables, &body))
+            }
+            PbesFold::Exists(variables, body) => {
+                let variables = variables.to_vec();
+                eliminate(Quantifier::Exists, &variables, &body, rewriter, &mut eliminated)
+                    .unwrap_or_else(|| PbesExpression::exists(&variables, &body))
+            }
+            PbesFold::True | PbesFold::False | PbesFold::Data(_) | PbesFold::Instantiation(_) => expr.protect(),
         })
-        .collect();
+    });
 
     info!("The one point rule eliminated {eliminated} quantified variable(s)");
-    Pbes::new(
-        pbes.data_specification.clone(),
-        pbes.global_variables.clone(),
-        equations,
-        pbes.initial_state.clone(),
-    )
+    result
 }
 
 /// Applies the one-point rule to `quantifier variables . body`, and adds the number of variables

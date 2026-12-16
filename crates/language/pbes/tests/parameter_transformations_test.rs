@@ -54,9 +54,12 @@ use merc_pbes::fold_pbes_expr;
 use merc_pbes::is_simple_expression;
 use merc_pbes::is_srf;
 use merc_pbes::one_point_rule_rewrite;
+use merc_pbes::order_quantified_variables;
 use merc_pbes::pbes_to_pre_srf;
 use merc_pbes::pbes_to_srf;
+use merc_pbes::quantifiers_inside;
 use merc_pbes::read_pbes;
+use merc_pbes::simplify_pbes;
 use merc_pbes::simplify_srf_pbes;
 use merc_pbes::write_pbes;
 use merc_sabre::InnermostRewriter;
@@ -506,6 +509,44 @@ fn test_random_one_point_rule_keeps_the_solution() {
             solution(&input, &mut rewriter),
             "the one-point rule changes the solution of\n{input}\ninto\n{result}"
         );
+    });
+}
+
+/// Simplifying, moving quantifiers inwards and ordering the quantified variables keep the solution
+/// of the initial instantiation. Nothing is left to simplify or to move afterwards.
+#[test]
+#[cfg_attr(miri, ignore)] // Too slow under miri.
+fn test_random_quantifier_transformations_keep_the_solution() {
+    let mut rewriter = bool_rewriter();
+    random_test(1000, |rng| {
+        let input = random_pbes(rng, false);
+        let expected = solution(&input, &mut rewriter);
+        let simplified = simplify_pbes(&input);
+        let inside = quantifiers_inside(&simplified);
+        for (what, result) in [
+            ("simplifying", &simplified),
+            ("moving quantifiers inwards", &inside),
+            (
+                "moving quantifiers inwards without simplifying",
+                &quantifiers_inside(&input),
+            ),
+            ("ordering the quantified variables", &order_quantified_variables(&input)),
+        ] {
+            assert_eq!(
+                solution(result, &mut rewriter),
+                expected,
+                "{what} changes the solution of\n{input}\ninto\n{result}"
+            );
+        }
+
+        for (what, result) in [
+            ("simplify", simplify_pbes(&inside)),
+            ("quantifiers_inside", quantifiers_inside(&inside)),
+        ] {
+            for (before, after) in inside.equations.iter().zip(&result.equations) {
+                assert_eq!(before.formula, after.formula, "{what} changes the result for\n{input}");
+            }
+        }
     });
 }
 

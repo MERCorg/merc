@@ -4,22 +4,16 @@ use ahash::AHashSet;
 use merc_data::DataVariable;
 use merc_data::collect_variables;
 use merc_utilities::optimized_and;
-use merc_utilities::optimized_conjunction;
-use merc_utilities::optimized_disjunction;
 use merc_utilities::optimized_implies;
 use merc_utilities::optimized_not;
 use merc_utilities::optimized_or;
 
 use crate::Pbes;
-use crate::PbesEquation;
 use crate::PbesExpression;
 use crate::PbesExpressionRef;
 use crate::PbesFold;
-use crate::PbesKind;
 use crate::PropositionalVariableInstantiationRef;
 use crate::fold_pbes_expr;
-use crate::split_and;
-use crate::split_or;
 
 /// Applies [simplify] to the right-hand side of every equation of `pbes`.
 ///
@@ -28,24 +22,7 @@ use crate::split_or;
 /// Every sort of a quantified variable is non-empty; see [simplify].
 pub fn simplify_pbes(pbes: &Pbes) -> Pbes {
     let mut cache = HashMap::new();
-    let equations = pbes
-        .equations
-        .iter()
-        .map(|equation| {
-            PbesEquation::new(
-                equation.symbol,
-                equation.variable.clone(),
-                simplify(&equation.formula.copy(), &mut cache),
-            )
-        })
-        .collect();
-
-    Pbes::new(
-        pbes.data_specification.clone(),
-        pbes.global_variables.clone(),
-        equations,
-        pbes.initial_state.clone(),
-    )
+    pbes.map_formulas(|formula| simplify(&formula.copy(), &mut cache))
 }
 
 /// Simplifies `expr` bottom-up:
@@ -54,12 +31,8 @@ pub fn simplify_pbes(pbes: &Pbes) -> Pbes {
 /// - A quantified variable that does not occur in the body is removed, and a quantifier without
 ///   variables is replaced by its body. In particular a quantifier over a closed body, such as a
 ///   constant, is removed.
-/// - `exists v . a || b` becomes `(exists v . a) || (exists v . b)`, and dually `forall` is
-///   distributed over `&&`.
-/// - `exists v . a && b` becomes `a && exists v . b` when `a` does not use `v`, and dually for
-///   `forall` over `||`.
 ///
-/// Two data operands of `&&` or `||` are not merged into a single data expression.
+/// Quantifiers are not moved, see [quantifiers_inside](crate::quantifiers_inside) for that. Two data operands of `&&` or `||` are not merged into a single data expression.
 ///
 /// Whether a variable occurs is decided conservatively: an occurrence that is bound by a nested
 /// quantifier or data binder counts as well, which can only keep a variable that could have been
@@ -98,82 +71,24 @@ where
         PbesFold::And(lhs, rhs) => optimized_and(lhs, rhs),
         PbesFold::Or(lhs, rhs) => optimized_or(lhs, rhs),
         PbesFold::Imp(lhs, rhs) => optimized_implies(lhs, rhs),
-        PbesFold::Forall(variables, body) => quantify(false, &variables.to_vec(), body),
-        PbesFold::Exists(variables, body) => quantify(true, &variables.to_vec(), body),
+        PbesFold::Forall(variables, body) => {
+            let variables = occurring(&variables.to_vec(), &body);
+            if variables.is_empty() {
+                body
+            } else {
+                PbesExpression::forall(&variables, &body)
+            }
+        }
+        PbesFold::Exists(variables, body) => {
+            let variables = occurring(&variables.to_vec(), &body);
+            if variables.is_empty() {
+                body
+            } else {
+                PbesExpression::exists(&variables, &body)
+            }
+        }
         PbesFold::True | PbesFold::False | PbesFold::Data(_) => expr.protect(),
     })
-}
-
-/// Returns `exists variables . body`, or `forall` when `is_exists` is false, simplified as
-/// described in [simplify]. The body has already been simplified.
-fn quantify(is_exists: bool, variables: &[DataVariable], body: PbesExpression) -> PbesExpression {
-    let variables = occurring(variables, &body);
-    if variables.is_empty() {
-        return body;
-    }
-
-    // `exists` distributes over `||` and `forall` over `&&`.
-    let distributes = if is_exists {
-        matches!(body.kind(), PbesKind::Or(..))
-    } else {
-        matches!(body.kind(), PbesKind::And(..))
-    };
-
-    if distributes {
-        let operands = if is_exists {
-            split_or(&body.copy())
-        } else {
-            split_and(&body.copy())
-        };
-        let quantified = operands
-            .into_iter()
-            .map(|operand| quantify(is_exists, &variables, operand.protect()));
-        return if is_exists {
-            optimized_disjunction(quantified)
-        } else {
-            optimized_conjunction(quantified)
-        };
-    }
-
-    // The operands of `exists v . a && b` (or `forall v . a || b`) that do not use the variables
-    // are moved out of the quantifier.
-    let narrows = if is_exists {
-        matches!(body.kind(), PbesKind::And(..))
-    } else {
-        matches!(body.kind(), PbesKind::Or(..))
-    };
-
-    if narrows {
-        let operands = if is_exists {
-            split_and(&body.copy())
-        } else {
-            split_or(&body.copy())
-        };
-        let (inside, outside): (Vec<PbesExpression>, Vec<PbesExpression>) = operands
-            .into_iter()
-            .map(|operand| operand.protect())
-            .partition(|operand| !occurring(&variables, operand).is_empty());
-
-        if !outside.is_empty() {
-            let (inside, outside) = if is_exists {
-                (optimized_conjunction(inside), optimized_conjunction(outside))
-            } else {
-                (optimized_disjunction(inside), optimized_disjunction(outside))
-            };
-            let quantified = quantify(is_exists, &variables, inside);
-            return if is_exists {
-                optimized_conjunction([outside, quantified])
-            } else {
-                optimized_disjunction([outside, quantified])
-            };
-        }
-    }
-
-    if is_exists {
-        PbesExpression::exists(&variables, &body)
-    } else {
-        PbesExpression::forall(&variables, &body)
-    }
 }
 
 /// The `variables` that occur in `expr`, in their original order. See [simplify] for
@@ -222,11 +137,6 @@ mod tests {
         PropositionalVariableInstantiation::new("X", &arguments).into()
     }
 
-    fn y(arguments: &[DataVariable]) -> PbesExpression {
-        let arguments: Vec<DataExpression> = arguments.iter().cloned().map(DataExpression::from).collect();
-        PropositionalVariableInstantiation::new("Y", &arguments).into()
-    }
-
     #[test]
     fn test_removes_unused_variables() {
         let (n, m) = (variable("n"), variable("m"));
@@ -248,60 +158,5 @@ mod tests {
         let body = PbesExpression::and(&b, &x(&[]));
         let expr = PbesExpression::exists(&[variable("n")], &body);
         assert_eq!(simplify(&expr.copy(), &mut HashMap::new()), body);
-    }
-
-    #[test]
-    fn test_moves_operands_out() {
-        let n = variable("n");
-        let n_ = std::slice::from_ref(&n);
-
-        // exists n . X && Y(n) becomes X && exists n . Y(n).
-        let expr = PbesExpression::exists(n_, &PbesExpression::and(&x(&[]), &y(n_)));
-        assert_eq!(
-            simplify(&expr.copy(), &mut HashMap::new()),
-            PbesExpression::and(&x(&[]), &PbesExpression::exists(n_, &y(n_)))
-        );
-
-        // forall n . X || Y(n) becomes X || forall n . Y(n).
-        let expr = PbesExpression::forall(n_, &PbesExpression::or(&x(&[]), &y(n_)));
-        assert_eq!(
-            simplify(&expr.copy(), &mut HashMap::new()),
-            PbesExpression::or(&x(&[]), &PbesExpression::forall(n_, &y(n_)))
-        );
-    }
-
-    #[test]
-    fn test_distributes() {
-        let (n, m) = (variable("n"), variable("m"));
-
-        // exists n, m . X(n) || Y(m) becomes (exists n . X(n)) || (exists m . Y(m)).
-        let expr = PbesExpression::exists(
-            &[n.clone(), m.clone()],
-            &PbesExpression::or(&x(std::slice::from_ref(&n)), &y(std::slice::from_ref(&m))),
-        );
-        assert_eq!(
-            simplify(&expr.copy(), &mut HashMap::new()),
-            PbesExpression::or(
-                &PbesExpression::exists(std::slice::from_ref(&n), &x(std::slice::from_ref(&n))),
-                &PbesExpression::exists(std::slice::from_ref(&m), &y(std::slice::from_ref(&m)))
-            )
-        );
-
-        // forall n . X(n) && Y(n) becomes (forall n . X(n)) && (forall n . Y(n)).
-        let n_ = std::slice::from_ref(&n);
-        let expr = PbesExpression::forall(n_, &PbesExpression::and(&x(n_), &y(n_)));
-        assert_eq!(
-            simplify(&expr.copy(), &mut HashMap::new()),
-            PbesExpression::and(&PbesExpression::forall(n_, &x(n_)), &PbesExpression::forall(n_, &y(n_)))
-        );
-    }
-
-    /// The operands that use different variables stay together under one quantifier.
-    #[test]
-    fn test_keeps_shared_operands() {
-        let n = variable("n");
-        let n_ = std::slice::from_ref(&n);
-        let expr = PbesExpression::exists(n_, &PbesExpression::and(&x(n_), &y(n_)));
-        assert_eq!(simplify(&expr.copy(), &mut HashMap::new()), expr);
     }
 }
