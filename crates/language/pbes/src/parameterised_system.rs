@@ -346,7 +346,7 @@ fn retain_positions<T>(values: &mut Vec<T>, kept: &[bool]) {
 ///
 /// `f` is called once per distinct subformula and `bound`, so it must be a function of its
 /// arguments, as [ParameterisedSystem::map_data] requires.
-fn rebuild<F>(
+pub(crate) fn rebuild<F>(
     formula: &PbesExpression,
     f: &mut F,
     index: &HashMap<String, usize>,

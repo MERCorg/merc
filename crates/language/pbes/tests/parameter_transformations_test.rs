@@ -14,7 +14,10 @@
 //! and both keep the solution by `pbessolve`.
 
 use std::collections::HashMap;
+use std::collections::HashSet;
+use std::convert::Infallible;
 use std::fs::File;
+use std::ops::ControlFlow;
 use std::path::Path;
 use std::path::PathBuf;
 use std::process::Command;
@@ -50,6 +53,7 @@ use merc_pbes::PropositionalVariableInstantiation;
 use merc_pbes::fold_pbes_expr;
 use merc_pbes::is_simple_expression;
 use merc_pbes::is_srf;
+use merc_pbes::one_point_rule_rewrite;
 use merc_pbes::pbes_to_pre_srf;
 use merc_pbes::pbes_to_srf;
 use merc_pbes::read_pbes;
@@ -59,6 +63,7 @@ use merc_sabre::InnermostRewriter;
 use merc_sabre::RewriteEngine;
 use merc_sabre::RewriteSpecification;
 use merc_sabre::utilities::VecSubstitution;
+use merc_utilities::TermTraverse;
 use merc_utilities::random_test;
 use rand::Rng;
 use rand::RngExt;
@@ -466,6 +471,91 @@ fn test_random_parameter_transformations_keep_the_solution() {
             );
         }
     });
+}
+
+/// The number of quantified variables in the formulas of `pbes`, per distinct quantifier.
+fn quantified_variables(pbes: &Pbes) -> usize {
+    let mut count = 0;
+    let mut visited = HashSet::new();
+    for equation in &pbes.equations {
+        let _: Option<Infallible> = equation.formula.copy().visit_distinct(&mut visited, |_, kind| {
+            if let PbesKind::Forall(variables, _) | PbesKind::Exists(variables, _) = kind {
+                count += variables.iter().count();
+            }
+            ControlFlow::Continue(())
+        });
+    }
+    count
+}
+
+/// The one-point rule keeps the solution of the initial instantiation, also when quantifiers
+/// shadow other variables.
+#[test]
+#[cfg_attr(miri, ignore)] // Too slow under miri.
+fn test_random_one_point_rule_keeps_the_solution() {
+    let mut rewriter = bool_rewriter();
+    random_test(1000, |rng| {
+        let input = random_pbes(rng, false);
+        let result = one_point_rule_rewrite(&input, &mut rewriter);
+        assert!(
+            IndexedPbes::new(result.clone()).is_ok(),
+            "the one-point rule gives an ill formed PBES:\n{result}"
+        );
+        assert_eq!(
+            solution(&result, &mut rewriter),
+            solution(&input, &mut rewriter),
+            "the one-point rule changes the solution of\n{input}\ninto\n{result}"
+        );
+    });
+}
+
+/// `exists a, b . a == b && X0(b, a)` and `forall a, b . !(a == b) || X0(b, a)` both become a
+/// quantifier over one variable, and with the conjunct or disjunct that fixes `b` as well, none
+/// is left.
+#[test]
+#[cfg_attr(miri, ignore)] // Too slow under miri.
+fn test_one_point_rule_eliminates_variables() {
+    let mut rewriter = bool_rewriter();
+    let bool_sort = SortExpression::bool();
+    let (a, b, c, d) = (variable(0), variable(1), variable(2), variable(3));
+    let data = |variable: &DataVariable| DataExpression::from(variable.clone());
+    let x = instantiation("X0", &[data(&b), data(&a)]);
+    let equal = DataExpression::equal(&bool_sort, &data(&a), &data(&b));
+    let fixed = DataExpression::and(&equal, &DataExpression::equal(&bool_sort, &data(&b), &data(&c)));
+
+    for (guard, remaining) in [(equal, 1), (fixed, 0)] {
+        let not_guard = PbesExpression::from(DataExpression::negation(&guard));
+        let variables = [a.clone(), b.clone()];
+        for formula in [
+            PbesExpression::exists(&variables, &PbesExpression::and(&guard.clone().into(), &x)),
+            PbesExpression::forall(&variables, &PbesExpression::or(&not_guard, &x)),
+        ] {
+            let input = pbes(
+                vec![equation(FixpointSymbol::Nu, "X0", &[c.clone(), d.clone()], formula)],
+                &[DataExpression::bool_literal(true), DataExpression::bool_literal(false)],
+            );
+            let result = one_point_rule_rewrite(&input, &mut rewriter);
+            assert_eq!(quantified_variables(&result), remaining, "for {input}\ninto {result}");
+        }
+    }
+}
+
+/// `exists a . a == b && (forall b . X0(a, b))`: replacing `a` by `b` would capture it, so the
+/// quantifier stays.
+#[test]
+#[cfg_attr(miri, ignore)] // Too slow under miri.
+fn test_one_point_rule_avoids_capture() {
+    let (a, b, c) = (variable(0), variable(1), variable(2));
+    let data = |variable: &DataVariable| DataExpression::from(variable.clone());
+    let inner = PbesExpression::forall(std::slice::from_ref(&b), &instantiation("X0", &[data(&a), data(&b)]));
+    let guard = DataExpression::equal(&SortExpression::bool(), &data(&a), &data(&b));
+    let formula = PbesExpression::exists(std::slice::from_ref(&a), &PbesExpression::and(&guard.into(), &inner));
+    let input = pbes(
+        vec![equation(FixpointSymbol::Nu, "X0", &[b, c], formula.clone())],
+        &[DataExpression::bool_literal(true), DataExpression::bool_literal(true)],
+    );
+    let result = one_point_rule_rewrite(&input, &mut bool_rewriter());
+    assert_eq!(result.equations[0].formula, formula);
 }
 
 /// The conversions to (pre-)SRF keep the solution of the initial instantiation, also when the
