@@ -13,8 +13,8 @@ use merc_rec_tests::load_rec_from_strings;
 use merc_sabre::InnermostRewriter;
 use merc_sabre::JittyRewriter;
 use merc_sabre::NaiveRewriter;
-use merc_sabre::RewriteEngine;
 use merc_sabre::RewriteSpecification;
+use merc_sabre::Rewriter;
 use merc_sabre::SabreRewriter;
 
 /// Loads the rewrite specification and the terms to evaluate from the given REC files.
@@ -52,12 +52,7 @@ fn parse_expected(terms: &[DataExpression], expected_result: &str) -> Vec<DataEx
 }
 
 /// Rewrites every term with `rewriter` and compares against the expected results.
-fn check_rewriter(
-    rewriter: &mut impl RewriteEngine,
-    terms: &[DataExpression],
-    expected: &[DataExpression],
-    engine: &str,
-) {
+fn check_rewriter(rewriter: &mut impl Rewriter, terms: &[DataExpression], expected: &[DataExpression], engine: &str) {
     for (term, expected_result) in terms.iter().zip(expected) {
         let result = rewriter.rewrite(term);
         assert_eq!(
@@ -73,7 +68,7 @@ fn check_rewriter(
 /// `term` itself, since the arguments are normalised either way. Returns `None` for terms
 /// without arguments, which have nothing to abstract.
 fn abstract_arguments(
-    rewriter: &mut impl RewriteEngine,
+    rewriter: &mut impl Rewriter,
     term: &DataExpression,
 ) -> Option<(DataExpression, HashMap<DataVariable, DataExpression>)> {
     if !is_data_application(term) {
@@ -99,7 +94,7 @@ fn abstract_arguments(
 /// Rewrites every term with `rewriter` under a substitution that supplies its arguments, and
 /// compares against the expected results.
 fn check_rewriter_with_substitution(
-    rewriter: &mut impl RewriteEngine,
+    rewriter: &mut impl Rewriter,
     terms: &[DataExpression],
     expected: &[DataExpression],
     engine: &str,

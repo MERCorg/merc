@@ -38,7 +38,7 @@ use merc_utilities::Timing;
 use merc_lps::LinearProcessSpecification;
 use merc_lps::LpsMultiActionLabel;
 use merc_lps::PrepareOptions;
-use merc_lps::Rewriter;
+use merc_lps::RewriterKind;
 use merc_lps::explore_lps_explicit;
 use merc_lps::explore_lps_explicit_parallel;
 use merc_lps::explore_lps_symbolic;
@@ -67,8 +67,8 @@ struct Cli {
     no_preprocess: bool,
 
     /// The rewrite engine used to evaluate data expressions.
-    #[arg(long, global = true, value_enum, default_value_t = Rewriter::default())]
-    rewriter: Rewriter,
+    #[arg(long, global = true, value_enum, default_value_t = RewriterKind::default())]
+    rewriter: RewriterKind,
 
     #[command(flatten)]
     symbolic: SymbolicArgs,

@@ -10,7 +10,7 @@ use merc_data::to_untyped_data_expression;
 use merc_rec_tests::load_rec_from_strings;
 use merc_sabre::InnermostRewriter;
 use merc_sabre::JittyRewriter;
-use merc_sabre::RewriteEngine;
+use merc_sabre::Rewriter;
 use merc_sabre::SabreRewriter;
 use merc_sabre::SetAutomaton;
 

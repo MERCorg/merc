@@ -11,7 +11,7 @@ use merc_data::DataVariable;
 use merc_data::is_closed;
 use merc_data::is_data_application;
 use merc_enumerate::FreshVariableGenerator;
-use merc_sabre::RewriteEngine;
+use merc_sabre::Rewriter;
 use merc_sabre::utilities::VecSubstitution;
 
 use crate::EquationIndex;
@@ -40,7 +40,7 @@ use crate::ParameterisedSystem;
 pub fn replace_constants_by_variables<S, R, I>(system: &mut S, names: I, rewriter: &mut R) -> VecSubstitution
 where
     S: ParameterisedSystem,
-    R: RewriteEngine,
+    R: Rewriter,
     I: IntoIterator<Item = String>,
 {
     let mut replacer = ConstantReplacer {
@@ -109,7 +109,7 @@ enum Replaced {
     Open(DataExpression),
 }
 
-impl<R: RewriteEngine> ConstantReplacer<'_, R> {
+impl<R: Rewriter> ConstantReplacer<'_, R> {
     /// Replaces the maximal closed applications in `expression`, which are those whose
     /// enclosing application is open. The head of an application is kept as it is.
     fn replace(&mut self, expression: &DataExpression) -> DataExpression {

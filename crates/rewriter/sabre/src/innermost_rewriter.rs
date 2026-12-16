@@ -6,9 +6,9 @@ use merc_data::DataExpressionRef;
 
 use crate::Enumerator;
 use crate::NoQuantifierEnumerator;
-use crate::RewriteEngine;
 use crate::RewriteMetrics;
 use crate::RewriteSpecification;
+use crate::Rewriter;
 use crate::Rule;
 use crate::matching::condition_cache::DEFAULT_MAX_ENTRIES;
 use crate::matching::conditions::EMACondition;
@@ -34,7 +34,7 @@ pub struct InnermostRewriter<E: Enumerator = NoQuantifierEnumerator> {
     machine: RewriteMachine<E, InnermostScheduler>,
 }
 
-impl<E: Enumerator> RewriteEngine for InnermostRewriter<E> {
+impl<E: Enumerator> Rewriter for InnermostRewriter<E> {
     fn rewrite(&mut self, t: &DataExpression) -> DataExpression {
         self.machine.rewrite_under(t, &EmptySubstitution)
     }

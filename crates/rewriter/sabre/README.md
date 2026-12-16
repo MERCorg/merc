@@ -18,7 +18,7 @@ use merc_aterm::ATerm;
 use merc_sabre::test_utility::create_rewrite_rule;
 use merc_sabre::RewriteSpecification;
 use merc_sabre::SabreRewriter;
-use merc_sabre::RewriteEngine;
+use merc_sabre::Rewriter;
 
 use merc_data::to_untyped_data_expression;
 

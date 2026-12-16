@@ -9,7 +9,7 @@ use merc_data::DataExpression;
 use merc_data::DataExpressionKind;
 use merc_data::DataExpressionRef;
 use merc_data::DataVariable;
-use merc_sabre::RewriteEngine;
+use merc_sabre::Rewriter;
 use merc_sabre::utilities::VecSubstitution;
 use merc_utilities::ChainIter;
 use merc_utilities::ChainStack;
@@ -38,9 +38,9 @@ use crate::binding::SingleSubstitution;
 /// substitution of the eliminated variables, in `vars` order, by their values.
 /// No value mentions an eliminated variable, but a value may mention a remaining
 /// one, as `n` in the value of `m` for `m == n`. The caller applies the
-/// substitution with [`RewriteEngine::rewrite_with`] to the other terms in the
+/// substitution with [`Rewriter::rewrite_with`] to the other terms in the
 /// scope of `vars`, such as the assignments of a summand.
-pub fn simplify_one_point<R: RewriteEngine>(
+pub fn simplify_one_point<R: Rewriter>(
     rewriter: &mut R,
     kind: QuantifierKind,
     vars: &[DataVariable],
@@ -82,7 +82,7 @@ pub fn simplify_one_point<R: RewriteEngine>(
 /// `body` must already be in normal form: every subterm of a normal form is
 /// itself one, which is what makes the `e` side of a matched (dis)equation
 /// usable directly as a substitution image without re-rewriting it.
-fn apply_one_point_rule<R: RewriteEngine>(
+fn apply_one_point_rule<R: Rewriter>(
     rewriter: &mut R,
     guard: &mut BindingGuard<'_, '_>,
     mut vars: Vec<DataVariable>,
@@ -178,8 +178,8 @@ mod tests {
     use merc_data::DataVariable;
     use merc_data::SortExpression;
     use merc_data::is_bool_literal;
-    use merc_sabre::RewriteEngine;
     use merc_sabre::RewriteSpecification;
+    use merc_sabre::Rewriter;
     use merc_sabre::Rule;
     use merc_sabre::SabreRewriter;
     use merc_utilities::random_test;

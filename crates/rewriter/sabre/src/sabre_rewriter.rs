@@ -25,7 +25,7 @@ use crate::utilities::apply_substitution;
 use crate::utilities::data_substitute_with;
 
 /// A shared trait for all the rewriters
-pub trait RewriteEngine {
+pub trait Rewriter {
     /// Rewrites the given term into normal form.
     fn rewrite(&mut self, term: &DataExpression) -> DataExpression;
 
@@ -66,7 +66,7 @@ pub struct SabreRewriter {
     metrics: RewriteMetrics,
 }
 
-impl RewriteEngine for SabreRewriter {
+impl Rewriter for SabreRewriter {
     fn rewrite(&mut self, term: &DataExpression) -> DataExpression {
         self.stack_based_normalise(term)
     }

@@ -10,8 +10,8 @@ use tempfile::tempdir;
 use toml::Table;
 
 use merc_data::DataExpression;
-use merc_sabre::RewriteEngine;
 use merc_sabre::RewriteSpecification;
+use merc_sabre::Rewriter;
 use merc_sabre_ffi::DataExpressionFFI;
 use merc_sabre_ffi::DataExpressionRefFFI;
 use merc_sabre_ffi::SabreRewriteVTable;
@@ -38,7 +38,7 @@ pub struct SabreCompilingRewriter {
     _temp_dir: Option<TempDir>,
 }
 
-impl RewriteEngine for SabreCompilingRewriter {
+impl Rewriter for SabreCompilingRewriter {
     fn rewrite(&mut self, term: &DataExpression) -> DataExpression {
         let result = (self.rewrite_fn)(&data_expression_ref_from_term(term));
 
@@ -150,8 +150,8 @@ mod tests {
     use merc_data::to_untyped_data_expression;
     use merc_rec_tests::load_rec_from_strings;
     use merc_sabre::InnermostRewriter;
-    use merc_sabre::RewriteEngine;
     use merc_sabre::RewriteSpecification;
+    use merc_sabre::Rewriter;
     use merc_sabre::Rule;
     use test_log::test;
 

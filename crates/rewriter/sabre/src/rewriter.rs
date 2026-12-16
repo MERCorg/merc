@@ -1,7 +1,7 @@
 use crate::InnermostRewriter;
 use crate::NaiveRewriter;
-use crate::RewriteEngine;
 use crate::RewriteSpecification;
+use crate::Rewriter;
 use crate::SabreRewriter;
 use crate::utilities::RewriteSubstitution;
 use merc_data::DataExpression;
@@ -9,7 +9,7 @@ use merc_data::DataExpression;
 /// The rewrite engines that can drive the exploration of an LPS.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 #[cfg_attr(feature = "clap", derive(clap::ValueEnum))]
-pub enum Rewriter {
+pub enum RewriterKind {
     Naive,
     /// An innermost rewriter that uses set automata for efficient matching.
     #[default]
@@ -18,7 +18,7 @@ pub enum Rewriter {
     Sabre,
 }
 
-/// A rewriter of the selected [Rewriter].
+/// A rewriter of the selected [RewriterKind].
 pub enum DataRewriter {
     Naive(NaiveRewriter),
     Innermost(InnermostRewriter),
@@ -28,17 +28,17 @@ pub enum DataRewriter {
 
 impl DataRewriter {
     /// Constructs the rewriter of the given `kind` for `specification`.
-    pub fn new(kind: Rewriter, specification: &RewriteSpecification) -> Self {
+    pub fn new(kind: RewriterKind, specification: &RewriteSpecification) -> Self {
         match kind {
-            Rewriter::Naive => DataRewriter::Naive(NaiveRewriter::new(specification)),
-            Rewriter::Innermost => DataRewriter::Innermost(InnermostRewriter::new(specification)),
-            // Rewriter::InnermostCompiling => DataRewriter::InnermostCompiling(InnermostCompilingRewriter::new(specification)),
-            Rewriter::Sabre => DataRewriter::Sabre(SabreRewriter::new(specification)),
+            RewriterKind::Naive => DataRewriter::Naive(NaiveRewriter::new(specification)),
+            RewriterKind::Innermost => DataRewriter::Innermost(InnermostRewriter::new(specification)),
+            // RewriterKind::InnermostCompiling => DataRewriter::InnermostCompiling(InnermostCompilingRewriter::new(specification)),
+            RewriterKind::Sabre => DataRewriter::Sabre(SabreRewriter::new(specification)),
         }
     }
 }
 
-impl RewriteEngine for DataRewriter {
+impl Rewriter for DataRewriter {
     fn rewrite(&mut self, term: &DataExpression) -> DataExpression {
         match self {
             DataRewriter::Naive(rewriter) => rewriter.rewrite(term),

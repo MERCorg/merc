@@ -25,8 +25,8 @@ use merc_enumerate::FreshVariableGenerator;
 use merc_lowering::lower_data_specification;
 use merc_sabre::InnermostRewriter;
 use merc_sabre::JittyRewriter;
-use merc_sabre::RewriteEngine;
 use merc_sabre::RewriteSpecification;
+use merc_sabre::Rewriter;
 use merc_syntax::SourceMap;
 use merc_syntax::UntypedDataSpecification;
 use merc_typecheck::DataSpecification;
@@ -217,7 +217,7 @@ fn criterion_benchmark_quantifier_goals(c: &mut Criterion) {
 
 /// Times rewriting `body` to `expected`, with a fresh rewriter made by `new_rewriter` per
 /// iteration.
-fn bench_goal<R: RewriteEngine>(
+fn bench_goal<R: Rewriter>(
     bencher: &mut Bencher<'_>,
     body: &DataExpression,
     expected: bool,

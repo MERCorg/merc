@@ -5,7 +5,7 @@ use ahash::HashMap;
 use merc_data::DataApplication;
 use merc_data::DataExpression;
 use merc_data::DataVariable;
-use merc_sabre::RewriteEngine;
+use merc_sabre::Rewriter;
 
 use crate::enumeration_plan::EnumerationPlanId;
 use crate::enumeration_plan::EnumerationPlans;
@@ -23,7 +23,7 @@ pub struct NaiveEnumerator<'a, R> {
     max_size: u32,
 }
 
-impl<'a, R: RewriteEngine> NaiveEnumerator<'a, R> {
+impl<'a, R: Rewriter> NaiveEnumerator<'a, R> {
     /// Considers ground terms with at most `max_size` nested constructor
     /// applications per variable.
     pub fn new(rewriter: &'a mut R, plans: &'a EnumerationPlans, max_size: u32) -> Self {

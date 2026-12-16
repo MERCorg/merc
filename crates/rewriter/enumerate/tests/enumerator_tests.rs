@@ -17,8 +17,8 @@ use merc_enumerate::WitnessOutcome;
 use merc_enumerate::simplify_one_point;
 use merc_lowering::lower_data_specification;
 use merc_sabre::InnermostRewriter;
-use merc_sabre::RewriteEngine;
 use merc_sabre::RewriteSpecification;
+use merc_sabre::Rewriter;
 use merc_syntax::UntypedDataSpecification;
 use merc_typecheck::DataSpecification;
 

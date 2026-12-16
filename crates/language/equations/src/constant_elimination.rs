@@ -3,7 +3,7 @@ use merc_data::DataExpression;
 use merc_data::DataVariable;
 use merc_data::is_bool_literal;
 use merc_data::is_closed;
-use merc_sabre::RewriteEngine;
+use merc_sabre::Rewriter;
 use merc_sabre::utilities::Shadowed;
 use merc_sabre::utilities::VecSubstitution;
 
@@ -65,7 +65,7 @@ impl Value {
 ///
 /// The system has the same solution or behaviour as before, for every valuation of the global
 /// variables.
-pub fn eliminate_constant_parameters<S: ParameterisedSystem, R: RewriteEngine>(
+pub fn eliminate_constant_parameters<S: ParameterisedSystem, R: Rewriter>(
     system: &mut S,
     rewriter: &mut R,
 ) -> Vec<VecSubstitution> {
@@ -180,7 +180,7 @@ struct Join {
     value: Option<DataExpression>,
 }
 
-impl<R: RewriteEngine> Visitor for Propagation<'_, R> {
+impl<R: Rewriter> Visitor for Propagation<'_, R> {
     fn observe(&mut self, _expression: &DataExpression) {}
 
     fn instantiation(

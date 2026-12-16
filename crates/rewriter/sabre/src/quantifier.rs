@@ -2,7 +2,7 @@ use merc_data::BinderType;
 use merc_data::DataExpression;
 use merc_data::DataVariable;
 
-use crate::RewriteEngine;
+use crate::Rewriter;
 
 /// Fed to a rewriter to decide `exists`/`forall` quantifiers it cannot decide
 /// on its own.
@@ -24,7 +24,7 @@ pub trait Enumerator {
     /// literal once the search settles it, or `None` to keep it as given.
     /// `rewriter` decides nested quantifiers through this enumerator again, so
     /// no borrow of `self` may be held across a rewrite.
-    fn decide<R: RewriteEngine>(
+    fn decide<R: Rewriter>(
         &self,
         frame: &mut Self::Frame,
         rewriter: &mut R,
@@ -42,7 +42,7 @@ pub struct NoQuantifierEnumerator;
 impl Enumerator for NoQuantifierEnumerator {
     type Frame = ();
 
-    fn decide<R: RewriteEngine>(
+    fn decide<R: Rewriter>(
         &self,
         _frame: &mut Self::Frame,
         _rewriter: &mut R,

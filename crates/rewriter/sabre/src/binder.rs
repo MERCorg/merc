@@ -10,11 +10,11 @@ use merc_data::DataExpressionRef;
 use merc_data::DataVariable;
 use merc_data::DataVariableRef;
 
-use crate::RewriteEngine;
+use crate::Rewriter;
 use crate::utilities::RewriteSubstitution;
 
 /// A rewriter that can rewrite the body of a binder and decide the quantifiers among them.
-pub(crate) trait BinderRewriter: RewriteEngine {
+pub(crate) trait BinderRewriter: Rewriter {
     /// Returns a term equivalent to `binder variables . body`, where `body` is in normal form,
     /// or `None` to keep the quantifier as it is. See [crate::Enumerator::decide].
     fn decide(

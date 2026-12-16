@@ -38,7 +38,7 @@ pub use linear_process::DeadlockSummand;
 pub use linear_process::LinearProcessSpecification;
 pub use linear_process::MultiAction;
 pub use merc_sabre::DataRewriter;
-pub use merc_sabre::Rewriter;
+pub use merc_sabre::RewriterKind;
 pub use transformations::PrepareOptions;
 pub use transformations::TransformedLps;
 pub use well_typed::LpsLocation;
