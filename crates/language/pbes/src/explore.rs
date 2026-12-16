@@ -14,6 +14,7 @@ use merc_data::DataVariableRef;
 use merc_data::collect_variables;
 use merc_enumerate::EnumerationPlans;
 use merc_enumerate::Enumerator;
+use merc_enumerate::EnumeratorContext;
 use merc_enumerate::EnumeratorFrame;
 use merc_enumerate::FreshVariableGenerator;
 use merc_enumerate::Outcome;
@@ -28,6 +29,7 @@ use merc_sabre::Rewriter;
 use merc_sabre::utilities::RewriteSubstitution;
 use merc_sabre::utilities::VecSubstitution;
 use merc_syntax::Quantifier;
+use merc_unsafety::NoCloneArc;
 use merc_utilities::Boolean;
 use merc_utilities::MercError;
 use merc_utilities::TermTraverse;
@@ -305,7 +307,6 @@ pub struct PbesExplorer<'a> {
     summands: Vec<PbesSummand>,
     initial_state: Vec<usize>,
     rewrite_specification: RewriteSpecification,
-    plans: Rc<EnumerationPlans>,
     transform: Option<RhsTransform<'a>>,
     states: Rc<States>,
     /// The lowest priority of an equation.
@@ -362,6 +363,8 @@ pub struct PbesContext {
     /// Enumerates the solutions of the guards of PBES quantifiers, separately from the
     /// enumerator of the data quantifiers inside the rewriter.
     enumerator: Enumerator,
+    /// The context of `enumerator`.
+    enumerator_context: EnumeratorContext,
     /// The buffers of `enumerator`.
     frame: EnumeratorFrame,
     /// The variables in scope of the right-hand side that is instantiated.
@@ -471,13 +474,11 @@ impl<'a> PbesExplorer<'a> {
         let mut initial_state = Vec::new();
         states.write(&PbesExpression::from(initial).copy(), &mut initial_state)?;
 
-        let plans = EnumerationPlans::build(transformed.data_specification());
         Ok(PbesExplorer {
             transformed,
             summands,
             initial_state,
             rewrite_specification,
-            plans: Rc::new(plans),
             transform,
             states: Rc::new(states),
             lowest_priority,
@@ -666,6 +667,7 @@ fn solutions(
 
     let mut solutions = Vec::new();
     let outcome = context.enumerator.enumerate_normalized(
+        &context.enumerator_context,
         &mut context.frame,
         &mut context.rewriter,
         variables,
@@ -712,12 +714,13 @@ impl LPS for PbesExplorer<'_> {
             })
         };
         let names = || used().map(|parameter| parameter.name().to_string());
+        let mut plans = NoCloneArc::new(EnumerationPlans::build(self.transformed.data_specification()));
+        let quantifiers = Enumerator::new(plans.share(), FreshVariableGenerator::new("@d", names()));
+        let enumerator = Enumerator::new(plans, FreshVariableGenerator::new("@p", names()));
         PbesContext {
-            rewriter: InnermostRewriter::with_enumerator(
-                &self.rewrite_specification,
-                Enumerator::new(self.plans.clone(), FreshVariableGenerator::new("@d", names())),
-            ),
-            enumerator: Enumerator::new(self.plans.clone(), FreshVariableGenerator::new("@p", names())),
+            rewriter: InnermostRewriter::with_enumerator(&self.rewrite_specification, quantifiers),
+            enumerator_context: enumerator.create_context(),
+            enumerator,
             frame: EnumeratorFrame::default(),
             environment: Environment::default(),
             prepared: None,

@@ -13,6 +13,7 @@ use merc_data::DataExpressionRef;
 use merc_data::DataVariable;
 use merc_data::DataVariableRef;
 use merc_sabre::Rewriter;
+use merc_unsafety::NoCloneArc;
 
 use crate::binding::BindingArena;
 use crate::binding::BindingChain;
@@ -134,17 +135,30 @@ struct WorkItem {
 /// Enumerates ground constructor instances of a data sort, closing a
 /// quantifier body (via [`Enumerator::find_witness`]) or a `sum`-variable
 /// guard (via [`Enumerator::enumerate`]).
+///
+/// An enumerator does not change while searching, so threads can share it. What a search does
+/// change is in the [`EnumeratorContext`], of which every thread needs its own.
 pub struct Enumerator {
-    plans: Rc<EnumerationPlans>,
+    plans: NoCloneArc<EnumerationPlans>,
     limits: EnumerationLimits,
-    /// Finite sorts' materialised element list. Tied to the rewriter that
-    /// produced them, so it must not outlive a change of `Rewriter`.
-    finite_elements: RefCell<HashMap<EnumerationPlanId, Rc<[DataExpression]>>>,
-    /// Shared by all nested frames.
-    generator: RefCell<FreshVariableGenerator>,
+    /// The generator that every context starts with.
+    generator: FreshVariableGenerator,
     /// The `Bool` literals
     true_literal: DataExpression,
     false_literal: DataExpression,
+}
+
+/// What the searches of an [`Enumerator`] on one thread share, see
+/// [`Enumerator::create_context`].
+///
+/// It is used through a shared reference, since the search of a nested quantifier uses the same
+/// context while the outer search is still running.
+pub struct EnumeratorContext {
+    /// Finite sorts' materialised element list, in the normal forms of the rewriter that
+    /// computed them, so a context must always be used with the same rewrite rules.
+    finite_elements: RefCell<HashMap<EnumerationPlanId, Rc<[DataExpression]>>>,
+    /// Shared by all nested frames, so that their fresh variables differ.
+    generator: RefCell<FreshVariableGenerator>,
 }
 
 /// The scratch state of a single [`Enumerator`] search, reused across
@@ -188,17 +202,26 @@ impl Enumerator {
     ///
     /// # Details
     ///
-    /// The `Rc` keeps `Enumerator` free of a lifetime parameter, so it can be
-    /// stored as a plain field. The rewriter is borrowed per call instead,
-    /// since it may differ between searches.
-    pub fn new(plans: Rc<EnumerationPlans>, generator: FreshVariableGenerator) -> Self {
+    /// The plans are reference counted, so that several enumerators with different generators can
+    /// use them. The rewriter is borrowed per call instead.
+    pub fn new(plans: NoCloneArc<EnumerationPlans>, generator: FreshVariableGenerator) -> Self {
         Enumerator {
             plans,
             limits: EnumerationLimits::default(),
-            finite_elements: RefCell::new(HashMap::new()),
-            generator: RefCell::new(generator),
+            generator,
             true_literal: DataExpression::bool_literal(true),
             false_literal: DataExpression::bool_literal(false),
+        }
+    }
+
+    /// Returns a new context for searches with this enumerator.
+    ///
+    /// Every context generates the same fresh variables. These never occur free in a result, so
+    /// the results of searches with different contexts can be combined.
+    pub fn create_context(&self) -> EnumeratorContext {
+        EnumeratorContext {
+            finite_elements: RefCell::new(HashMap::new()),
+            generator: RefCell::new(self.generator.clone()),
         }
     }
 
@@ -221,6 +244,7 @@ impl Enumerator {
     /// unsound state space.
     pub fn enumerate<R: Rewriter, F, B>(
         &self,
+        context: &EnumeratorContext,
         frame: &mut EnumeratorFrame,
         rewriter: &mut R,
         vars: &[DataVariable],
@@ -231,13 +255,14 @@ impl Enumerator {
         F: FnMut(&mut R, &Solution<'_>) -> ControlFlow<B>,
     {
         let body = rewriter.rewrite(body);
-        self.enumerate_normalized(frame, rewriter, vars, body, consume)
+        self.enumerate_normalized(context, frame, rewriter, vars, body, consume)
     }
 
     /// Same as [`Self::enumerate`], but for a `body` the caller has already
     /// rewritten to normal form.
     pub fn enumerate_normalized<R: Rewriter, F, B>(
         &self,
+        context: &EnumeratorContext,
         frame: &mut EnumeratorFrame,
         rewriter: &mut R,
         vars: &[DataVariable],
@@ -249,7 +274,7 @@ impl Enumerator {
     {
         frame.bindings_arena.clear();
         self.drive(
-            frame, rewriter, vars, body, false, // reject on `false`, accept on `true`
+            context, frame, rewriter, vars, body, false, // reject on `false`, accept on `true`
             false, // limits never apply
             None, consume,
         )
@@ -266,6 +291,7 @@ impl Enumerator {
     /// [`crate::simplify_one_point`].
     pub fn find_witness<R: Rewriter>(
         &self,
+        context: &EnumeratorContext,
         frame: &mut EnumeratorFrame,
         rewriter: &mut R,
         vars: &[DataVariable],
@@ -273,7 +299,8 @@ impl Enumerator {
         kind: QuantifierKind,
     ) -> WitnessOutcome {
         let body = rewriter.rewrite(body);
-        self.find_witness_normalized(frame, rewriter, vars, body, kind).outcome
+        self.find_witness_normalized(context, frame, rewriter, vars, body, kind)
+            .outcome
     }
 
     /// Same as [`Self::find_witness`], but for a `body` the caller has
@@ -283,6 +310,7 @@ impl Enumerator {
     /// decision, see [`WitnessSearch`].
     pub(crate) fn find_witness_normalized<R: Rewriter>(
         &self,
+        context: &EnumeratorContext,
         frame: &mut EnumeratorFrame,
         rewriter: &mut R,
         vars: &[DataVariable],
@@ -301,6 +329,7 @@ impl Enumerator {
         let mut found: Option<Vec<DataExpression>> = None;
         let mut residuals = Vec::new();
         let outcome = self.drive(
+            context,
             frame,
             rewriter,
             vars,
@@ -346,13 +375,19 @@ impl Enumerator {
     ///
     /// Returns an owned handle, and holds no borrow of the cache while
     /// rewriting, since the caller rewrites under each element in turn.
-    fn finite_elements<R: Rewriter>(&self, rewriter: &mut R, sort_id: EnumerationPlanId) -> Rc<[DataExpression]> {
-        if let Some(elements) = self.finite_elements.borrow().get(&sort_id) {
+    fn finite_elements<R: Rewriter>(
+        &self,
+        context: &EnumeratorContext,
+        rewriter: &mut R,
+        sort_id: EnumerationPlanId,
+    ) -> Rc<[DataExpression]> {
+        if let Some(elements) = context.finite_elements.borrow().get(&sort_id) {
             return elements.clone();
         }
 
-        let elements = self.materialize_finite_elements(rewriter, sort_id);
-        self.finite_elements
+        let elements = self.materialize_finite_elements(context, rewriter, sort_id);
+        context
+            .finite_elements
             .borrow_mut()
             .entry(sort_id)
             .or_insert(elements)
@@ -361,6 +396,7 @@ impl Enumerator {
 
     fn materialize_finite_elements<R: Rewriter>(
         &self,
+        context: &EnumeratorContext,
         rewriter: &mut R,
         sort_id: EnumerationPlanId,
     ) -> Rc<[DataExpression]> {
@@ -376,7 +412,7 @@ impl Enumerator {
 
             let mut per_argument: Vec<Vec<DataExpression>> = Vec::with_capacity(constructor.arity());
             for &argument_sort in constructor.arguments() {
-                per_argument.push(self.finite_elements(rewriter, argument_sort).to_vec());
+                per_argument.push(self.finite_elements(context, rewriter, argument_sort).to_vec());
             }
 
             for combination in cartesian_product(&per_argument) {
@@ -410,6 +446,7 @@ impl Enumerator {
     #[allow(clippy::too_many_arguments)]
     fn drive<R: Rewriter, F, B>(
         &self,
+        context: &EnumeratorContext,
         frame: &mut EnumeratorFrame,
         rewriter: &mut R,
         vars: &[DataVariable],
@@ -523,7 +560,7 @@ impl Enumerator {
                         SortEnumerability::Finite => {
                             // No mutation of `var_pool` happens in this arm, so
                             // `variable_ref` stays valid for the whole loop as-is.
-                            let elements = self.finite_elements(rewriter, sort_id);
+                            let elements = self.finite_elements(context, rewriter, sort_id);
                             for element in elements.iter() {
                                 let element_ref = element.copy();
                                 let new_bindings =
@@ -542,7 +579,7 @@ impl Enumerator {
                                 frame.fresh_indices_buf.clear();
                                 frame.constructor_args_buf.clear();
                                 for &argument_sort in constructor.arguments() {
-                                    let fresh = self
+                                    let fresh = context
                                         .generator
                                         .borrow_mut()
                                         .generate(self.plans.plan(argument_sort).sort().copy());

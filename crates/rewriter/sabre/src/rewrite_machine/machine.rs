@@ -109,6 +109,7 @@ pub(crate) struct RewriteMachine<E: Enumerator, S: Scheduler> {
     condition_cache: ConditionCache,
     /// Decides `exists`/`forall` quantifiers the rewriter reaches; see [Enumerator].
     enumerator: E,
+    enumerator_context: E::Context,
     /// The state for rewriting binders, see [BinderState].
     binders: BinderState<E::Frame>,
     /// The metrics of the last rewrite.
@@ -123,6 +124,7 @@ impl<E: Enumerator, S: Scheduler> RewriteMachine<E, S> {
         max_entries: Option<usize>,
         enumerator: E,
     ) -> Self {
+        let enumerator_context = enumerator.create_context();
         RewriteMachine {
             automaton,
             term_stacks,
@@ -132,6 +134,7 @@ impl<E: Enumerator, S: Scheduler> RewriteMachine<E, S> {
             builder: TermStackBuilder::new(),
             condition_cache: ConditionCache::new(max_entries),
             enumerator,
+            enumerator_context,
             binders: BinderState::default(),
             metrics: RewriteMetrics::default(),
         }
@@ -161,6 +164,7 @@ impl<E: Enumerator, S: Scheduler> RewriteMachine<E, S> {
             scheduler: &self.scheduler,
             condition_cache: &mut self.condition_cache,
             enumerator: &self.enumerator,
+            enumerator_context: &self.enumerator_context,
             binders: &mut self.binders,
         };
         rewrite_aux(&mut context, t, sigma)
@@ -271,6 +275,7 @@ struct RewriteContext<'a, E: Enumerator, S: Scheduler> {
     scheduler: &'a S,
     condition_cache: &'a mut ConditionCache,
     enumerator: &'a E,
+    enumerator_context: &'a E::Context,
     binders: &'a mut BinderState<E::Frame>,
 }
 
@@ -693,8 +698,9 @@ impl<E: Enumerator, S: Scheduler> BinderRewriter for RewriteContext<'_, E, S> {
         // The frames of the enclosing searches are taken off the stack while they
         // run, so the one on top is free to reuse.
         let enumerator = self.enumerator;
+        let enumerator_context = self.enumerator_context;
         let mut frame = self.binders.frames.pop().unwrap_or_default();
-        let result = enumerator.decide(&mut frame, self, binder, variables, body);
+        let result = enumerator.decide(enumerator_context, &mut frame, self, binder, variables, body);
         self.binders.frames.push(frame);
         result
     }

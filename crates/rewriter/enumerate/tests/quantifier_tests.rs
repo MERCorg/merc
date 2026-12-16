@@ -1,16 +1,25 @@
-use std::rc::Rc;
+use std::fmt::Write;
 
+use merc_aterm::Term;
 use merc_data::DataExpression;
 use merc_data::Mcrl2DataSpecification;
+use merc_data::free_variables;
+use merc_data::is_data_binder;
+use merc_enumerate::EnumerationLimits;
 use merc_enumerate::EnumerationPlans;
 use merc_enumerate::Enumerator;
 use merc_enumerate::FreshVariableGenerator;
 use merc_lowering::lower_data_specification;
 use merc_sabre::InnermostRewriter;
+use merc_sabre::JittyRewriter;
 use merc_sabre::RewriteSpecification;
 use merc_sabre::Rewriter;
 use merc_syntax::UntypedDataSpecification;
 use merc_typecheck::DataSpecification;
+use merc_unsafety::NoCloneArc;
+use merc_utilities::random_test;
+use rand::RngExt;
+use rand::rngs::StdRng;
 
 /// Parses and type-checks `map b: Bool; eqn b = <goal>;`, returning the lowered spec.
 fn lower(goal: &str) -> Mcrl2DataSpecification {
@@ -32,7 +41,7 @@ fn goal_body(spec: &Mcrl2DataSpecification) -> DataExpression {
 
 fn rewriter_with_enumerator(data_spec: &Mcrl2DataSpecification) -> InnermostRewriter<Enumerator> {
     let spec = RewriteSpecification::from_data_specification(data_spec);
-    let plans = Rc::new(EnumerationPlans::build(data_spec));
+    let plans = NoCloneArc::new(EnumerationPlans::build(data_spec));
     let generator = FreshVariableGenerator::new("v", std::iter::empty());
     InnermostRewriter::with_enumerator(&spec, Enumerator::new(plans, generator))
 }
@@ -255,4 +264,106 @@ fn test_an_exhausted_search_with_undecided_leaves_eliminates_the_quantifier() {
     assert_rewrites_to(spec, "exists y: Bool . (y && c) || (!y && d)", "c || d");
     assert_rewrites_to(spec, "forall y: Bool . (y => c) && (!y => d)", "c && d");
     assert_rewrites_to(spec, "exists n: Nat . n < 2 && c", "c");
+}
+
+/// Returns a random formula over the variables in `scope`, with quantifiers nested `depth` deep.
+fn random_formula(rng: &mut StdRng, depth: usize, scope: &mut Vec<(String, &'static str)>) -> String {
+    if depth > 0 && rng.random_bool(0.7) {
+        let quantifier = if rng.random_bool(0.5) { "exists" } else { "forall" };
+        let sort = ["Bool", "Nat", "Pos", "Real"][rng.random_range(0..4)];
+        let variable = format!("x{}", scope.len());
+
+        scope.push((variable.clone(), sort));
+        let body = random_formula(rng, depth - 1, scope);
+        scope.pop();
+        return format!("({quantifier} {variable}: {sort}. {body})");
+    }
+
+    match rng.random_range(0..5) {
+        0 if depth > 0 => format!("!{}", random_formula(rng, depth - 1, scope)),
+        1..=2 if depth > 0 => {
+            let operator = ["&&", "||", "=>"][rng.random_range(0..3)];
+            let left = random_formula(rng, depth - 1, scope);
+            let right = random_formula(rng, depth - 1, scope);
+            format!("({left} {operator} {right})")
+        }
+        _ => {
+            let (name, sort) = &scope[rng.random_range(0..scope.len())];
+            let (other, other_sort) = &scope[rng.random_range(0..scope.len())];
+            match (*sort, *other_sort) {
+                ("Bool", "Bool") => format!("({name} == {other})"),
+                ("Bool", _) => name.clone(),
+                (_, "Bool") => format!("({name} < {})", rng.random_range(1..4)),
+                _ => format!("({name} {} {other} + 1)", ["==", "<"][rng.random_range(0..2)]),
+            }
+        }
+    }
+}
+
+/// Rewriting introduces no free variables, so the fresh variables of a search do not escape from
+/// it, also when it reaches a limit or leaves a quantifier over `Real` undecided.
+#[test]
+#[cfg_attr(miri, ignore)]
+fn test_random_search_leaves_no_fresh_variable_free() {
+    const FORMULAS: usize = 60;
+
+    random_test(1, |rng| {
+        // One specification holds all formulas, since building a rewriter takes the most time.
+        let mut source = String::new();
+        for index in 0..FORMULAS {
+            let mut scope = vec![("p".to_string(), "Bool"), ("k".to_string(), "Nat")];
+            let formula = random_formula(rng, 4, &mut scope);
+            writeln!(
+                source,
+                "map b{index}: Bool # Nat -> Bool; var p: Bool; k: Nat; eqn b{index}(p, k) = {formula};"
+            )
+            .unwrap();
+        }
+        let untyped = UntypedDataSpecification::parse(&source).unwrap();
+        let data_spec = lower_data_specification(&DataSpecification::from_untyped(untyped).unwrap());
+
+        let spec = RewriteSpecification::from_data_specification(&data_spec);
+        let mut plans = NoCloneArc::new(EnumerationPlans::build(&data_spec));
+        let mut enumerator = || {
+            let limits = EnumerationLimits {
+                max_items: 20,
+                max_depth: 3,
+            };
+            Enumerator::new(plans.share(), FreshVariableGenerator::new("v", std::iter::empty())).with_limits(limits)
+        };
+        let mut innermost = InnermostRewriter::with_enumerator(&spec, enumerator());
+        let mut jitty = JittyRewriter::with_enumerator(&spec, enumerator());
+
+        let mut undecided = 0;
+        for equation in data_spec.equations() {
+            // The equations for function updates apply a term that is not a symbol.
+            let lhs = equation.lhs().protect();
+            if !lhs
+                .try_data_function_symbol()
+                .is_some_and(|symbol| symbol.name().value().starts_with('b'))
+            {
+                continue;
+            }
+
+            let formula = equation.rhs().protect();
+            let free = free_variables(&formula);
+            for result in [innermost.rewrite(&formula), jitty.rewrite(&formula)] {
+                for variable in free_variables(&result) {
+                    assert!(
+                        free.contains(&variable),
+                        "{variable} is free in {result}, but not in {formula}"
+                    );
+                }
+                undecided += usize::from(result.iter().any(|subterm| is_data_binder(&subterm)));
+            }
+        }
+        assert!(undecided > 0, "no search was given up");
+    });
+}
+
+/// Threads can share an enumerator.
+#[test]
+fn test_enumerator_is_sync() {
+    fn assert_sync<T: Sync>() {}
+    assert_sync::<Enumerator>();
 }

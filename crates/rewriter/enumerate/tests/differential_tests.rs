@@ -2,7 +2,6 @@
 //! the same goal.
 
 use std::ops::ControlFlow;
-use std::rc::Rc;
 
 use ahash::AHashSet;
 use merc_data::BasicSort;
@@ -25,6 +24,7 @@ use merc_sabre::RewriteSpecification;
 use merc_sabre::Rewriter;
 use merc_syntax::UntypedDataSpecification;
 use merc_typecheck::DataSpecification;
+use merc_unsafety::NoCloneArc;
 use merc_utilities::random_test;
 use rand::RngExt;
 use rand::rngs::StdRng;
@@ -169,7 +169,7 @@ fn conjunction(terms: &[DataExpression]) -> DataExpression {
 #[allow(clippy::too_many_arguments)]
 fn check_one_random_goal(
     rng: &mut StdRng,
-    plans: &Rc<EnumerationPlans>,
+    plans: &mut NoCloneArc<EnumerationPlans>,
     enumerator_rewriter: &mut InnermostRewriter,
     naive_rewriter: &mut InnermostRewriter,
     checker: &mut InnermostRewriter,
@@ -190,11 +190,12 @@ fn check_one_random_goal(
     let body = conjunction(&terms);
 
     let enumerator = Enumerator::new(
-        plans.clone(),
+        plans.share(),
         FreshVariableGenerator::new("v", vars.iter().map(|v| v.name().to_string())),
     );
     let mut enumerator_results: AHashSet<Vec<DataExpression>> = AHashSet::new();
     let outcome = enumerator.enumerate(
+        &enumerator.create_context(),
         &mut EnumeratorFrame::default(),
         enumerator_rewriter,
         &vars,
@@ -239,13 +240,19 @@ fn check_one_random_goal(
 fn test_enumerator_agrees_with_naive_enumerator() {
     let spec = lower(PRELUDE);
     let rewrite_spec = RewriteSpecification::from_data_specification(&spec);
-    let plans = Rc::new(EnumerationPlans::build(&spec));
+    let mut plans = NoCloneArc::new(EnumerationPlans::build(&spec));
     let mut enumerator_rewriter = InnermostRewriter::new(&rewrite_spec);
     let mut naive_rewriter = InnermostRewriter::new(&rewrite_spec);
     let mut checker = InnermostRewriter::new(&rewrite_spec);
 
     random_test(200, |rng| {
-        check_one_random_goal(rng, &plans, &mut enumerator_rewriter, &mut naive_rewriter, &mut checker)
+        check_one_random_goal(
+            rng,
+            &mut plans,
+            &mut enumerator_rewriter,
+            &mut naive_rewriter,
+            &mut checker,
+        )
     });
 }
 
@@ -256,7 +263,7 @@ fn test_enumerator_agrees_with_naive_enumerator() {
 fn test_enumerator_agrees_with_naive_enumerator_on_an_unsatisfiable_goal() {
     let spec = lower(PRELUDE);
     let rewrite_spec = RewriteSpecification::from_data_specification(&spec);
-    let plans = Rc::new(EnumerationPlans::build(&spec));
+    let mut plans = NoCloneArc::new(EnumerationPlans::build(&spec));
 
     let n = DataVariable::with_sort("n", d_sort().copy());
     let vars = vec![n.clone()];
@@ -278,11 +285,12 @@ fn test_enumerator_agrees_with_naive_enumerator_on_an_unsatisfiable_goal() {
 
     let mut enumerator_rewriter = InnermostRewriter::new(&rewrite_spec);
     let enumerator = Enumerator::new(
-        plans.clone(),
+        plans.share(),
         FreshVariableGenerator::new("v", vars.iter().map(|v| v.name().to_string())),
     );
     let mut enumerator_results: AHashSet<Vec<DataExpression>> = AHashSet::new();
     let outcome = enumerator.enumerate(
+        &enumerator.create_context(),
         &mut EnumeratorFrame::default(),
         &mut enumerator_rewriter,
         &vars,

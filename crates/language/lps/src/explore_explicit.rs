@@ -3,7 +3,6 @@ use std::collections::HashMap;
 use std::fmt;
 use std::hash::Hash;
 use std::ops::ControlFlow;
-use std::rc::Rc;
 use std::sync::Arc;
 
 use itertools::Itertools;
@@ -27,6 +26,7 @@ use merc_data::mark_occurrences;
 use merc_data::undefined_real;
 use merc_enumerate::EnumerationPlans;
 use merc_enumerate::Enumerator;
+use merc_enumerate::EnumeratorContext;
 use merc_enumerate::EnumeratorFrame;
 use merc_enumerate::FreshVariableGenerator;
 use merc_enumerate::Outcome;
@@ -59,6 +59,7 @@ use merc_sabre::RewriterKind;
 use merc_sabre::utilities::SliceSubstitution;
 use merc_sabre::utilities::VecSubstitution;
 use merc_unsafety::ConcurrentIndexedSet;
+use merc_unsafety::NoCloneArc;
 use merc_utilities::MercError;
 use merc_utilities::ShardedCounter;
 use merc_utilities::Timing;
@@ -566,6 +567,7 @@ impl ValueCache {
 pub struct ExplicitContext {
     rewriter: DataRewriter,
     enumerator: Enumerator,
+    enumerator_context: EnumeratorContext,
     frame: EnumeratorFrame,
     /// For every summand, the image of its substitution, see [ExplicitSummand::variables].
     images: Vec<Vec<DataExpression>>,
@@ -713,15 +715,18 @@ impl LPS for ExplicitLinearProcessSpecification {
     fn create_context(&self) -> ExplicitContext {
         let data_specification = self.lps.data_specification();
         let specification = RewriteSpecification::from_data_specification(data_specification);
-        let plans = Rc::new(EnumerationPlans::build(data_specification));
+        let plans = NoCloneArc::new(EnumerationPlans::build(data_specification));
         let constants = self.lps.sigma().clone();
+
+        let enumerator = Enumerator::new(
+            plans,
+            FreshVariableGenerator::new("@enum", std::iter::empty::<String>()),
+        );
 
         ExplicitContext {
             rewriter: DataRewriter::new(self.rewriter, &specification),
-            enumerator: Enumerator::new(
-                plans,
-                FreshVariableGenerator::new("@enum", std::iter::empty::<String>()),
-            ),
+            enumerator_context: enumerator.create_context(),
+            enumerator,
             frame: EnumeratorFrame::default(),
             images: self.summands.iter().map(|summand| summand.image.clone()).collect(),
             constants,
@@ -806,6 +811,7 @@ impl Summand for ExplicitSummand {
         let ExplicitContext {
             rewriter,
             enumerator,
+            enumerator_context,
             frame,
             images,
             cache,
@@ -842,6 +848,7 @@ impl Summand for ExplicitSummand {
         }
 
         let outcome = enumerator.enumerate_normalized(
+            enumerator_context,
             frame,
             rewriter,
             &self.summation_variables,

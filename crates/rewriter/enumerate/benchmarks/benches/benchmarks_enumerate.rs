@@ -2,7 +2,6 @@
 
 use std::hint::black_box;
 use std::ops::ControlFlow;
-use std::rc::Rc;
 
 use criterion::BatchSize;
 use criterion::Bencher;
@@ -31,6 +30,7 @@ use merc_syntax::SourceMap;
 use merc_syntax::UntypedDataSpecification;
 use merc_typecheck::DataSpecification;
 use merc_typecheck::NumberEncoding;
+use merc_unsafety::NoCloneArc;
 
 /// A small recursive sort mirroring `Nat`'s shape (`dzero`/`dsucc`), avoiding
 /// the real `Nat`/`Pos` prelude.
@@ -85,9 +85,10 @@ fn lt_goal(bound: u32) -> (Vec<DataVariable>, DataExpression) {
 fn criterion_benchmark_bounded_enumeration(c: &mut Criterion) {
     let spec = lower(PRELUDE);
     let rewrite_spec = RewriteSpecification::from_data_specification(&spec);
-    let plans = Rc::new(EnumerationPlans::build(&spec));
+    let plans = NoCloneArc::new(EnumerationPlans::build(&spec));
     let mut rewriter = InnermostRewriter::new(&rewrite_spec);
     let enumerator = Enumerator::new(plans, FreshVariableGenerator::new("v", std::iter::empty()));
+    let context = enumerator.create_context();
     let mut frame = EnumeratorFrame::default();
 
     let mut group = c.benchmark_group("bounded sum enumeration");
@@ -97,6 +98,7 @@ fn criterion_benchmark_bounded_enumeration(c: &mut Criterion) {
             bencher.iter(|| {
                 let mut count = 0usize;
                 enumerator.enumerate(
+                    &context,
                     &mut frame,
                     &mut rewriter,
                     &vars,
@@ -187,27 +189,27 @@ fn criterion_benchmark_quantifier_goals(c: &mut Criterion) {
                     .rhs()
                     .protect();
                 let rewrite_spec = RewriteSpecification::from_data_specification(&spec);
-                let plans = Rc::new(EnumerationPlans::build(&spec));
+                let plans = NoCloneArc::new(EnumerationPlans::build(&spec));
                 (body, rewrite_spec, plans)
             };
-            let enumerator = |plans: &Rc<EnumerationPlans>| {
+            let enumerator = |plans: NoCloneArc<EnumerationPlans>| {
                 let limits = EnumerationLimits {
                     max_items: usize::MAX,
                     max_depth: u32::MAX,
                 };
                 let generator = FreshVariableGenerator::new("v", std::iter::empty());
-                Enumerator::new(plans.clone(), generator).with_limits(limits)
+                Enumerator::new(plans, generator).with_limits(limits)
             };
 
             group.bench_function(format!("innermost {name} {encoding_name}"), |bencher| {
-                let (body, rewrite_spec, plans) = setup();
-                let new_rewriter = || InnermostRewriter::with_enumerator(&rewrite_spec, enumerator(&plans));
+                let (body, rewrite_spec, mut plans) = setup();
+                let new_rewriter = || InnermostRewriter::with_enumerator(&rewrite_spec, enumerator(plans.share()));
                 bench_goal(bencher, &body, expected, new_rewriter);
             });
 
             group.bench_function(format!("jitty {name} {encoding_name}"), |bencher| {
-                let (body, rewrite_spec, plans) = setup();
-                let new_rewriter = || JittyRewriter::with_enumerator(&rewrite_spec, enumerator(&plans));
+                let (body, rewrite_spec, mut plans) = setup();
+                let new_rewriter = || JittyRewriter::with_enumerator(&rewrite_spec, enumerator(plans.share()));
                 bench_goal(bencher, &body, expected, new_rewriter);
             });
         }
@@ -221,7 +223,7 @@ fn bench_goal<R: Rewriter>(
     bencher: &mut Bencher<'_>,
     body: &DataExpression,
     expected: bool,
-    new_rewriter: impl Fn() -> R,
+    mut new_rewriter: impl FnMut() -> R,
 ) {
     assert_eq!(
         new_rewriter().rewrite(body),

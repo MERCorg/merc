@@ -18,6 +18,7 @@ pub use enumeration_plan::NotEnumerableReason;
 pub use enumeration_plan::SortEnumerability;
 pub use enumerator::EnumerationLimits;
 pub use enumerator::Enumerator;
+pub use enumerator::EnumeratorContext;
 pub use enumerator::EnumeratorFrame;
 pub use enumerator::Outcome;
 pub use enumerator::QuantifierKind;
