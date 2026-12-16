@@ -10,7 +10,8 @@ use merc_aterm::Term;
 use merc_data::DataExpressionKind;
 use merc_data::DataExpressionRef;
 use merc_data::DataVariable;
-use merc_data::DataVariableRef;
+use merc_utilities::ScopeIndex;
+use merc_utilities::Scopes;
 use merc_utilities::Step;
 use merc_utilities::TermTraverse;
 
@@ -119,38 +120,21 @@ impl Pbes {
     }
 }
 
-/// The variables bound at some point of a traversal: the parameters of the equation at the root,
-/// then one scope per enclosing binder.
-struct Scope {
-    parent: Option<usize>,
+/// The variables that one construct binds.
+struct Bound {
     variables: Vec<DataVariable>,
-    /// Whether the variables are bound by a PBES quantifier, rather than by the equation or by a
-    /// binder or where clause inside a data expression.
-    quantifier: bool,
+    binder: Binder,
 }
 
-/// The scopes of one traversal, which refer to their parent by index.
-struct Scopes(Vec<Scope>);
-
-impl Scopes {
-    fn push(&mut self, parent: usize, variables: Vec<DataVariable>, quantifier: bool) -> usize {
-        self.0.push(Scope {
-            parent: Some(parent),
-            variables,
-            quantifier,
-        });
-        self.0.len() - 1
-    }
-
-    /// The scopes visible from `scope`, innermost first.
-    fn chain(&self, scope: usize) -> impl Iterator<Item = &Scope> {
-        std::iter::successors(Some(&self.0[scope]), |scope| scope.parent.map(|parent| &self.0[parent]))
-    }
-
-    fn binds(&self, scope: usize, variable: &DataVariableRef<'_>) -> bool {
-        self.chain(scope)
-            .any(|scope| scope.variables.iter().any(|bound| bound.copy() == *variable))
-    }
+/// What binds the variables of a [Bound].
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Binder {
+    /// The equation, whose parameters are bound in its whole formula.
+    Equation,
+    /// A quantifier of the formula.
+    Quantifier,
+    /// A binder or where clause inside a data expression.
+    Data,
 }
 
 struct Checker<'p> {
@@ -166,22 +150,26 @@ impl Checker<'_> {
         parameters: Vec<DataVariable>,
         expr: &PbesExpressionRef<'a>,
     ) -> Result<(), PbesWellTypedError> {
+        let mut scopes = Scopes::new();
+        let root = scopes.push(
+            None,
+            Bound {
+                variables: parameters,
+                binder: Binder::Equation,
+            },
+        );
         let mut data = FreeVariableChecker {
             global_variables: self.global_variables,
             location,
-            scopes: Scopes(vec![Scope {
-                parent: None,
-                variables: parameters,
-                quantifier: false,
-            }]),
+            scopes,
             seen: HashSet::new(),
         };
 
         // The result of checking a subexpression depends on the variables in scope, so a shared
         // subexpression is skipped only when it is reached again within the same scope. The data
         // expressions keep their own record, since a data expression is also a PBES expression.
-        let mut seen: HashSet<(PbesExpressionRef<'a>, usize)> = HashSet::new();
-        let result: Option<Infallible> = expr.copy().try_visit_with(0, |expr, kind, scope| {
+        let mut seen: HashSet<(PbesExpressionRef<'a>, ScopeIndex)> = HashSet::new();
+        let result: Option<Infallible> = expr.copy().try_visit_with(root, |expr, kind, scope| {
             if !seen.insert((expr.copy(), scope)) {
                 return Ok(ControlFlow::Continue(Step::Prune));
             }
@@ -199,9 +187,11 @@ impl Checker<'_> {
                 PbesKind::Forall(variables, _) | PbesKind::Exists(variables, _) => {
                     let variables = variables.to_vec();
                     self.check_quantifier(location, &data.scopes, scope, &variables)?;
-                    return Ok(ControlFlow::Continue(Step::Into(
-                        data.scopes.push(scope, variables, true),
-                    )));
+                    let bound = Bound {
+                        variables,
+                        binder: Binder::Quantifier,
+                    };
+                    return Ok(ControlFlow::Continue(Step::Into(data.scopes.push(Some(scope), bound))));
                 }
                 _ => {}
             }
@@ -254,8 +244,8 @@ impl Checker<'_> {
     fn check_quantifier(
         &self,
         location: &PbesLocation,
-        scopes: &Scopes,
-        scope: usize,
+        scopes: &Scopes<Bound>,
+        scope: ScopeIndex,
         variables: &[DataVariable],
     ) -> Result<(), PbesWellTypedError> {
         for (index, variable) in variables.iter().enumerate() {
@@ -264,17 +254,19 @@ impl Checker<'_> {
             };
             let same_name = |other: &DataVariable| other.name() == variable.name();
 
-            let mut chain = scopes.chain(scope);
-            if chain.any(|scope| scope.parent.is_none() && scope.variables.iter().any(same_name)) {
+            let shadows = |binder: Binder| {
+                scopes
+                    .chain(Some(scope))
+                    .any(|bound| bound.binder == binder && bound.variables.iter().any(same_name))
+            };
+
+            if shadows(Binder::Equation) {
                 return error(|location, variable| PbesWellTypedError::QuantifierShadowsParameter {
                     location,
                     variable,
                 });
             }
-            let shadows_quantifier = scopes
-                .chain(scope)
-                .any(|scope| scope.quantifier && scope.variables.iter().any(same_name));
-            if shadows_quantifier || variables[..index].iter().any(same_name) {
+            if shadows(Binder::Quantifier) || variables[..index].iter().any(same_name) {
                 return error(|location, variable| PbesWellTypedError::QuantifierShadowsQuantifier {
                     location,
                     variable,
@@ -294,14 +286,20 @@ impl Checker<'_> {
 struct FreeVariableChecker<'c, 'a> {
     global_variables: &'c [DataVariable],
     location: &'c PbesLocation,
-    scopes: Scopes,
+    scopes: Scopes<Bound>,
     /// The (term, scope) pairs that have been visited, since the result only depends on those.
-    seen: HashSet<(DataExpressionRef<'a>, usize)>,
+    seen: HashSet<(DataExpressionRef<'a>, ScopeIndex)>,
 }
 
 impl<'a> FreeVariableChecker<'_, 'a> {
+    /// The scope inside `scope` of a binder or where clause of a data expression.
+    fn enter(&mut self, scope: ScopeIndex, variables: Vec<DataVariable>) -> ScopeIndex {
+        let binder = Binder::Data;
+        self.scopes.push(Some(scope), Bound { variables, binder })
+    }
+
     /// Checks the free variables of `expr`, which occurs in `scope`.
-    fn check(&mut self, expr: DataExpressionRef<'a>, scope: usize) -> Result<(), PbesWellTypedError> {
+    fn check(&mut self, expr: DataExpressionRef<'a>, scope: ScopeIndex) -> Result<(), PbesWellTypedError> {
         let result: Option<Infallible> = expr.try_visit_with(scope, |expr, kind, scope| {
             if !self.seen.insert((expr.copy(), scope)) {
                 return Ok(ControlFlow::Continue(Step::Prune));
@@ -309,7 +307,8 @@ impl<'a> FreeVariableChecker<'_, 'a> {
 
             let scope = match kind {
                 DataExpressionKind::Variable(variable) => {
-                    if !self.scopes.binds(scope, variable)
+                    let mut bound = self.scopes.chain(Some(scope)).flat_map(|bound| &bound.variables);
+                    if !bound.any(|bound| bound.copy() == *variable)
                         && !self.global_variables.iter().any(|global| global.copy() == *variable)
                     {
                         return Err(PbesWellTypedError::UndeclaredFreeVariable {
@@ -319,7 +318,7 @@ impl<'a> FreeVariableChecker<'_, 'a> {
                     }
                     scope
                 }
-                DataExpressionKind::Abstraction(binder) => self.scopes.push(scope, binder.variables().to_vec(), false),
+                DataExpressionKind::Abstraction(binder) => self.enter(scope, binder.variables().to_vec()),
                 // The traversal passes this scope only to the body, the values stay outside it.
                 DataExpressionKind::WhereClause(clause) => {
                     let variables = clause
@@ -327,7 +326,7 @@ impl<'a> FreeVariableChecker<'_, 'a> {
                         .iter()
                         .map(|declaration| declaration.variable().protect())
                         .collect();
-                    self.scopes.push(scope, variables, false)
+                    self.enter(scope, variables)
                 }
                 DataExpressionKind::FunctionSymbol(_)
                 | DataExpressionKind::MachineNumber(_)

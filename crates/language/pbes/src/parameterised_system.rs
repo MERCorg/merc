@@ -11,6 +11,8 @@ use merc_equations::ParameterIndex;
 use merc_equations::ParameterisedSystem;
 use merc_equations::Visitor;
 use merc_utilities::MercError;
+use merc_utilities::ScopeIndex;
+use merc_utilities::Scopes;
 use merc_utilities::Step;
 use merc_utilities::TermTraverse;
 
@@ -82,14 +84,11 @@ impl IndexedPbes {
         )?;
         let mut visited = HashSet::new();
         for equation in &pbes.equations {
-            let _: Option<Infallible> = equation.formula.copy().try_visit_with((), |expr, kind, ()| {
-                if !visited.insert(expr.protect()) {
-                    return Ok(ControlFlow::Continue(Step::Prune));
-                }
+            let _: Option<Infallible> = equation.formula.copy().try_visit_distinct(&mut visited, |_, kind| {
                 if let PbesKind::Instantiation(instantiation) = kind {
                     check(instantiation.name().value(), instantiation.arguments().iter().count())?;
                 }
-                Ok::<_, MercError>(ControlFlow::Continue(Step::Into(())))
+                Ok::<_, MercError>(ControlFlow::Continue(()))
             })?;
         }
 
@@ -118,16 +117,15 @@ impl IndexedPbes {
     }
 }
 
-/// A node on the path from the root of a formula, see [Walk].
+/// What a formula adds to the guards and bound variables of the subformula below it, see [Walk].
 #[derive(Clone, PartialEq, Eq, Hash)]
 struct Frame {
-    parent: Option<usize>,
     guard: Option<DataExpression>,
     bound: Vec<DataVariable>,
 }
 
-/// Presents a formula to a [Visitor]. The context of the traversal is the index of a [Frame],
-/// whose chain of parents gives the guards and bound variables on the path. A node passes one
+/// Presents a formula to a [Visitor]. The context of the traversal is the scope of a [Frame], and
+/// the enclosing scopes give the other guards and bound variables on the path. A node passes one
 /// context to both of its operands; that is enough for the guards, since the guard of `c && φ` is
 /// the data operand `c`, which is a leaf without instantiations.
 ///
@@ -138,39 +136,40 @@ struct Frame {
 struct Walk<'a, V> {
     system: &'a IndexedPbes,
     visitor: &'a mut V,
-    frames: Vec<Frame>,
-    /// The index of every frame in `frames`.
-    frame_index: HashMap<Frame, usize>,
+    frames: Scopes<Frame>,
+    /// The scope of every frame in `frames`, by its parent.
+    frame_index: HashMap<(Option<ScopeIndex>, Frame), ScopeIndex>,
     /// The subformulas visited, with their frame.
-    visited: HashSet<(PbesExpression, usize)>,
+    visited: HashSet<(PbesExpression, Option<ScopeIndex>)>,
 }
 
 impl<V> Walk<'_, V> {
     /// The frame below `parent` with `guard` and `bound`, or `parent` itself when both are empty.
-    fn push(&mut self, parent: usize, guard: Option<DataExpression>, bound: Vec<DataVariable>) -> usize {
+    fn push(
+        &mut self,
+        parent: Option<ScopeIndex>,
+        guard: Option<DataExpression>,
+        bound: Vec<DataVariable>,
+    ) -> Option<ScopeIndex> {
         if guard.is_none() && bound.is_empty() {
             return parent;
         }
-        let frame = Frame {
-            parent: Some(parent),
-            guard,
-            bound,
-        };
-        if let Some(index) = self.frame_index.get(&frame) {
-            return *index;
-        }
-        self.frames.push(frame.clone());
-        self.frame_index.insert(frame, self.frames.len() - 1);
-        self.frames.len() - 1
+        let frame = Frame { guard, bound };
+        let frames = &mut self.frames;
+        let index = self
+            .frame_index
+            .entry((parent, frame.clone()))
+            .or_insert_with(|| frames.push(parent, frame));
+        Some(*index)
     }
 
     /// Continues into the operands with the frame `push` gives.
     fn into(
         &mut self,
-        parent: usize,
+        parent: Option<ScopeIndex>,
         guard: Option<DataExpression>,
         bound: Vec<DataVariable>,
-    ) -> ControlFlow<Infallible, Step<Infallible, usize>> {
+    ) -> ControlFlow<Infallible, Step<Infallible, Option<ScopeIndex>>> {
         ControlFlow::Continue(Step::Into(self.push(parent, guard, bound)))
     }
 }
@@ -178,19 +177,16 @@ impl<V> Walk<'_, V> {
 impl<V: Visitor> Walk<'_, V> {
     /// Presents `instantiation` with the guards and bound variables of the frames from `context`
     /// to the root.
-    fn instantiation(&mut self, instantiation: &PropositionalVariableInstantiationRef<'_>, context: usize) {
+    fn instantiation(
+        &mut self,
+        instantiation: &PropositionalVariableInstantiationRef<'_>,
+        context: Option<ScopeIndex>,
+    ) {
         let mut guards = Vec::new();
         let mut bound = Vec::new();
-        let mut frame = Some(context);
-        while let Some(index) = frame {
-            let Frame {
-                parent,
-                guard,
-                bound: variables,
-            } = &self.frames[index];
-            guards.extend(guard.iter().cloned());
-            bound.extend(variables.iter().cloned());
-            frame = *parent;
+        for frame in self.frames.chain(context) {
+            guards.extend(frame.guard.iter().cloned());
+            bound.extend(frame.bound.iter().cloned());
         }
         let arguments: Vec<Option<DataExpression>> = instantiation.arguments().iter().map(Some).collect();
         self.visitor.instantiation(
@@ -207,8 +203,8 @@ impl<V: Visitor> Walk<'_, V> {
         &mut self,
         expr: &PbesExpressionRef<'_>,
         kind: &PbesKind<'_>,
-        context: usize,
-    ) -> ControlFlow<Infallible, Step<Infallible, usize>> {
+        context: Option<ScopeIndex>,
+    ) -> ControlFlow<Infallible, Step<Infallible, Option<ScopeIndex>>> {
         if !self.visited.insert((expr.protect(), context)) {
             return ControlFlow::Continue(Step::Prune);
         }
@@ -278,18 +274,14 @@ impl ParameterisedSystem for IndexedPbes {
         let mut walk = Walk {
             system: self,
             visitor,
-            frames: vec![Frame {
-                parent: None,
-                guard: None,
-                bound: Vec::new(),
-            }],
+            frames: Scopes::new(),
             frame_index: HashMap::new(),
             visited: HashSet::new(),
         };
         let formula = &self.pbes.equations[equation.value()].formula;
         let _: Option<Infallible> = formula
             .copy()
-            .visit_with(0, |expr, kind, context| walk.step(expr, kind, context));
+            .visit_with(None, |expr, kind, context| walk.step(expr, kind, context));
     }
 
     fn map_data<F>(&mut self, equation: EquationIndex, f: &mut F)

@@ -4,6 +4,7 @@ use std::ops::ControlFlow;
 use merc_utilities::BinaryChain;
 use merc_utilities::ChainIter;
 use merc_utilities::ChainStack;
+use merc_utilities::Scopes;
 use merc_utilities::Step;
 use merc_utilities::TermTraverse;
 
@@ -157,31 +158,27 @@ pub fn variable_occurrences_pbes_expression(expr: &PbesExpressionRef<'_>) -> Vec
 /// Returns the free variables of `expr`, in order, once per occurrence: the occurrences bound by
 /// an enclosing binder or where clause are skipped.
 pub fn free_variables_data_expression(expr: &DataExpressionRef<'_>) -> Vec<DataVariable> {
-    // The context is the innermost scope, an index into `scopes`, which forms a linked list of
-    // the variables bound around the visited node.
-    let mut scopes: Vec<(DataVariable, Option<usize>)> = Vec::new();
+    // Every bound variable has its own scope; `None` is the scope of `expr`.
+    let mut scopes: Scopes<DataVariable> = Scopes::new();
     let mut result = Vec::new();
 
-    let _: Option<Infallible> = expr.visit_with(None, |_expr, kind, mut scope: Option<usize>| {
+    let _: Option<Infallible> = expr.visit_with(None, |_expr, kind, mut scope| {
         match kind {
             DataExpressionKind::Variable(variable) => {
-                let bound = std::iter::successors(scope, |&index| scopes[index].1)
-                    .any(|index| scopes[index].0.copy() == *variable);
+                let bound = scopes.chain(scope).any(|bound| bound.copy() == *variable);
                 if !bound {
                     result.push(variable.protect());
                 }
             }
             DataExpressionKind::Abstraction(binder) => {
                 for variable in binder.variables() {
-                    scopes.push((variable, scope));
-                    scope = Some(scopes.len() - 1);
+                    scope = Some(scopes.push(scope, variable));
                 }
             }
             // The traversal passes this scope only to the body, the values stay outside it.
             DataExpressionKind::WhereClause(clause) => {
                 for (variable, _) in where_declarations(**clause) {
-                    scopes.push((variable.protect().into(), scope));
-                    scope = Some(scopes.len() - 1);
+                    scope = Some(scopes.push(scope, variable.protect().into()));
                 }
             }
             _ => {}
