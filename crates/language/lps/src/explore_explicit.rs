@@ -24,11 +24,6 @@ use merc_data::is_bool_literal;
 use merc_data::is_undefined_real;
 use merc_data::mark_occurrences;
 use merc_data::undefined_real;
-use merc_enumerate::EnumerationPlans;
-use merc_enumerate::Enumerator;
-use merc_enumerate::EnumeratorContext;
-use merc_enumerate::EnumeratorFrame;
-use merc_enumerate::FreshVariableGenerator;
 use merc_enumerate::Outcome;
 use merc_explore::CacheLPS;
 use merc_explore::CachingStrategy;
@@ -52,10 +47,11 @@ use merc_lts::MCRL2ActionLabel;
 use merc_lts::MCRL2TimedMultiAction;
 use merc_lts::PerStateDedup;
 use merc_lts::TransitionLabel;
-use merc_sabre::DataRewriter;
-use merc_sabre::RewriteSpecification;
+use merc_rewriter::DataRewriterContext;
+use merc_rewriter::InnerDataRewriter;
+use merc_sabre::BoundRewriter;
+use merc_sabre::InnerRewriter;
 use merc_sabre::Rewriter;
-use merc_sabre::RewriterKind;
 use merc_sabre::utilities::SliceSubstitution;
 use merc_sabre::utilities::VecSubstitution;
 use merc_unsafety::ConcurrentIndexedSet;
@@ -448,7 +444,8 @@ type ValueTable = ProtectedSend<ConcurrentIndexedSet<ATermRef<'static>>>;
 /// mutable state.
 pub struct ExplicitLinearProcessSpecification {
     lps: TransformedLps,
-    rewriter: RewriterKind,
+    /// Shared with the summands and by the worker threads, which each have a context for it.
+    rewriter: NoCloneArc<InnerDataRewriter>,
     summands: Vec<ExplicitSummand>,
     values: Arc<ValueTable>,
     initial_state: Vec<usize>,
@@ -456,10 +453,12 @@ pub struct ExplicitLinearProcessSpecification {
 
 impl ExplicitLinearProcessSpecification {
     /// Prepares `lps` for exploration as `options` says, see [TransformedLps::new] for what that
-    /// changes, and for the requirements on `lps` and the errors.
+    /// changes, and for the requirements on `lps` and the errors. It also fails when the selected
+    /// rewriter cannot be built.
     pub fn new(lps: &LinearProcessSpecification, options: &PrepareOptions) -> Result<Self, MercError> {
         let lps = TransformedLps::new(lps, options)?;
         let values = Arc::new(ValueTable::default());
+        let mut rewriter = NoCloneArc::new(InnerDataRewriter::new(options.rewriter, lps.data_specification())?);
         let summands = lps
             .lps()
             .action_summands
@@ -472,13 +471,14 @@ impl ExplicitLinearProcessSpecification {
                     &lps.lps().process_parameters,
                     lps.sigma(),
                     values.clone(),
+                    rewriter.share(),
                 )
             })
             .collect();
 
         let mut result = ExplicitLinearProcessSpecification {
             lps,
-            rewriter: options.rewriter,
+            rewriter,
             summands,
             values,
             initial_state: Vec::new(),
@@ -521,10 +521,16 @@ impl ExplicitLinearProcessSpecification {
             .into()
     }
 
+    /// Rewrites `term`, in which at most the constants of [TransformedLps::sigma] occur free.
+    pub(crate) fn rewrite_closed(&self, context: &mut ExplicitContext, term: &DataExpression) -> DataExpression {
+        self.rewriter
+            .rewrite_with(&mut context.rewriter, term, &context.constants)
+    }
+
     /// Rewrites `value` to normal form and interns it, returning its index as used in the state
     /// vectors.
     pub fn intern_normal_form(&self, context: &mut ExplicitContext, value: &DataExpression) -> usize {
-        let normal_form = context.rewrite_closed(value);
+        let normal_form = self.rewrite_closed(context, value);
         context.cache.intern(&self.values, &normal_form)
     }
 }
@@ -565,23 +571,13 @@ impl ValueCache {
 
 /// Per-thread enumeration context for an [ExplicitLinearProcessSpecification].
 pub struct ExplicitContext {
-    rewriter: DataRewriter,
-    enumerator: Enumerator,
-    enumerator_context: EnumeratorContext,
-    frame: EnumeratorFrame,
+    rewriter: DataRewriterContext,
     /// For every summand, the image of its substitution, see [ExplicitSummand::variables].
     images: Vec<Vec<DataExpression>>,
     constants: VecSubstitution,
     cache: ValueCache,
     labels: HashMap<ATerm, LpsMultiActionLabel>,
     next_state: Vec<usize>,
-}
-
-impl ExplicitContext {
-    /// Rewrites `term`, in which at most the constants of [TransformedLps::sigma] occur free.
-    pub(crate) fn rewrite_closed(&mut self, term: &DataExpression) -> DataExpression {
-        self.rewriter.rewrite_with(term, &self.constants)
-    }
 }
 
 /// A single summand of the LPS, prepared for explicit enumeration.
@@ -602,6 +598,7 @@ pub struct ExplicitSummand {
     actions: Vec<(MCRL2ActionLabel, Vec<DataExpression>)>,
     time: Option<DataExpression>,
     values: Arc<ValueTable>,
+    rewriter: NoCloneArc<InnerDataRewriter>,
 }
 
 impl ExplicitSummand {
@@ -611,6 +608,7 @@ impl ExplicitSummand {
         parameters: &[DataVariable],
         constants: &VecSubstitution,
         values: Arc<ValueTable>,
+        rewriter: NoCloneArc<InnerDataRewriter>,
     ) -> Self {
         debug_assert!(
             summand
@@ -673,6 +671,7 @@ impl ExplicitSummand {
                 .collect(),
             time: summand.action.time.clone(),
             values,
+            rewriter,
         }
     }
 
@@ -713,23 +712,10 @@ impl LPS for ExplicitLinearProcessSpecification {
     }
 
     fn create_context(&self) -> ExplicitContext {
-        let data_specification = self.lps.data_specification();
-        let specification = RewriteSpecification::from_data_specification(data_specification);
-        let plans = NoCloneArc::new(EnumerationPlans::build(data_specification));
-        let constants = self.lps.sigma().clone();
-
-        let enumerator = Enumerator::new(
-            plans,
-            FreshVariableGenerator::new("@enum", std::iter::empty::<String>()),
-        );
-
         ExplicitContext {
-            rewriter: DataRewriter::new(self.rewriter, &specification),
-            enumerator_context: enumerator.create_context(),
-            enumerator,
-            frame: EnumeratorFrame::default(),
+            rewriter: self.rewriter.create_context(),
             images: self.summands.iter().map(|summand| summand.image.clone()).collect(),
-            constants,
+            constants: self.lps.sigma().clone(),
             cache: ValueCache::default(),
             labels: HashMap::new(),
             next_state: Vec::new(),
@@ -745,9 +731,9 @@ impl LPS for ExplicitLinearProcessSpecification {
 
 /// Rewrites the effects of `summand` under the substitution of its variables by `image`, and
 /// reports the resulting transition.
-fn report_solution<F>(
+fn report_solution<R, F>(
     summand: &ExplicitSummand,
-    rewriter: &mut DataRewriter,
+    rewriter: &mut R,
     image: &[DataExpression],
     cache: &mut ValueCache,
     labels: &mut HashMap<ATerm, LpsMultiActionLabel>,
@@ -755,6 +741,7 @@ fn report_solution<F>(
     report: &mut F,
 ) -> Result<(), MercError>
 where
+    R: Rewriter,
     F: FnMut(&LpsMultiActionLabel, &[usize]) -> Result<(), MercError>,
 {
     let sigma = SliceSubstitution::new(&summand.variables, image);
@@ -809,10 +796,7 @@ impl Summand for ExplicitSummand {
         F: FnMut(&Self::Label, &[usize]) -> Result<(), MercError>,
     {
         let ExplicitContext {
-            rewriter,
-            enumerator,
-            enumerator_context,
-            frame,
+            rewriter: rewriter_context,
             images,
             cache,
             labels,
@@ -826,7 +810,8 @@ impl Summand for ExplicitSummand {
             image[num_summation_variables + offset] = cache.get(&self.values, state[position]).clone();
         }
 
-        let condition = rewriter.rewrite_with(
+        let condition = self.rewriter.rewrite_with(
+            rewriter_context,
             &self.condition,
             &SliceSubstitution::new(
                 &self.variables[num_summation_variables..],
@@ -844,13 +829,12 @@ impl Summand for ExplicitSummand {
             if !is_bool_literal(&condition, true) {
                 return Err(undecided_condition(&condition));
             }
-            return report_solution(self, rewriter, image, cache, labels, next_state, &mut report);
+            let mut rewriter = BoundRewriter::new(&*self.rewriter, rewriter_context);
+            return report_solution(self, &mut rewriter, image, cache, labels, next_state, &mut report);
         }
 
-        let outcome = enumerator.enumerate_normalized(
-            enumerator_context,
-            frame,
-            rewriter,
+        let outcome = self.rewriter.enumerate_normalized(
+            rewriter_context,
             &self.summation_variables,
             condition,
             |rewriter, solution| {

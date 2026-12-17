@@ -31,6 +31,7 @@ use merc_explore::LPS;
 use merc_explore::Summand;
 use merc_io::temp_dir;
 use merc_io::traced_command;
+use merc_lowering::lower_data_specification;
 use merc_lps::Action;
 use merc_lps::ActionLabel;
 use merc_lps::ActionSummand;
@@ -63,13 +64,14 @@ use merc_lts::MutexLtsBuilder;
 use merc_lts::read_mcrl2_aut;
 use merc_reduction::Equivalence;
 use merc_reduction::compare_lts;
-use merc_sabre::RewriteSpecification;
 use merc_symbolic::LDD_CACHE_CAPACITY;
 use merc_symbolic::LDD_NODE_CAPACITY;
 use merc_symbolic::LddLenCache;
 use merc_symbolic::ReachabilityOptions;
 use merc_symbolic::SymbolicLpsOptions;
 use merc_symbolic::ldd_len;
+use merc_syntax::UntypedDataSpecification;
+use merc_typecheck::DataSpecification;
 use merc_utilities::MercError;
 use merc_utilities::Timing;
 use merc_utilities::random_test;
@@ -140,10 +142,7 @@ fn unprepared() -> PrepareOptions {
 /// A rewriter for the data expressions of `lps`.
 fn rewriter(lps: &LinearProcessSpecification) -> DataRewriter {
     let data_specification = complete_data_specification(lps).unwrap();
-    DataRewriter::new(
-        RewriterKind::default(),
-        &RewriteSpecification::from_data_specification(&data_specification),
-    )
+    DataRewriter::new(RewriterKind::default(), &data_specification).unwrap()
 }
 
 /// Runs `tool` with the given arguments, and fails when it does not succeed.
@@ -1016,4 +1015,72 @@ fn test_constant_and_unused_parameters_are_removed() {
     assert_eq!(unused, [b]);
     assert!(result.process_parameters.is_empty());
     assert_eq!(explore(&result, &unprepared(), false).unwrap(), (1, 1));
+}
+
+/// Explores a process that counts to `LAST` in steps of one, or of two from an even number, where a
+/// quantifier decides whether a number is even, and compares it with the transitions that this
+/// definition gives. All threads share the rewriter that decides the quantifier.
+#[test_case(RewriterKind::Innermost ; "innermost")]
+#[test_case(RewriterKind::Jitty ; "jitty")]
+#[cfg_attr(miri, ignore)] // Too slow under miri.
+fn test_quantifier_in_condition(kind: RewriterKind) {
+    const LAST: usize = 12;
+
+    let source = format!(
+        "map condition: Nat # Bool -> Bool; next: Nat # Bool -> Nat; start: Nat;
+         var n: Nat; b: Bool;
+         eqn condition(n, b) = n < {LAST} && (b || exists k: Nat . k <= n && n == 2 * k);
+             next(n, b) = if(b, n + 1, n + 2);
+             start = 0;"
+    );
+    let untyped = UntypedDataSpecification::parse(&source).unwrap();
+    let data_specification = lower_data_specification(&DataSpecification::from_untyped(untyped).unwrap());
+    let right_hand_side = |name: &str| -> DataExpression {
+        data_specification
+            .equations()
+            .iter()
+            .find(|equation| {
+                equation
+                    .lhs()
+                    .protect()
+                    .try_data_function_symbol()
+                    .is_some_and(|symbol| symbol.name().value() == name)
+            })
+            .unwrap()
+            .rhs()
+            .protect()
+    };
+    let n = DataVariable::with_sort("n", SortExpression::nat().copy());
+    let b = DataVariable::with_sort("b", SortExpression::bool().copy());
+    let lps = single_summand(
+        data_specification.clone(),
+        n,
+        (vec![b], right_hand_side("condition"), Some(right_hand_side("next"))),
+        right_hand_side("start"),
+    );
+
+    // The numbers 0 to LAST are reachable: the last one with a step is odd, so it steps to LAST.
+    let states = LAST + 1;
+    let transitions = LAST + LAST / 2;
+
+    let options = PrepareOptions {
+        rewriter: kind,
+        ..PrepareOptions::default()
+    };
+    assert_eq!(explore(&lps, &options, false).unwrap(), (states, transitions));
+    for threads in [1, 4] {
+        // The state indices of a parallel exploration are sparse, so only the transitions are counted.
+        let lts = explore_lps_explicit_parallel(
+            &mut MutexLtsBuilder::new(builder()),
+            &lps,
+            &options,
+            CachingStrategy::None,
+            threads,
+            false,
+            false,
+            &Timing::new(),
+        )
+        .unwrap();
+        assert_eq!(lts.num_of_transitions(), transitions, "{threads} thread(s)");
+    }
 }

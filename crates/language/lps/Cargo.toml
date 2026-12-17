@@ -15,7 +15,7 @@ version.workspace = true
 metrics = ["merc_explore/metrics", "merc_symbolic/metrics"]
 
 # Derives the `clap::ValueEnum` trait.
-clap = ["merc_sabre/clap"]
+clap = ["merc_rewriter/clap"]
 
 [dependencies]
 ahash.workspace = true
@@ -35,6 +35,7 @@ merc_io.workspace = true
 merc_lowering.workspace = true
 merc_lts = { workspace = true, features = ["clap"] }
 merc_macros.workspace = true
+merc_rewriter.workspace = true
 merc_sabre.workspace = true
 merc_symbolic = { workspace = true, features = ["clap"] }
 merc_syntax.workspace = true
@@ -44,6 +45,7 @@ merc_utilities.workspace = true
 [dev-dependencies]
 merc_process.workspace = true
 merc_reduction.workspace = true
+merc_typecheck.workspace = true
 rand.workspace = true
 tempfile.workspace = true
 test-case.workspace = true

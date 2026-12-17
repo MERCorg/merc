@@ -82,7 +82,7 @@ impl CfgLinearProcessSpecification {
             inner.parameters(),
             &initial_state,
             &summands,
-            |term| context.borrow_mut().rewrite_closed(term),
+            |term| inner.rewrite_closed(&mut context.borrow_mut(), term),
             |value| inner.intern_normal_form(&mut context.borrow_mut(), value),
         );
         let summand_metrics = (0..inner.summands().len())
