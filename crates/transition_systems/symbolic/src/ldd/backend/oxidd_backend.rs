@@ -248,11 +248,15 @@ impl LddOps for OxiddOps<'_, '_> {
         constraint: &LDDFunction,
         events: &[PredecessorEvent<LDDFunction>],
         epoch: SaturationEpoch,
+        progress: Option<&ProgressCallback<'_, LDDFunction>>,
     ) -> Result<LDDFunction, MercError> {
         let oxidd_events: Vec<_> = events
             .iter()
             .map(|event| oxidd::ldd::SaturationEvent::new(&event.meta, event.top as LevelNo))
             .collect();
+
+        // Only the nodes at level 0 are sets of whole vectors.
+        let report = progress.map(|progress| move |_level: LevelNo, node: &LDDFunction| progress(node));
         LDDFunction::saturate_predecessors_edge(
             self.manager,
             0,
@@ -261,7 +265,9 @@ impl LddOps for OxiddOps<'_, '_> {
             &oxidd_events,
             epoch.as_u32(),
             |_, event, _, _| Ok(events[event].relation.clone()),
-            None,
+            report
+                .as_ref()
+                .map(|report| (0, report as &(dyn Fn(LevelNo, &LDDFunction) + Sync))),
         )
     }
 }
@@ -397,8 +403,9 @@ impl LddOps for LDDManagerRef {
         constraint: &LDDFunction,
         events: &[PredecessorEvent<LDDFunction>],
         epoch: SaturationEpoch,
+        progress: Option<&ProgressCallback<'_, LDDFunction>>,
     ) -> Result<LDDFunction, MercError> {
-        self.with_ops(|ops| ops.saturate_predecessors(set, constraint, events, epoch))
+        self.with_ops(|ops| ops.saturate_predecessors(set, constraint, events, epoch, progress))
     }
 }
 

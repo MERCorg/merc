@@ -242,11 +242,11 @@ fn check_constrained_predecessor_saturation_is_the_least_fixpoint<B: LddBackend>
         let constraint_ldd = manager.with_ops(|ops| from_iter(ops, constraint.iter())).unwrap();
         let epoch = SaturationEpoch::fresh();
         let result = manager
-            .with_ops(|ops| ops.saturate_predecessors(&set_ldd, &constraint_ldd, &events, epoch))
+            .with_ops(|ops| ops.saturate_predecessors(&set_ldd, &constraint_ldd, &events, epoch, None))
             .unwrap();
         // Repeating the call with the same epoch must hit the cache and agree with the first result.
         let cached = manager
-            .saturate_predecessors(&set_ldd, &constraint_ldd, &events, epoch)
+            .saturate_predecessors(&set_ldd, &constraint_ldd, &events, epoch, None)
             .unwrap();
         assert!(result == cached, "cached saturate_predecessors must agree");
 
@@ -260,6 +260,41 @@ fn check_constrained_predecessor_saturation_is_the_least_fixpoint<B: LddBackend>
                 .map(|g| (g.read.clone(), g.write.clone(), g.pairs.clone()))
                 .collect::<Vec<_>>()
         );
+
+        // With a fresh epoch, so that the result is not cached: every reported set is a subset of the result
+        // and contains the previous report, and an event at position 0 reports at least once.
+        let reports: std::sync::Mutex<Vec<BTreeSet<Vec<Value>>>> = std::sync::Mutex::new(Vec::new());
+        let record = |node: &B::Ldd| {
+            let vectors: BTreeSet<Vec<Value>> = manager.vectors(node).into_iter().collect();
+            reports.lock().unwrap().push(vectors);
+        };
+        let with_progress = manager
+            .saturate_predecessors(
+                &set_ldd,
+                &constraint_ldd,
+                &events,
+                SaturationEpoch::fresh(),
+                Some(&record),
+            )
+            .unwrap();
+        assert!(with_progress == result, "progress must not change the result");
+
+        let reports = reports.into_inner().unwrap();
+        for (index, report) in reports.iter().enumerate() {
+            assert!(
+                report.is_subset(&expected),
+                "report {index} is not a subset of the result"
+            );
+            if index > 0 {
+                assert!(
+                    reports[index - 1].is_subset(report),
+                    "report {index} does not contain the previous report"
+                );
+            }
+        }
+        if events.iter().any(|event| event.top == 0) && !set.is_empty() && !constraint.is_empty() {
+            assert!(!reports.is_empty(), "an event at position 0 must report progress");
+        }
     });
 }
 

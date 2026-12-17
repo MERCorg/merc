@@ -352,6 +352,11 @@ pub trait LddOps: Sync {
     /// Sub-results are memoized in the backend's operation cache under `epoch`, so passing the same
     /// `epoch` across calls reuses cached entries and requires `events` to be unchanged.
     ///
+    /// `progress` is called with the (growing) set at position 0 built so far, which is a subset of the
+    /// result; it can be called from any worker, and not at all when the result is cached. Backends differ when no
+    /// event fires at position 0: oxidd then reports once, with the result, and Sylvan not at all, since neither
+    /// has a whole set at position 0 before the saturation of its children returns.
+    ///
     /// Not every backend has it, see [`LddOps::supports_saturation`]; the default returns an error.
     fn saturate_predecessors(
         &self,
@@ -359,6 +364,7 @@ pub trait LddOps: Sync {
         _constraint: &Self::Ldd,
         _events: &[PredecessorEvent<Self::Ldd>],
         _epoch: SaturationEpoch,
+        _progress: Option<&ProgressCallback<'_, Self::Ldd>>,
     ) -> Result<Self::Ldd, MercError> {
         Err("this LDD backend does not implement constrained predecessor saturation".into())
     }

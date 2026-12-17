@@ -36,6 +36,12 @@ impl<T> TimeProgress<T> {
     /// exactly one caller claims the interval and emits the message, so no
     /// duplicate lines are printed.
     pub fn print(&self, object: T) {
+        self.print_with(|| object);
+    }
+
+    /// Like [`Self::print`], but only calls `object` when the message is printed, for arguments that are
+    /// expensive to compute, such as the size of a decision diagram.
+    pub fn print_with(&self, object: impl FnOnce() -> T) {
         let elapsed = self.elapsed_nanos();
         let last = self.last_update.load(Ordering::Relaxed);
         if elapsed.saturating_sub(last) >= self.interval_nanos()
@@ -44,7 +50,7 @@ impl<T> TimeProgress<T> {
                 .compare_exchange(last, elapsed, Ordering::Relaxed, Ordering::Relaxed)
                 .is_ok()
         {
-            (self.message)(object);
+            (self.message)(object());
         }
     }
 
@@ -133,5 +139,33 @@ mod tests {
 
         progress.print(42);
         assert_eq!(last.load(Ordering::Relaxed), 42);
+    }
+
+    #[test]
+    fn test_print_with_computes_the_object_only_when_printed() {
+        let (progress, count) = counting_progress(3600);
+        let computed = AtomicUsize::new(0);
+        for _ in 0..10 {
+            progress.print_with(|| {
+                computed.fetch_add(1, Ordering::Relaxed);
+            });
+        }
+        assert_eq!(
+            computed.load(Ordering::Relaxed),
+            0,
+            "nothing is computed within the interval"
+        );
+        assert_eq!(count.load(Ordering::Relaxed), 0);
+
+        let (progress, count) = counting_progress(0);
+        progress.print_with(|| {
+            computed.fetch_add(1, Ordering::Relaxed);
+        });
+        assert_eq!(
+            computed.load(Ordering::Relaxed),
+            1,
+            "the object is computed once when printed"
+        );
+        assert_eq!(count.load(Ordering::Relaxed), 1);
     }
 }
