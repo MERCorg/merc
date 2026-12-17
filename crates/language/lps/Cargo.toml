@@ -24,6 +24,7 @@ itertools.workspace = true
 log.workspace = true
 oxidd.workspace = true
 rayon.workspace = true
+thiserror.workspace = true
 
 merc_aterm.workspace = true
 merc_data.workspace = true

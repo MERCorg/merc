@@ -11,12 +11,14 @@ expressions are terms of `merc_data`; unlike in mCRL2 the summands, actions and
 the process itself are plain Rust values. Stochastic linear processes are not
 supported.
 
-The crate also explores the state space of a linear process, using only the term
-rewriters and enumerator of MERC. A `.lps` file stores only the user defined
-part of its data specification, so [`TransformedLps`] first generates the system
-defined equations. It then it can be transformed using several preprocessing
-steps, see the `transformations` module, after which the process can be explored
-explicitly, optionally in parallel, or symbolically.
+The crate also explores the state space of a linear process explicitly,
+optionally in parallel, or symbolically, using only the term rewriters and
+enumerator of MERC. The explorers accept every well-typed LPS without global
+variables. They prepare it themselves: a [`TransformedLps`] has the system
+defined equations, which a `.lps` file does not store, and by default the
+transformations that only make the exploration faster. The `transformations`
+module has these and others, such as instantiating the global variables, as
+functions from an LPS to an LPS.
 
 ## Usage
 

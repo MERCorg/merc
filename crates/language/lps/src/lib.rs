@@ -9,6 +9,7 @@ mod io_lps;
 mod linear_process;
 mod lps_terms;
 pub mod transformations;
+mod well_typed;
 
 pub use cfg_lps::CfgLinearProcessSpecification;
 pub use cfg_lps::CfgMetrics;
@@ -38,10 +39,10 @@ pub use linear_process::LinearProcessSpecification;
 pub use linear_process::MultiAction;
 pub use merc_sabre::DataRewriter;
 pub use merc_sabre::Rewriter;
-pub use transformations::DEFAULT_PREPROCESSING;
-pub use transformations::LpsTransformation;
+pub use transformations::PrepareOptions;
 pub use transformations::TransformedLps;
-pub use transformations::preprocess;
+pub use well_typed::LpsLocation;
+pub use well_typed::LpsWellTypedError;
 
 /// A symbolic LTS with multi-action transition labels, as produced by
 /// [`explore_lps_symbolic_to_sym`] and consumed by [`merc_symbolic::write_symbolic_lts`].
