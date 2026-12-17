@@ -15,7 +15,9 @@ version.workspace = true
 [dependencies]
 ahash.workspace = true
 log.workspace = true
+merc_aterm.workspace = true
 merc_data.workspace = true
+merc_enumerate.workspace = true
 merc_sabre.workspace = true
 merc_utilities.workspace = true
 
