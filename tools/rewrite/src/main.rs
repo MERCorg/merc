@@ -19,10 +19,10 @@ use merc_pbes::PbesSpecification;
 use merc_pres::PresSpecification;
 use merc_process::ProcessSpecification;
 use merc_rec_tests::load_rec_from_file;
-use merc_rewrite::RewriterKind;
 use merc_rewrite::rewrite_rec;
 use merc_rewrite::rewrite_terms;
-use merc_sabre::RewriteSpecification;
+use merc_rewriter::DataRewriter;
+use merc_rewriter::RewriterKind;
 use merc_syntax::DataExpr;
 use merc_syntax::SourceMap;
 use merc_syntax::UntypedDataSpecification;
@@ -341,13 +341,15 @@ fn run_rewrite(args: RewriteArgs, timing: &Timing) -> Result<(), MercError> {
             }
 
             let mcrl2_spec = lower_data_specification(&data_spec);
-            let spec = RewriteSpecification::from_data_specification(&mcrl2_spec);
-            info!("Loaded {} rewrite rule(s)", spec.rewrite_rules().len());
+            info!("Loaded {} equation(s)", mcrl2_spec.equations().len());
 
             if terms.is_empty() {
                 warn!("No terms to rewrite; pass --expression or a terms file.");
             }
-            rewrite_terms(args.rewriter, &spec, &terms, args.output, timing)?;
+            let mut rewriter = timing.measure("rewriter_construction", || {
+                DataRewriter::new(args.rewriter, &mcrl2_spec)
+            })?;
+            rewrite_terms(&mut rewriter, &terms, args.output, timing);
         }
     }
 

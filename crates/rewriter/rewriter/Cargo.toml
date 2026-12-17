@@ -1,0 +1,40 @@
+[package]
+name = "merc_rewriter"
+description = "Rewrites mCRL2 data expressions with a selectable rewrite engine, and decides their quantifiers by enumeration."
+keywords = ["rewriting", "enumeration", "data"]
+categories = ["algorithms", "science"]
+readme = "README.md"
+version = "1.0.0"
+
+edition.workspace = true
+homepage.workspace = true
+license.workspace = true
+repository.workspace = true
+rust-version.workspace = true
+
+[features]
+# Derives the `clap::ValueEnum` trait.
+clap = ["dep:clap"]
+# Adds the rewriter that compiles the rewrite rules, which needs `cargo` at run time.
+compiling = ["dep:merc_sabre-compiling"]
+
+[dependencies]
+merc_data.workspace = true
+merc_enumerate.workspace = true
+merc_sabre.workspace = true
+merc_unsafety.workspace = true
+merc_utilities.workspace = true
+
+merc_sabre-compiling = { workspace = true, optional = true }
+
+clap = { workspace = true, optional = true }
+
+[dev-dependencies]
+merc_lowering.workspace = true
+merc_syntax.workspace = true
+merc_typecheck.workspace = true
+
+rand.workspace = true
+
+[lints]
+workspace = true

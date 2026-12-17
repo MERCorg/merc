@@ -29,6 +29,7 @@ members = [
     "crates/rewriter/enumerate/benchmarks",
     "crates/rewriter/macros",
     "crates/rewriter/rec-tests",
+    "crates/rewriter/rewriter",
     "crates/rewriter/sabre_compiling",
     "crates/rewriter/sabre_compiling/sabre_ffi",
     "crates/rewriter/sabre",
@@ -173,6 +174,7 @@ merc_data = { version = "4.0", path = "crates/rewriter/data" }
 merc_enumerate = { version = "1.0", path = "crates/rewriter/enumerate" }
 merc_macros = { version = "3.0", path = "crates/rewriter/macros" }
 merc_rec-tests = { path = "crates/rewriter/rec-tests" }
+merc_rewriter = { version = "1.0", path = "crates/rewriter/rewriter" }
 merc_sabre = { version = "4.0", path = "crates/rewriter/sabre" }
 merc_sabre-compiling = { path = "crates/rewriter/sabre_compiling" }
 merc_sabre-ffi = { path = "crates/rewriter/sabre_compiling/sabre_ffi" }
