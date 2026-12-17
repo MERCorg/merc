@@ -7,10 +7,12 @@
 
 use merc_aterm::ATerm;
 use merc_aterm::ATermRead;
+use merc_aterm::ATermRef;
 use merc_aterm::ATermSend;
 use merc_aterm::ATermWrite;
 use merc_aterm::BinaryATermReader;
 use merc_aterm::BinaryATermWriter;
+use merc_aterm::Protected;
 use merc_aterm::ProtectedSend;
 use merc_aterm::Symb;
 use merc_aterm::Symbol;
@@ -151,6 +153,29 @@ fn test_miri_global_protected_send_across_threads() {
     assert_eq!(protected.read()[0].name(), "global_protected_send");
     // Dropped here, on yet another "thread" (still the joining one) than the one it was created
     // on -- exercising `GlobalProtected::drop` without a `THREAD_TERM_POOL` lookup.
+}
+
+#[test]
+fn test_miri_write_while_another_thread_collects() {
+    // A collection marks the containers of all threads, so it may access a container right before
+    // `write` takes the lock and right after `write` releases it.
+    std::thread::scope(|scope| {
+        for _ in 0..2 {
+            scope.spawn(|| {
+                let a = ATerm::constant(&Symbol::new("a", 0));
+                let mut container = Protected::<Vec<ATermRef<'static>>>::new(vec![]);
+                let mut send_container = ProtectedSend::<Vec<ATermRef<'static>>>::new(vec![]);
+                for _ in 0..3 {
+                    container.write(|write| write.push(a.get()));
+                    send_container.write(|write| write.push(a.get()));
+                    THREAD_TERM_POOL.with(|tp| tp.force_collect_garbage());
+                }
+                assert!(container.read().iter().all(|term| *term == a.copy()));
+                assert_eq!(container.read().len(), 3);
+                assert_eq!(send_container.read().len(), 3);
+            });
+        }
+    });
 }
 
 /// `ATermArgs` previously did not override `size_hint`, so its lower bound was 0

@@ -48,9 +48,16 @@ impl<T> GcMutex<T> {
 
     /// Provides exclusive mutable access to the underlying value, returning a [GcMutexGuard].
     ///
-    /// Takes `&mut self` so only one mutable guard can exist at a time; the borrow
-    /// checker enforces that no other guard (read or write) coexists.
-    pub fn lock_mut(&mut self) -> GcMutexGuard<'_, T> {
+    /// Takes `&self` since the garbage collector also accesses the value, through the protection
+    /// set, whenever the guard does not exist. That includes the delayed garbage collection that
+    /// dropping the guard itself triggers. A `&mut self` would claim exclusive access during
+    /// those accesses, which is undefined behaviour.
+    ///
+    /// # Safety
+    ///
+    /// No other guard (read or write) of this mutex may exist during the lifetime of the returned
+    /// guard, except for the guards of the garbage collector, which the read lock excludes.
+    pub unsafe fn lock_mut(&self) -> GcMutexGuard<'_, T> {
         GcMutexGuard {
             mutex: self,
             guard: ManuallyDrop::new(THREAD_TERM_POOL.with(|tp| unsafe {
@@ -95,8 +102,8 @@ impl<T> Drop for GcMutexReadGuard<'_, T> {
 }
 
 /// A read-write guard produced by [GcMutex::lock_mut].  Provides both
-/// [Deref] and [DerefMut].  Because [GcMutex::lock_mut] takes `&mut self`,
-/// the borrow checker guarantees this is the only live guard for its lifetime.
+/// [Deref] and [DerefMut].  The caller of [GcMutex::lock_mut] guarantees that this
+/// is the only live guard for its lifetime.
 pub(crate) struct GcMutexGuard<'a, T> {
     mutex: &'a GcMutex<T>,
 
@@ -108,12 +115,15 @@ impl<T> Deref for GcMutexGuard<'_, T> {
     type Target = T;
 
     fn deref(&self) -> &Self::Target {
+        // SAFETY: this is the only guard, see `GcMutex::lock_mut`, so a mutable reference can only
+        // come from `deref_mut`, whose borrow of this guard has ended.
         unsafe { &*self.mutex.inner.get() }
     }
 }
 
 impl<T> DerefMut for GcMutexGuard<'_, T> {
     fn deref_mut(&mut self) -> &mut Self::Target {
+        // SAFETY: this is the only guard, see `GcMutex::lock_mut`, and it is mutably borrowed.
         unsafe { &mut *self.mutex.inner.get() }
     }
 }

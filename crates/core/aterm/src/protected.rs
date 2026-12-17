@@ -58,13 +58,9 @@ impl<C: Markable + Send + Sync + Transmutable + 'static> Protected<C> {
     where
         F: for<'g> FnOnce(&'g mut ProtectedWriteGuard<'g, 'env, C::Target<'g>>) -> R,
     {
-        // SAFETY: Protected is `!Send` so it is only ever used from one thread,
-        // and `write` takes `&mut self`, so no other guard from this handle
-        // overlaps. The only other access is the global garbage collector,
-        // which only accesses the container when this handle is dropped, so it
-        // cannot overlap either.
-        let mutex = unsafe { &mut *(Arc::as_ptr(&self.container) as *mut GcMutex<C>) };
-        write_scoped(mutex, f)
+        // SAFETY: the container is only shared with the protection set, and `write` takes
+        // `&mut self`, so no guard obtained through this handle exists during the call.
+        unsafe { write_scoped(&self.container, f) }
     }
 
     /// Provides immutable access to the underlying container, returning a [ProtectedReadGuard].
@@ -167,12 +163,10 @@ impl<C: Markable + Send + Sync + Transmutable + 'static> ProtectedSend<C> {
     where
         F: for<'g> FnOnce(&'g mut ProtectedWriteGuard<'g, 'env, C::Target<'g>>) -> R,
     {
-        // SAFETY: `write` takes `&mut self`, so no other guard from this handle overlaps, and
-        // ownership (hence any access) is confined to a single thread at a time. The only other
-        // access is the global garbage collector, which -- as for `Protected` -- only reaches
-        // the container's contents through `GcMutex::lock`, so it cannot overlap either.
-        let mutex = unsafe { &mut *(Arc::as_ptr(&self.container) as *mut GcMutex<C>) };
-        write_scoped(mutex, f)
+        // SAFETY: the container is only shared with the protection set, and `write` takes
+        // `&mut self`, so no guard obtained through this handle, on any thread, exists during the
+        // call.
+        unsafe { write_scoped(&self.container, f) }
     }
 
     /// Provides immutable access to the underlying container, returning a [ProtectedReadGuard].
@@ -202,14 +196,20 @@ impl<C> Drop for ProtectedSend<C> {
 }
 
 /// Runs `f` with a [ProtectedWriteGuard] on `mutex`, which prevents garbage collection meanwhile.
-fn write_scoped<'env, C, F, R>(mutex: &mut GcMutex<C>, f: F) -> R
+///
+/// # Safety
+///
+/// No guard of `mutex` may exist during the call, except for those of the garbage collector.
+unsafe fn write_scoped<'env, C, F, R>(mutex: &GcMutex<C>, f: F) -> R
 where
     C: Markable + Transmutable,
     F: for<'g> FnOnce(&'g mut ProtectedWriteGuard<'g, 'env, C::Target<'g>>) -> R,
 {
     // The guard is borrowed for its own lifetime, so it cannot own anything with drop glue that
     // uses that lifetime. The lock and the debug bookkeeping therefore live here instead.
-    let mut lock = mutex.lock_mut();
+    //
+    // SAFETY: the caller guarantees that no other guard exists.
+    let mut lock = unsafe { mutex.lock_mut() };
 
     #[cfg(debug_assertions)]
     let protected = RefCell::new(Vec::new());
