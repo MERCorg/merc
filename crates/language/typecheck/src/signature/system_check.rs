@@ -284,11 +284,15 @@ mod tests {
     }
 
     /// Checks a hand-written "system" specification against an empty user
-    /// specification, seeding the defect the checker must catch.
-    fn check_broken(system_text: &str) -> WellTypedError {
+    /// specification, seeding the defect the checker must catch. Returns the
+    /// message of the error, without the backtrace that is printed on the lines
+    /// after it when `RUST_BACKTRACE` is set.
+    fn check_broken(system_text: &str) -> String {
         let system = UntypedDataSpecification::parse(system_text).unwrap();
-        check_system_specification(&UntypedDataSpecification::default(), &system)
-            .expect_err("the specification should be rejected")
+        match check_system_specification(&UntypedDataSpecification::default(), &system) {
+            Err(WellTypedError::Custom(error)) => error.to_string().lines().next().unwrap_or_default().to_string(),
+            result => panic!("expected a custom error, got {result:?}"),
+        }
     }
 
     #[test]
@@ -296,11 +300,9 @@ mod tests {
     fn test_uninstantiated_template_variable_is_rejected() {
         // An unsubstituted template variable is exactly what a broken
         // `standard_sort` instantiation would leave behind.
-        let err = check_broken("map f: List(S);").to_string();
         assert_eq!(
-            err.lines().next(),
-            Some("Error: 'the system-defined specification references the undeclared sort 'S''"),
-            "{err}"
+            check_broken("map f: List(S);"),
+            "the system-defined specification references the undeclared sort 'S'"
         );
     }
 
@@ -319,11 +321,9 @@ mod tests {
     #[test]
     #[cfg_attr(miri, ignore)] // Test is too slow under miri
     fn test_undeclared_equation_symbol_is_rejected() {
-        let err = check_broken("map f: Bool; eqn f = g;").to_string();
         assert_eq!(
-            err.lines().next(),
-            Some("Error: 'the system-defined specification uses the undeclared name 'g''"),
-            "{err}"
+            check_broken("map f: Bool; eqn f = g;"),
+            "the system-defined specification uses the undeclared name 'g'"
         );
     }
 
