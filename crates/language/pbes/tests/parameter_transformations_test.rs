@@ -41,6 +41,7 @@ use merc_equations::remove_unused_parameters;
 use merc_explore::ExplorationStrategy;
 use merc_io::temp_dir;
 use merc_io::traced_command;
+use merc_pbes::ConditionSplitting;
 use merc_pbes::EXPLICIT_PBES_PREPROCESSING;
 use merc_pbes::FixpointSymbol;
 use merc_pbes::IndexedPbes;
@@ -53,6 +54,7 @@ use merc_pbes::PbesShadowingError;
 use merc_pbes::PbesTransformation;
 use merc_pbes::PropositionalVariable;
 use merc_pbes::PropositionalVariableInstantiation;
+use merc_pbes::SrfPbes;
 use merc_pbes::TransformedPbes;
 use merc_pbes::explore_pbes;
 use merc_pbes::fold_pbes_expr;
@@ -65,6 +67,7 @@ use merc_pbes::quantifiers_inside;
 use merc_pbes::read_pbes;
 use merc_pbes::simplify_pbes;
 use merc_pbes::simplify_srf_pbes;
+use merc_pbes::split_conditions;
 use merc_pbes::write_pbes;
 use merc_rewriter::InnerDataRewriter;
 use merc_rewriter::RewriterKind;
@@ -785,6 +788,178 @@ fn test_random_srf_keeps_the_solution() {
             }
         }
     });
+}
+
+/// Splitting conditions keeps the solution of the initial instantiation, also when the result is made
+/// total. Every variant keeps the equations, and only adds equations with the fixpoint symbol and
+/// parameters of an existing one.
+#[test_case(ConditionSplitting::Disjunctive)]
+#[test_case(ConditionSplitting::ConjunctiveEquations)]
+#[test_case(ConditionSplitting::ConjunctiveEscape)]
+#[cfg_attr(miri, ignore)] // Too slow under miri.
+fn test_random_split_conditions(splitting: ConditionSplitting) {
+    /// The solver takes too long for more equations.
+    const MAX_EQUATIONS: usize = 12;
+
+    let inner = bool_rewriter();
+    let mut context = inner.create_context();
+    let mut rewriter = BoundRewriter::new(&inner, &mut context);
+    let mut checked = 0;
+    random_test(300, |rng| {
+        let input = random_pbes(rng, true);
+        let expected = solution(&input, &mut rewriter);
+
+        for merge in [false, true] {
+            for pre in [false, true] {
+                let srf = if pre {
+                    pbes_to_pre_srf(&input, merge)
+                } else {
+                    pbes_to_srf(&input, merge)
+                }
+                .expect("the PBES is normalised and well typed");
+                let mut split = split_conditions(&srf, splitting);
+                let before = srf.to_pbes();
+                let after = split.to_pbes();
+                let context = format!("pre-SRF = {pre}, merge = {merge}:\n{before}\ngives\n{after}");
+
+                // The equations of the input occur in order, and the others follow the one that they
+                // are split from.
+                let mut remaining = before.equations.iter().peekable();
+                let mut origin = None;
+                for equation in &after.equations {
+                    if let Some(next) = remaining.next_if(|next| next.variable == equation.variable) {
+                        origin = Some(next);
+                    }
+                    let origin = origin.expect("the first equation is from the input");
+                    assert_eq!(equation.symbol, origin.symbol, "{context}");
+                    assert_eq!(
+                        equation.variable.parameters().to_vec(),
+                        origin.variable.parameters().to_vec(),
+                        "{context}"
+                    );
+                }
+                assert!(remaining.next().is_none(), "{context}");
+                assert_eq!(after.initial_state, before.initial_state, "{context}");
+                assert!(
+                    before.check_well_typed().is_err() || after.check_well_typed().is_ok(),
+                    "ill typed: {context}"
+                );
+                if splitting == ConditionSplitting::Disjunctive {
+                    let shapes = |pbes: &SrfPbes| -> Vec<bool> {
+                        pbes.equations().map(|equation| equation.is_conjunctive()).collect()
+                    };
+                    assert_eq!(shapes(&split), shapes(&srf), "{context}");
+                }
+
+                if after.equations.len() > MAX_EQUATIONS {
+                    continue;
+                }
+                for equation in &after.equations {
+                    let negated = equation.formula.copy().any(|node| match node.kind() {
+                        PbesKind::Not(body) => !is_simple_expression(&body, false),
+                        _ => false,
+                    });
+                    assert!(!negated, "{context}");
+                }
+                assert_eq!(solution(&after, &mut rewriter), expected, "{context}");
+                split.make_total();
+                assert_eq!(solution(&split.to_pbes(), &mut rewriter), expected, "total: {context}");
+                checked += usize::from(after.to_string() != before.to_string());
+            }
+        }
+    });
+    assert!(checked >= 100, "only {checked} PBESs were split");
+}
+
+/// `X0(a, b) = (a && b && X1) || X2` with false `X2`, or the dual `(a && b => X1) && X2` with true
+/// `X2`, where the guard is false and `X1` has the value that the guard must hide.
+#[test_case(false, ConditionSplitting::Disjunctive)]
+#[test_case(false, ConditionSplitting::ConjunctiveEquations)]
+#[test_case(false, ConditionSplitting::ConjunctiveEscape)]
+#[test_case(true, ConditionSplitting::Disjunctive)]
+#[test_case(true, ConditionSplitting::ConjunctiveEquations)]
+#[test_case(true, ConditionSplitting::ConjunctiveEscape)]
+#[cfg_attr(miri, ignore)] // Too slow under miri.
+fn test_split_conjunction_with_a_false_guard(conjunctive: bool, splitting: ConditionSplitting) {
+    let parameters = [variable(0), variable(1)];
+    let [a, b] = parameters.clone().map(DataExpression::from);
+    let (x1, x2) = (instantiation("X1", &[]), instantiation("X2", &[]));
+    let formula = if conjunctive {
+        let [not_a, not_b] = [a, b].map(|guard| DataExpression::negation(&guard).into());
+        PbesExpression::and(&PbesExpression::or(&not_a, &PbesExpression::or(&not_b, &x1)), &x2)
+    } else {
+        PbesExpression::or(
+            &PbesExpression::and(&a.into(), &PbesExpression::and(&b.into(), &x1)),
+            &x2,
+        )
+    };
+    let (hidden, other) = if conjunctive {
+        (FixpointSymbol::Mu, FixpointSymbol::Nu)
+    } else {
+        (FixpointSymbol::Nu, FixpointSymbol::Mu)
+    };
+    let input = pbes(
+        vec![
+            equation(FixpointSymbol::Nu, "X0", &parameters, formula),
+            equation(hidden, "X1", &[], x1),
+            equation(other, "X2", &[], x2),
+        ],
+        &[DataExpression::bool_literal(false), DataExpression::bool_literal(false)],
+    );
+
+    let inner = bool_rewriter();
+    let mut context = inner.create_context();
+    let mut rewriter = BoundRewriter::new(&inner, &mut context);
+    assert_eq!(solution(&input, &mut rewriter), conjunctive);
+    let srf = pbes_to_srf(&input, true).expect("the PBES is normalised and well typed");
+    let split = split_conditions(&srf, splitting);
+    let adds_equations = split.equations().count() > srf.equations().count();
+    assert_eq!(adds_equations, splitting != ConditionSplitting::Disjunctive);
+    let result = split.to_pbes();
+    assert_eq!(solution(&result, &mut rewriter), conjunctive, "{result}");
+}
+
+/// The operands of a disjunction are found below negations and implications, in data expressions as
+/// well as PBES expressions, and a conjunction among them is kept.
+#[test]
+#[cfg_attr(miri, ignore)] // Too slow under miri.
+fn test_split_disjunction_through_negations() {
+    let parameters = [0, 1, 2, 3].map(variable);
+    let [a, b, c, d] = parameters.clone().map(DataExpression::from);
+    let x1 = instantiation("X1", &[]);
+    // `(a => b) || !(c && !d)`, next to `c && d`.
+    let guard = PbesExpression::or(
+        &DataExpression::or(
+            &DataExpression::implies(&a, &b),
+            &DataExpression::negation(&DataExpression::and(&c, &DataExpression::negation(&d))),
+        )
+        .into(),
+        &DataExpression::and(&c, &d).into(),
+    );
+    let input = pbes(
+        vec![
+            equation(FixpointSymbol::Nu, "X0", &parameters, PbesExpression::and(&guard, &x1)),
+            equation(FixpointSymbol::Nu, "X1", &[], x1),
+        ],
+        &[false; 4].map(DataExpression::bool_literal),
+    );
+
+    let srf = pbes_to_srf(&input, true).expect("the PBES is normalised and well typed");
+    let split = split_conditions(&srf, ConditionSplitting::Disjunctive);
+    let equation = split.equations().next().expect("the equation of X0");
+    let conditions: Vec<PbesExpression> = equation
+        .summands()
+        .iter()
+        .map(|summand| summand.condition().clone())
+        .collect();
+    let expected = [
+        PbesExpression::not(&a.into()),
+        b.into(),
+        PbesExpression::not(&c.clone().into()),
+        d.clone().into(),
+        DataExpression::and(&c, &d).into(),
+    ];
+    assert_eq!(conditions, expected);
 }
 
 /// `X0 = X1 && X2(true)`, `X1 = X2(false)` and `X2(a) = val(a)`: `a` takes both values, the one
