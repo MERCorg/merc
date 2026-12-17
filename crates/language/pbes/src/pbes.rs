@@ -2,9 +2,11 @@ use std::collections::HashSet;
 use std::fmt;
 use std::ops::ControlFlow;
 
+use ahash::AHashSet;
 use merc_data::DataExpression;
 use merc_data::DataVariable;
 use merc_data::Mcrl2DataSpecification;
+use merc_data::collect_variables;
 use merc_utilities::MercError;
 use merc_utilities::TermTraverse;
 
@@ -59,6 +61,25 @@ impl Pbes {
     ///
     /// See [merc_lowering::complete_data_specification].
     pub fn complete_data_specification(&self) -> Result<Mcrl2DataSpecification, MercError> {
+        merc_lowering::complete_data_specification(
+            &self.data_specification,
+            self.data_expressions(),
+            std::iter::empty(),
+        )
+    }
+
+    /// The names of all variables that occur in this PBES, free or bound.
+    pub(crate) fn variable_names(&self) -> AHashSet<String> {
+        let mut variables = AHashSet::new();
+        for expression in self.data_expressions() {
+            collect_variables(&expression, &mut variables);
+        }
+        variables.iter().map(|variable| variable.name().to_string()).collect()
+    }
+
+    /// The data expressions outside the data specification: the declared variables, the data
+    /// expressions and arguments in the equations, and the arguments of the initial state.
+    pub(crate) fn data_expressions(&self) -> Vec<DataExpression> {
         let mut expressions: Vec<DataExpression> = self
             .global_variables
             .iter()
@@ -83,8 +104,7 @@ impl Pbes {
                 ControlFlow::Continue(())
             });
         }
-
-        merc_lowering::complete_data_specification(&self.data_specification, expressions, std::iter::empty())
+        expressions
     }
 
     /// Returns this PBES with `f` applied to the right-hand side of every equation, in order.

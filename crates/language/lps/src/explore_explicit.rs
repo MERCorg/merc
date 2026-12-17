@@ -55,6 +55,7 @@ use merc_lts::TransitionLabel;
 use merc_sabre::DataRewriter;
 use merc_sabre::RewriteEngine;
 use merc_sabre::RewriteSpecification;
+use merc_sabre::Rewriter;
 use merc_sabre::utilities::SliceSubstitution;
 use merc_sabre::utilities::VecSubstitution;
 use merc_unsafety::ConcurrentIndexedSet;
@@ -63,9 +64,10 @@ use merc_utilities::ShardedCounter;
 use merc_utilities::Timing;
 
 use crate::ActionSummand;
+use crate::LinearProcessSpecification;
 use crate::cfg_lps::CfgLinearProcessSpecification;
 use crate::io_lps::action_label_term;
-use crate::transformations::LpsTransformation;
+use crate::transformations::PrepareOptions;
 use crate::transformations::TransformedLps;
 
 /// Periodic progress reporter for LPS exploration, printing the number of
@@ -82,7 +84,8 @@ pub fn lps_progress() -> TimeProgress<(usize, usize)> {
 /// Explore the linear process specification explicitly, forwarding the
 /// discovered transitions to `builder`.
 ///
-/// The LPS is explored as given, any preprocessing must be applied beforehand.
+/// The LPS is prepared as `prepare` says, see [`ExplicitLinearProcessSpecification::new`] for its
+/// requirements.
 ///
 /// When `control_flow` is set, a [`ControlFlowGraph`](crate::ControlFlowGraph)
 /// is layered on top of the explicit LPS to prune summands whose control flow
@@ -90,7 +93,8 @@ pub fn lps_progress() -> TimeProgress<(usize, usize)> {
 /// The pruning never changes the explored transition system.
 pub fn explore_lps_explicit<B>(
     builder: &mut B,
-    lps: TransformedLps,
+    lps: &LinearProcessSpecification,
+    prepare: &PrepareOptions,
     caching: CachingStrategy,
     strategy: ExplorationStrategy,
     control_flow: bool,
@@ -100,7 +104,7 @@ where
     B: LtsBuilder<LpsMultiActionLabel>,
 {
     if control_flow {
-        let lps = CfgLinearProcessSpecification::new(lps)?;
+        let lps = CfgLinearProcessSpecification::new(lps, prepare)?;
         info!(
             "Control flow analysis identified {} control flow parameter(s)",
             lps.control_flow_parameters().len()
@@ -109,7 +113,7 @@ where
         debug!("{}", lps.metrics());
         result
     } else {
-        let lps = ExplicitLinearProcessSpecification::new(lps)?;
+        let lps = ExplicitLinearProcessSpecification::new(lps, prepare)?;
         debug!("{lps:?}");
         explore_lps_explicit_impl(builder, &lps, caching, strategy, timing)
     }
@@ -203,11 +207,12 @@ where
 /// `threads` worker threads, streaming the discovered transitions into
 /// `builder`.
 ///
-/// As for [`explore_lps_explicit`], the LPS is explored as given: preprocessing
-/// it is the caller's responsibility.
+/// As for [`explore_lps_explicit`], the LPS is prepared as `prepare` says.
+#[allow(clippy::too_many_arguments)]
 pub fn explore_lps_explicit_parallel<B>(
     builder: &mut B,
-    lps: TransformedLps,
+    lps: &LinearProcessSpecification,
+    prepare: &PrepareOptions,
     caching: CachingStrategy,
     threads: usize,
     control_flow: bool,
@@ -218,7 +223,7 @@ where
     B: ConcurrentLtsBuilder<LpsMultiActionLabel>,
 {
     if control_flow {
-        let lps = CfgLinearProcessSpecification::new(lps)?;
+        let lps = CfgLinearProcessSpecification::new(lps, prepare)?;
         info!(
             "Control flow analysis identified {} control flow parameter(s)",
             lps.control_flow_parameters().len()
@@ -227,7 +232,7 @@ where
         debug!("{}", lps.metrics());
         result
     } else {
-        let lps = ExplicitLinearProcessSpecification::new(lps)?;
+        let lps = ExplicitLinearProcessSpecification::new(lps, prepare)?;
         explore_lps_explicit_parallel_impl(builder, &lps, caching, threads, pinned, timing)
     }
 }
@@ -435,49 +440,25 @@ fn multi_action_term(mut actions: Vec<MCRL2Action>, time: &DataExpression) -> MC
 /// set is a garbage collection root for its terms, so an entry is a plain reference.
 type ValueTable = ProtectedSend<ConcurrentIndexedSet<ATermRef<'static>>>;
 
-/// Explicit-state view of a [TransformedLps] that implements the [merc_explore::LPS] trait.
+/// Explicit-state view of a linear process that implements the [merc_explore::LPS] trait.
 ///
 /// State vectors are indices into a shared table of the parameter values in normal form. The view
 /// is `Sync`: the worker threads read (and clone) its terms, and only the value table is shared
 /// mutable state.
 pub struct ExplicitLinearProcessSpecification {
     lps: TransformedLps,
+    rewriter: Rewriter,
     summands: Vec<ExplicitSummand>,
     values: Arc<ValueTable>,
     initial_state: Vec<usize>,
 }
 
 impl ExplicitLinearProcessSpecification {
-    /// Prepares `lps` for explicit exploration. Summation variables that shadow a process
-    /// parameter are renamed first, see [LpsTransformation::ResolveNameClashes].
-    ///
-    /// # Errors
-    ///
-    /// Fails when `lps` has global variables, see
-    /// [LpsTransformation::InstantiateGlobalVariables],
-    /// since these would otherwise end up in the states as distinct values.
-    pub fn new(lps: TransformedLps) -> Result<Self, MercError> {
-        if !lps.lps().global_variables.is_empty() {
-            return Err(format!(
-                "Cannot explore an LPS with global variables ({}), these must be instantiated first",
-                lps.lps()
-                    .global_variables
-                    .iter()
-                    .map(|variable| variable.name())
-                    .format(", ")
-            )
-            .into());
-        }
-
-        // The summands below assume that no summation variable shadows a parameter.
-        let lps = if lps.lps().has_name_clashes() {
-            lps.transform(LpsTransformation::ResolveNameClashes)?
-        } else {
-            lps
-        };
-
+    /// Prepares `lps` for exploration as `options` says, see [TransformedLps::new] for what that
+    /// changes, and for the requirements on `lps` and the errors.
+    pub fn new(lps: &LinearProcessSpecification, options: &PrepareOptions) -> Result<Self, MercError> {
+        let lps = TransformedLps::new(lps, options)?;
         let values = Arc::new(ValueTable::default());
-        let constants = lps.constant_assignments();
         let summands = lps
             .lps()
             .action_summands
@@ -488,7 +469,7 @@ impl ExplicitLinearProcessSpecification {
                     index,
                     summand,
                     &lps.lps().process_parameters,
-                    &constants,
+                    lps.sigma(),
                     values.clone(),
                 )
             })
@@ -496,6 +477,7 @@ impl ExplicitLinearProcessSpecification {
 
         let mut result = ExplicitLinearProcessSpecification {
             lps,
+            rewriter: options.rewriter,
             summands,
             values,
             initial_state: Vec::new(),
@@ -510,6 +492,11 @@ impl ExplicitLinearProcessSpecification {
             .map(|value| result.intern_normal_form(&mut context, value))
             .collect();
         Ok(result)
+    }
+
+    /// The LPS that is explored, with the values of its constants.
+    pub fn transformed(&self) -> &TransformedLps {
+        &self.lps
     }
 
     /// The process parameter variables in declaration order.
@@ -589,7 +576,7 @@ pub struct ExplicitContext {
 }
 
 impl ExplicitContext {
-    /// Rewrites `term`, in which at most the constants introduced by preprocessing occur free.
+    /// Rewrites `term`, in which at most the constants of [TransformedLps::sigma] occur free.
     pub(crate) fn rewrite_closed(&mut self, term: &DataExpression) -> DataExpression {
         self.rewriter.rewrite_with(term, &self.constants)
     }
@@ -698,7 +685,7 @@ impl ExplicitSummand {
         &self.writes
     }
 
-    /// The summation variables of this summand.
+    /// The summation variables of this summand, in the order in which they are enumerated.
     pub(crate) fn summation_variables(&self) -> &[DataVariable] {
         &self.summation_variables
     }
@@ -727,10 +714,10 @@ impl LPS for ExplicitLinearProcessSpecification {
         let data_specification = self.lps.data_specification();
         let specification = RewriteSpecification::from_data_specification(data_specification);
         let plans = Rc::new(EnumerationPlans::build(data_specification));
-        let constants = self.lps.constant_assignments();
+        let constants = self.lps.sigma().clone();
 
         ExplicitContext {
-            rewriter: DataRewriter::new(self.lps.rewriter_kind(), &specification),
+            rewriter: DataRewriter::new(self.rewriter, &specification),
             enumerator: Enumerator::new(
                 plans,
                 FreshVariableGenerator::new("@enum", std::iter::empty::<String>()),

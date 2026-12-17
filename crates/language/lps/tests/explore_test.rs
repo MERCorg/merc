@@ -15,6 +15,8 @@ use std::process::Command;
 
 use merc_aterm::ATermString;
 use merc_data::BasicSort;
+use merc_data::BinderType;
+use merc_data::DataAbstraction;
 use merc_data::DataApplication;
 use merc_data::DataEquation;
 use merc_data::DataExpression;
@@ -25,26 +27,35 @@ use merc_data::SortArrow;
 use merc_data::SortExpression;
 use merc_explore::CachingStrategy;
 use merc_explore::ExplorationStrategy;
+use merc_explore::LPS;
+use merc_explore::Summand;
 use merc_io::temp_dir;
 use merc_io::traced_command;
 use merc_lps::Action;
 use merc_lps::ActionLabel;
 use merc_lps::ActionSummand;
 use merc_lps::CfgLinearProcessSpecification;
-use merc_lps::DEFAULT_PREPROCESSING;
+use merc_lps::DataRewriter;
+use merc_lps::ExplicitLinearProcessSpecification;
 use merc_lps::LinearProcessSpecification;
 use merc_lps::LpsMultiActionLabel;
-use merc_lps::LpsTransformation;
+use merc_lps::LpsWellTypedError;
 use merc_lps::MultiAction;
+use merc_lps::PrepareOptions;
+use merc_lps::Rewriter;
 use merc_lps::TransformedLps;
 use merc_lps::explore_lps_explicit;
 use merc_lps::explore_lps_explicit_parallel;
 use merc_lps::explore_lps_symbolic;
-use merc_lps::preprocess;
 use merc_lps::read_lps;
-use merc_lps::transformations::AppliedTransformation;
+use merc_lps::transformations::complete_data_specification;
+use merc_lps::transformations::eliminate_constant_parameters;
 use merc_lps::transformations::instantiate_global_variables;
+use merc_lps::transformations::normalise_sorts;
+use merc_lps::transformations::one_point_rule_rewrite;
+use merc_lps::transformations::remove_unused_parameters;
 use merc_lps::transformations::resolve_name_clashes;
+use merc_lps::transformations::simplify;
 use merc_lps::write_lps;
 use merc_lts::LTS;
 use merc_lts::LtsBuilderMem;
@@ -52,6 +63,7 @@ use merc_lts::MutexLtsBuilder;
 use merc_lts::read_mcrl2_aut;
 use merc_reduction::Equivalence;
 use merc_reduction::compare_lts;
+use merc_sabre::RewriteSpecification;
 use merc_symbolic::LDD_CACHE_CAPACITY;
 use merc_symbolic::LDD_NODE_CAPACITY;
 use merc_symbolic::LddLenCache;
@@ -109,10 +121,29 @@ impl Mcrl2Example {
         (lts.num_of_states(), lts.num_of_transitions())
     }
 
-    /// The example with the transformations of [DEFAULT_PREPROCESSING] applied.
-    fn preprocessed(&self) -> TransformedLps {
-        preprocess(TransformedLps::new(&self.lps).unwrap(), DEFAULT_PREPROCESSING).unwrap()
+    /// The example with its global variables instantiated.
+    fn instantiated(&self) -> LinearProcessSpecification {
+        let lps = normalise_sorts(&self.lps);
+        let data_specification = complete_data_specification(&lps).unwrap();
+        instantiate_global_variables(lps, &data_specification).unwrap().0
     }
+}
+
+/// The options with which nothing is prepared that does not have to be.
+fn unprepared() -> PrepareOptions {
+    PrepareOptions {
+        prepare: false,
+        ..PrepareOptions::default()
+    }
+}
+
+/// A rewriter for the data expressions of `lps`.
+fn rewriter(lps: &LinearProcessSpecification) -> DataRewriter {
+    let data_specification = complete_data_specification(lps).unwrap();
+    DataRewriter::new(
+        Rewriter::default(),
+        &RewriteSpecification::from_data_specification(&data_specification),
+    )
 }
 
 /// Runs `tool` with the given arguments, and fails when it does not succeed.
@@ -154,6 +185,8 @@ fn test_mcrl2_explore_explicit(example: &str) {
     };
     let expected = example.lps2lts();
 
+    let lps = example.instantiated();
+
     for (caching, control_flow) in [
         (CachingStrategy::None, false),
         (CachingStrategy::None, true),
@@ -161,7 +194,8 @@ fn test_mcrl2_explore_explicit(example: &str) {
     ] {
         let lts = explore_lps_explicit(
             &mut builder(),
-            example.preprocessed(),
+            &lps,
+            &PrepareOptions::default(),
             caching,
             ExplorationStrategy::Dfs,
             control_flow,
@@ -189,7 +223,8 @@ fn test_mcrl2_explore_parallel(example: &str) {
     // The state indices of a parallel exploration are sparse, so only the transitions are counted.
     let lts = explore_lps_explicit_parallel(
         &mut MutexLtsBuilder::new(builder()),
-        example.preprocessed(),
+        &example.instantiated(),
+        &PrepareOptions::default(),
         CachingStrategy::None,
         2,
         false,
@@ -213,7 +248,8 @@ fn test_mcrl2_explore_symbolic(example: &str) {
     let storage = oxidd::ldd::new_manager(LDD_NODE_CAPACITY, LDD_CACHE_CAPACITY, 1);
     let result = explore_lps_symbolic(
         &storage,
-        example.preprocessed(),
+        &example.instantiated(),
+        &PrepareOptions::default(),
         &SymbolicLpsOptions::default(),
         &ReachabilityOptions::default(),
         &Timing::new(),
@@ -227,23 +263,29 @@ fn test_mcrl2_explore_symbolic(example: &str) {
     );
 }
 
+/// An example that can be explored without preparing it, and whose constants can be put back.
 #[test]
 #[cfg_attr(miri, ignore)] // Too slow under miri.
-fn test_mcrl2_preprocess_records_transformations() {
+fn test_mcrl2_transformed_lps_has_the_same_state_space() {
     let Some(example) = Mcrl2Example::linearise("academic/abp/abp.mcrl2") else {
         return;
     };
     let expected = example.lps2lts();
+    let lps = example.instantiated();
 
-    let lps = example.preprocessed();
-    let kinds: Vec<LpsTransformation> = lps.transformations().iter().map(AppliedTransformation::kind).collect();
-    assert_eq!(kinds, DEFAULT_PREPROCESSING);
+    let transformed = TransformedLps::new(&lps, &PrepareOptions::default()).unwrap();
+    assert!(!transformed.sigma().is_empty());
+    let plain = transformed.to_lps();
+    plain.check_well_typed().unwrap();
 
-    // Applying the transformations again records them again, and keeps the state space the same.
-    let again = preprocess(lps, DEFAULT_PREPROCESSING).unwrap();
-    assert_eq!(again.transformations().len(), 2 * DEFAULT_PREPROCESSING.len());
     for control_flow in [false, true] {
-        assert_eq!(explore(again.clone(), control_flow).unwrap(), expected);
+        assert_eq!(explore(&lps, &unprepared(), control_flow).unwrap(), expected);
+        assert_eq!(explore(&plain, &unprepared(), control_flow).unwrap(), expected);
+        // Preparing an LPS that was already prepared keeps the state space as well.
+        assert_eq!(
+            explore(&plain, &PrepareOptions::default(), control_flow).unwrap(),
+            expected
+        );
     }
 }
 
@@ -255,7 +297,7 @@ fn test_mcrl2_replaced_constants_do_not_clash() {
         return;
     };
 
-    let mut lps = example.lps;
+    let mut lps = example.instantiated();
     let parameter = DataVariable::with_sort("@rewr_var0", lps.process_parameters[0].sort());
     lps.process_parameters.push(parameter.clone());
     lps.initial_state.push(lps.initial_state[0].clone());
@@ -263,8 +305,8 @@ fn test_mcrl2_replaced_constants_do_not_clash() {
         summand.next_state.push(None);
     }
 
-    let lps = preprocess(TransformedLps::new(&lps).unwrap(), DEFAULT_PREPROCESSING).unwrap();
-    let constants = lps.constant_assignments();
+    let lps = TransformedLps::new(&lps, &PrepareOptions::default()).unwrap();
+    let constants = lps.sigma();
     assert!(!constants.is_empty());
     assert!(
         constants
@@ -283,12 +325,11 @@ fn test_mcrl2_one_point_rule_requires_instantiated_global_variables() {
         return;
     };
 
-    let lps = TransformedLps::new(&example.lps).unwrap();
-    let payload = catch_unwind(AssertUnwindSafe(|| {
-        lps.transform(LpsTransformation::OnePointRuleRewrite)
-    }))
-    .err()
-    .expect("the one point rule should check that there are no global variables");
+    let lps = normalise_sorts(&example.lps);
+    let mut rewriter = rewriter(&lps);
+    let payload = catch_unwind(AssertUnwindSafe(|| one_point_rule_rewrite(lps, &mut rewriter)))
+        .err()
+        .expect("the one point rule should check that there are no global variables");
     assert!(panic_message(payload).contains("requires the global variables to be instantiated"));
 }
 
@@ -300,15 +341,22 @@ fn test_mcrl2_global_variables_are_not_explored() {
     };
 
     assert!(!example.lps.global_variables.is_empty());
-    let result = explore(TransformedLps::new(&example.lps).unwrap(), false);
-    assert!(result.is_err());
+    for options in [PrepareOptions::default(), unprepared()] {
+        let error = explore(&example.lps, &options, false).expect_err("global variables have no value");
+        assert!(error.to_string().contains("global variables"), "{error}");
+    }
 }
 
-/// Explores `lps` as given, returning the number of states and transitions.
-fn explore(lps: TransformedLps, control_flow: bool) -> Result<(usize, usize), MercError> {
+/// Explores `lps`, returning the number of states and transitions.
+fn explore(
+    lps: &LinearProcessSpecification,
+    prepare: &PrepareOptions,
+    control_flow: bool,
+) -> Result<(usize, usize), MercError> {
     let lts = explore_lps_explicit(
         &mut builder(),
         lps,
+        prepare,
         CachingStrategy::None,
         ExplorationStrategy::Dfs,
         control_flow,
@@ -357,11 +405,131 @@ fn test_summation_variable_shadows_parameter() {
     );
 
     for control_flow in [false, true] {
-        assert_eq!(
-            explore(TransformedLps::new(&lps).unwrap(), control_flow).unwrap(),
-            (2, 2)
-        );
+        assert_eq!(explore(&lps, &unprepared(), control_flow).unwrap(), (2, 2));
     }
+}
+
+/// `proc P(d: D) = sum d: D. (d == c1) -> a . P(d = d); init P(c2);`, where `D` has the elements `c1`
+/// and `c2`: the one-point rule eliminates the summation variable `d`, and not the parameter that it
+/// shadows.
+#[test]
+#[cfg_attr(miri, ignore)] // Too slow under miri.
+fn test_one_point_rule_on_a_shadowing_variable() {
+    let basic = BasicSort::new("D");
+    let sort: SortExpression = basic.clone().into();
+    let constructors = ["c1", "c2"].map(|name| DataFunctionSymbol::with_sort(name, sort.copy()));
+    let [c1, c2] = constructors.clone().map(DataExpression::from);
+    let different = |left: &DataExpression, right: &DataExpression| {
+        DataEquation::new(
+            &[],
+            None,
+            DataExpression::equal(&sort, left, right),
+            DataExpression::bool_literal(false),
+        )
+    };
+    let data_specification = Mcrl2DataSpecification::new(
+        vec![basic],
+        Vec::new(),
+        constructors.to_vec(),
+        Vec::new(),
+        vec![different(&c1, &c2), different(&c2, &c1)],
+    );
+
+    let d = DataVariable::with_sort("d", sort.copy());
+    let value = DataExpression::from(d.clone());
+    let lps = single_summand(
+        data_specification,
+        d.clone(),
+        (vec![d], DataExpression::equal(&sort, &value, &c1), Some(value)),
+        c2,
+    );
+
+    let (eliminated, _) = one_point_rule_rewrite(lps.clone(), &mut rewriter(&lps));
+    assert!(eliminated.action_summands[0].summation_variables.is_empty());
+    assert_eq!(eliminated.action_summands[0].next_state, [Some(c1)]);
+    assert_eq!(explore(&eliminated, &unprepared(), false).unwrap(), (2, 2));
+
+    for options in [unprepared(), PrepareOptions::default()] {
+        assert_eq!(explore(&lps, &options, false).unwrap(), (2, 2));
+    }
+}
+
+/// `proc P(p: Bool) = (p == !true && exists x: Bool. x == p) -> a . P();`: the constant `!true` is put
+/// back next to a binder whose body has a free variable.
+#[test]
+#[cfg_attr(miri, ignore)] // Too slow under miri.
+fn test_constants_are_put_back_next_to_a_binder() {
+    let boolean = SortExpression::bool();
+    let [p, x] = ["p", "x"].map(|name| DataVariable::with_sort(name, boolean.copy()));
+    let body = DataExpression::equal(&boolean, &x.clone().into(), &p.clone().into());
+    let exists: DataExpression = DataAbstraction::new(BinderType::Exists, &[x], body).into();
+    let constant = DataExpression::negation(&DataExpression::bool_literal(true));
+    let condition = |constant: &DataExpression| {
+        DataExpression::and(&DataExpression::equal(&boolean, &p.clone().into(), constant), &exists)
+    };
+    let lps = single_summand(
+        Mcrl2DataSpecification::default(),
+        p.clone(),
+        (Vec::new(), condition(&constant), None),
+        DataExpression::bool_literal(false),
+    );
+
+    let transformed = TransformedLps::new(&lps, &PrepareOptions::default()).unwrap();
+    assert_eq!(transformed.sigma().values(), [DataExpression::bool_literal(false)]);
+    assert_eq!(
+        transformed.to_lps().action_summands[0].condition,
+        condition(&DataExpression::bool_literal(false))
+    );
+}
+
+/// `proc P(p: Bool) = sum x: D, b: Bool. a(x, b) . P();`, where `D` has three elements: the order in
+/// which the summand lists its variables does not influence the order of its transitions.
+#[test]
+#[cfg_attr(miri, ignore)] // Too slow under miri.
+fn test_order_of_summation_variables_does_not_matter() {
+    let basic = BasicSort::new("D");
+    let sort: SortExpression = basic.clone().into();
+    let data_specification = Mcrl2DataSpecification::new(
+        vec![basic],
+        Vec::new(),
+        ["d1", "d2", "d3"]
+            .map(|name| DataFunctionSymbol::with_sort(name, sort.copy()))
+            .to_vec(),
+        Vec::new(),
+        Vec::new(),
+    );
+    let x = DataVariable::with_sort("x", sort.copy());
+    let b = DataVariable::with_sort("b", SortExpression::bool().copy());
+    let label = ActionLabel::new(ATermString::new("a"), vec![sort, SortExpression::bool()]);
+
+    let labels = |variables: Vec<DataVariable>| {
+        let mut lps = single_summand(
+            data_specification.clone(),
+            DataVariable::with_sort("p", SortExpression::bool().copy()),
+            (variables, DataExpression::bool_literal(true), None),
+            DataExpression::bool_literal(false),
+        );
+        lps.action_labels = vec![label.clone()];
+        lps.action_summands[0].action = MultiAction::untimed(vec![Action::new(
+            label.clone(),
+            vec![x.clone().into(), b.clone().into()],
+        )]);
+
+        let lps = ExplicitLinearProcessSpecification::new(&lps, &PrepareOptions::default()).unwrap();
+        let mut context = lps.create_context();
+        let mut labels = Vec::new();
+        lps.summands()[0]
+            .enumerate(&mut context, &lps.initial_state(), |label, _| {
+                labels.push(label.to_string());
+                Ok(())
+            })
+            .unwrap();
+        labels
+    };
+
+    let listed = labels(vec![x.clone(), b.clone()]);
+    assert_eq!(listed.len(), 6);
+    assert_eq!(listed, labels(vec![b.clone(), x.clone()]));
 }
 
 /// `glob d, p, g: Bool; proc P(p: Bool) = sum d: Bool. d -> a . P(p = p); init P(g);`, in which the
@@ -397,10 +565,7 @@ fn test_instantiating_global_variables_preserves_bound_variables() {
     assert!(instantiated.global_variables.is_empty());
     assert_eq!(instantiated.action_summands[0], summand);
     assert_eq!(instantiated.initial_state, vec![assignments.values()[2].clone()]);
-    assert_eq!(
-        explore(TransformedLps::new(&instantiated).unwrap(), false).unwrap(),
-        (1, 1)
-    );
+    assert_eq!(explore(&instantiated, &unprepared(), false).unwrap(), (1, 1));
 }
 
 /// In `t(n+1) = f(t(n), t(n))` over `t(0) = f(p, g(c))` only `g(c)` is a closed application, and
@@ -443,26 +608,25 @@ fn test_replacing_constants_keeps_shared_terms_shared() {
         ),
         c.into(),
     );
-    let lps = TransformedLps::new(&lps)
-        .unwrap()
-        .transform(LpsTransformation::ReplaceConstantsByVariables)
-        .unwrap();
+    let original = lps.action_summands[0].clone();
+    let lps = TransformedLps::new(&lps, &PrepareOptions::default()).unwrap();
 
-    let assignments = lps.constant_assignments();
+    let assignments = lps.sigma();
     assert_eq!(assignments.len(), 1);
     assert_eq!(assignments.values()[0], closed);
     assert_eq!(
         lps.lps().action_summands[0].next_state[0],
         Some(term(assignments.variables()[0].clone().into()))
     );
+    assert_eq!(lps.to_lps().action_summands[0], original);
 }
 
 /// `proc P(d: Bool) = sum d: Bool. d -> a . P(); init P(false);`, in which the unassigned parameter
 /// keeps its value although a summation variable has the same name.
 #[test_case(false ; "as given")]
-#[test_case(true ; "preprocessed")]
+#[test_case(true ; "prepared")]
 #[cfg_attr(miri, ignore)] // Too slow under miri.
-fn test_unassigned_parameter_is_not_captured_by_a_summation_variable(with_preprocessing: bool) {
+fn test_unassigned_parameter_is_not_captured_by_a_summation_variable(prepare: bool) {
     let d = DataVariable::with_sort("d", SortExpression::bool().copy());
     let lps = single_summand(
         Mcrl2DataSpecification::default(),
@@ -473,11 +637,12 @@ fn test_unassigned_parameter_is_not_captured_by_a_summation_variable(with_prepro
 
     let mut bytes = Vec::new();
     write_lps(&lps, &mut bytes).unwrap();
-    let mut lps = TransformedLps::new(&read_lps(&bytes[..]).unwrap()).unwrap();
-    if with_preprocessing {
-        lps = preprocess(lps, DEFAULT_PREPROCESSING).unwrap();
-    }
-    assert_eq!(explore(lps, false).unwrap(), (1, 1));
+    let lps = read_lps(&bytes[..]).unwrap();
+    let options = PrepareOptions {
+        prepare,
+        ..PrepareOptions::default()
+    };
+    assert_eq!(explore(&lps, &options, false).unwrap(), (1, 1));
 }
 
 /// `proc P(d: Bool) = sum d: Bool. (d == true) -> a . P(d = false); init P(false);`, in which the
@@ -502,10 +667,7 @@ fn test_control_flow_pruning_respects_shadowing() {
     assert!(!resolved.has_name_clashes());
 
     for control_flow in [false, true] {
-        assert_eq!(
-            explore(TransformedLps::new(&lps).unwrap(), control_flow).unwrap(),
-            (1, 1)
-        );
+        assert_eq!(explore(&lps, &unprepared(), control_flow).unwrap(), (1, 1));
     }
 }
 
@@ -555,14 +717,11 @@ fn lps_over_two_constants(equality: bool) -> LinearProcessSpecification {
 #[cfg_attr(miri, ignore)] // Too slow under miri.
 fn test_control_flow_pruning_respects_user_defined_equality() {
     let lps = lps_over_two_constants(true);
-    let cfg = CfgLinearProcessSpecification::new(TransformedLps::new(&lps).unwrap()).unwrap();
+    let cfg = CfgLinearProcessSpecification::new(&lps, &unprepared()).unwrap();
     assert_eq!(cfg.control_flow_parameters(), [0]);
 
     for control_flow in [false, true] {
-        assert_eq!(
-            explore(TransformedLps::new(&lps).unwrap(), control_flow).unwrap(),
-            (2, 2)
-        );
+        assert_eq!(explore(&lps, &unprepared(), control_flow).unwrap(), (2, 2));
     }
 }
 
@@ -572,7 +731,7 @@ fn test_control_flow_pruning_respects_user_defined_equality() {
 #[cfg_attr(miri, ignore)] // Too slow under miri.
 fn test_undecided_locations_are_not_control_flow() {
     let lps = lps_over_two_constants(false);
-    let cfg = CfgLinearProcessSpecification::new(TransformedLps::new(&lps).unwrap()).unwrap();
+    let cfg = CfgLinearProcessSpecification::new(&lps, &unprepared()).unwrap();
     assert!(cfg.control_flow_parameters().is_empty());
 }
 
@@ -654,36 +813,61 @@ fn random_bool_lps<R: Rng>(rng: &mut R) -> LinearProcessSpecification {
     }
 }
 
-/// The parameter and variable transformations, in a random order and combination, give an LPS
-/// that is strongly bisimilar to the input. An unused global variable is added at random, which
-/// [LpsTransformation::RemoveUnusedGlobalVariables] removes so that the result can be explored.
+/// A transformation that maps an LPS to a strongly bisimilar LPS.
+type Transformation = (
+    &'static str,
+    fn(LinearProcessSpecification) -> LinearProcessSpecification,
+);
+
+/// The transformations of an LPS without global variables.
+const TRANSFORMATIONS: [Transformation; 6] = [
+    ("simplify", simplify),
+    ("eliminate_constant_parameters", |lps| {
+        let mut rewriter = rewriter(&lps);
+        eliminate_constant_parameters(lps, &mut rewriter).0
+    }),
+    ("remove_unused_parameters", |lps| remove_unused_parameters(lps).0),
+    ("resolve_name_clashes", |lps| resolve_name_clashes(lps).0),
+    ("one_point_rule_rewrite", |lps| {
+        let mut rewriter = rewriter(&lps);
+        one_point_rule_rewrite(lps, &mut rewriter).0
+    }),
+    ("prepare", |lps| {
+        TransformedLps::new(&lps, &PrepareOptions::default()).unwrap().to_lps()
+    }),
+];
+
+/// The transformations, in a random order and combination, give an LPS that is strongly bisimilar to
+/// the input, also when summation variables shadow parameters, and the explorer finds the same
+/// behaviour with and without preparing it. An unused global variable is added at random, which
+/// [simplify] removes so that the result can be explored.
 #[test]
 #[cfg_attr(miri, ignore)] // Too slow under miri.
-fn test_random_parameter_transformations_preserve_strong_bisimilarity() {
+fn test_random_transformations_preserve_strong_bisimilarity() {
     // Every exploration builds a rewriter for the completed data specification, which takes
-    // seconds in a debug build, so the number of iterations is small.
-    random_test(20, |rng| {
+    // seconds in a debug build.
+    let iterations = if cfg!(debug_assertions) { 3 } else { 100 };
+    random_test(iterations, |rng| {
         let input = random_bool_lps(rng);
 
-        let mut transformations = vec![
-            LpsTransformation::RemoveUnusedSummationVariables,
-            LpsTransformation::EliminateConstantParameters,
-            LpsTransformation::RemoveUnusedParameters,
-        ];
+        let mut transformations = TRANSFORMATIONS.to_vec();
         transformations.shuffle(rng);
         transformations.truncate(rng.random_range(1..=3));
-        let mut transformed = input.clone();
+        let mut result = input.clone();
         if rng.random_bool(0.3) {
-            transformed.global_variables = vec![DataVariable::with_sort("g", SortExpression::bool().copy())];
-            transformations.insert(0, LpsTransformation::RemoveUnusedGlobalVariables);
+            result.global_variables = vec![DataVariable::with_sort("g", SortExpression::bool().copy())];
+            result = simplify(result);
         }
-        let result = preprocess(TransformedLps::new(&transformed).unwrap(), &transformations).unwrap();
-        let result_lps = result.lps().clone();
+        for (_, transformation) in &transformations {
+            result = transformation(result);
+        }
+        let names: Vec<&str> = transformations.iter().map(|(name, _)| *name).collect();
 
-        let explore = |lps: TransformedLps| {
+        let explore = |lps: &LinearProcessSpecification, prepare: &PrepareOptions| {
             explore_lps_explicit(
                 &mut builder(),
                 lps,
+                prepare,
                 CachingStrategy::None,
                 ExplorationStrategy::Dfs,
                 false,
@@ -691,19 +875,116 @@ fn test_random_parameter_transformations_preserve_strong_bisimilarity() {
             )
             .unwrap()
         };
-        let (bisimilar, _) = compare_lts(
-            Equivalence::StrongBisim,
-            explore(TransformedLps::new(&input).unwrap()),
-            explore(result),
-            false,
-            false,
-            &Timing::new(),
-        );
-        assert!(
-            bisimilar,
-            "{transformations:?} gives an LPS that is not strongly bisimilar to\n{input}\nresult\n{result_lps}"
-        );
+        let expected = explore(&input, &unprepared());
+        for prepare in [PrepareOptions::default(), unprepared()] {
+            let (bisimilar, _) = compare_lts(
+                Equivalence::StrongBisim,
+                expected.clone(),
+                explore(&result, &prepare),
+                false,
+                false,
+                &Timing::new(),
+            );
+            assert!(
+                bisimilar,
+                "{names:?} with {prepare:?} gives an LPS that is not strongly bisimilar to\n{input}\nresult\n{result}"
+            );
+        }
     });
+}
+
+/// `map zero: Nat; proc P(p: Nat) = sum n, m: Nat. (n == p) -> a . P(p = n); init P(zero);`, in which `n` is fixed by the
+/// condition and `m` does not occur. Both have infinitely many values, so the LPS can only be
+/// explored because the explorer eliminates them.
+#[test]
+#[cfg_attr(miri, ignore)] // Too slow under miri.
+fn test_preparation_eliminates_variables_of_infinite_sorts() {
+    let nat = SortExpression::nat();
+    let [p, n, m] = ["p", "n", "m"].map(|name| DataVariable::with_sort(name, nat.copy()));
+    let zero = DataFunctionSymbol::with_sort("zero", nat.copy());
+    let condition = DataExpression::equal(&nat, &n.clone().into(), &p.clone().into());
+    let lps = single_summand(
+        Mcrl2DataSpecification::new(Vec::new(), Vec::new(), Vec::new(), vec![zero.clone()], Vec::new()),
+        p.clone(),
+        (vec![n.clone(), m], condition, Some(n.into())),
+        zero.into(),
+    );
+
+    let transformed = TransformedLps::new(&lps, &PrepareOptions::default()).unwrap();
+    assert!(transformed.lps().action_summands[0].summation_variables.is_empty());
+    assert_eq!(explore(&lps, &PrepareOptions::default(), false).unwrap(), (1, 1));
+
+    let kept = TransformedLps::new(&lps, &unprepared()).unwrap();
+    assert_eq!(kept.lps().action_summands[0].summation_variables.len(), 2);
+}
+
+/// `proc P(p: Bool) = sum d: Bool. d -> a . P(p = d);`, of which every violation of a condition of
+/// [LinearProcessSpecification::check_well_typed] is reported.
+#[test]
+#[cfg_attr(miri, ignore)] // Too slow under miri.
+fn test_ill_typed_lps_is_rejected() {
+    let [p, d, undeclared] = bool_variables();
+    let well_typed = single_summand(
+        Mcrl2DataSpecification::default(),
+        p.clone(),
+        (vec![d.clone()], d.clone().into(), Some(d.clone().into())),
+        DataExpression::bool_literal(false),
+    );
+    well_typed.check_well_typed().unwrap();
+
+    let number = DataExpression::from(DataVariable::with_sort("n", SortExpression::nat().copy()));
+    let check = |change: &dyn Fn(&mut LinearProcessSpecification)| {
+        let mut lps = well_typed.clone();
+        change(&mut lps);
+        let error = lps.check_well_typed().expect_err("the LPS is not well typed");
+        // Both the explorer and the transformations assert it in debug builds.
+        if cfg!(debug_assertions) && lps.global_variables.is_empty() {
+            for result in [
+                catch_unwind(AssertUnwindSafe(|| TransformedLps::new(&lps, &unprepared()).is_ok())),
+                catch_unwind(AssertUnwindSafe(|| simplify(lps.clone()).action_labels.is_empty())),
+            ] {
+                let message = panic_message(result.expect_err("an ill typed LPS is not transformed"));
+                assert!(message.contains("not well typed"), "{message}");
+            }
+        }
+        error
+    };
+
+    assert!(matches!(
+        check(&|lps| lps.action_summands[0].summation_variables.push(d.clone())),
+        LpsWellTypedError::DuplicateVariable { .. }
+    ));
+    assert!(matches!(
+        check(&|lps| lps.global_variables = vec![d.clone(), d.clone()]),
+        LpsWellTypedError::DuplicateVariable { .. }
+    ));
+    assert!(matches!(
+        check(&|lps| lps.action_summands[0].condition = undeclared.clone().into()),
+        LpsWellTypedError::UndeclaredVariable { .. }
+    ));
+    assert!(
+        matches!(
+            check(&|lps| lps.initial_state = vec![p.clone().into()]),
+            LpsWellTypedError::UndeclaredVariable { .. }
+        ),
+        "a parameter is not in scope in the initial state"
+    );
+    assert!(matches!(
+        check(&|lps| lps.action_labels.clear()),
+        LpsWellTypedError::UndeclaredAction { .. }
+    ));
+    assert!(matches!(
+        check(&|lps| lps.action_summands[0].next_state.clear()),
+        LpsWellTypedError::WrongNumberOfValues { .. }
+    ));
+    assert!(matches!(
+        check(&|lps| {
+            lps.action_summands[0].summation_variables =
+                vec![DataVariable::with_sort("n", SortExpression::nat().copy())];
+            lps.action_summands[0].condition = number.clone();
+        }),
+        LpsWellTypedError::SortMismatch { .. }
+    ));
 }
 
 /// `proc P(a: Bool, b: Bool) = a -> a(a) . P(b = !b); init P(true, false);`: `a` is constant and `b`
@@ -728,14 +1009,11 @@ fn test_constant_and_unused_parameters_are_removed() {
         initial_state: vec![DataExpression::bool_literal(true), DataExpression::bool_literal(false)],
     };
 
-    let result = preprocess(
-        TransformedLps::new(&lps).unwrap(),
-        &[
-            LpsTransformation::EliminateConstantParameters,
-            LpsTransformation::RemoveUnusedParameters,
-        ],
-    )
-    .unwrap();
-    assert!(result.lps().process_parameters.is_empty());
-    assert_eq!(explore(result, false).unwrap(), (1, 1));
+    let mut rewriter = rewriter(&lps);
+    let (result, constants) = eliminate_constant_parameters(lps, &mut rewriter);
+    assert_eq!(constants.variables(), [a]);
+    let (result, unused) = remove_unused_parameters(result);
+    assert_eq!(unused, [b]);
+    assert!(result.process_parameters.is_empty());
+    assert_eq!(explore(&result, &unprepared(), false).unwrap(), (1, 1));
 }

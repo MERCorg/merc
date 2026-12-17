@@ -149,15 +149,6 @@ impl LinearProcessSpecification {
         }
         Ok(())
     }
-
-    /// Asserts [LinearProcessSpecification::check_well_typed] in debug builds.
-    pub(crate) fn debug_assert_well_typed(&self) {
-        if cfg!(debug_assertions)
-            && let Err(error) = self.check_well_typed()
-        {
-            panic!("The LPS is not well typed: {error}");
-        }
-    }
 }
 
 /// The variables that are in scope at `location`.

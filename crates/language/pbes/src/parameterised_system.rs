@@ -33,6 +33,7 @@ use crate::fold_pbes_expr_in_context;
 /// operand next to a subformula that contains it: `c` for `φ` in `c && φ` and `c => φ`, and `!c`
 /// for `φ` in `c || φ` and `φ => c`. When the guard is `false`, the instantiation does not
 /// influence the solution, whatever the polarity of the subformula.
+#[derive(Clone)]
 pub struct IndexedPbes {
     pbes: Pbes,
     /// The index of the equation of every propositional variable.
@@ -99,6 +100,11 @@ impl IndexedPbes {
             parameters,
             initial,
         })
+    }
+
+    /// The PBES.
+    pub fn pbes(&self) -> &Pbes {
+        &self.pbes
     }
 
     /// Consumes `self`, returning the PBES.

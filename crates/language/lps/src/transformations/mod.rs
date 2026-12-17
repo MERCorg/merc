@@ -1,5 +1,7 @@
-//! Transformations of linear process specifications, most notably the ones that prepare an LPS for
-//! state space exploration.
+//! Transformations of linear process specifications.
+//!
+//! The functions map an LPS to another complete LPS, so the caller can apply them in any order. The
+//! explorers do not need them: they prepare their input with [TransformedLps::new].
 
 mod complete_data_specification;
 mod eliminate_constant_parameters;
@@ -9,11 +11,10 @@ mod normalise_sorts;
 mod one_point_rule_rewrite;
 mod order_summand_variables;
 mod parameterised_system;
-mod preprocess;
 mod remove_unused_parameters;
-mod remove_unused_variables;
-mod replace_constants_by_variables;
 mod resolve_name_clashes;
+mod simplify;
+mod transformed_lps;
 
 pub use complete_data_specification::complete_data_specification;
 pub use eliminate_constant_parameters::eliminate_constant_parameters;
@@ -21,14 +22,8 @@ pub use instantiate_global_variables::instantiate_global_variables;
 pub use normalise_sorts::normalise_sorts;
 pub use one_point_rule_rewrite::OnePointEliminations;
 pub use one_point_rule_rewrite::one_point_rule_rewrite;
-pub use order_summand_variables::order_summand_variables;
-pub use preprocess::AppliedTransformation;
-pub use preprocess::DEFAULT_PREPROCESSING;
-pub use preprocess::LpsTransformation;
-pub use preprocess::TransformedLps;
-pub use preprocess::preprocess;
 pub use remove_unused_parameters::remove_unused_parameters;
-pub use remove_unused_variables::remove_unused_global_variables;
-pub use remove_unused_variables::remove_unused_summation_variables;
-pub use replace_constants_by_variables::replace_constants_by_variables;
 pub use resolve_name_clashes::resolve_name_clashes;
+pub use simplify::simplify;
+pub use transformed_lps::PrepareOptions;
+pub use transformed_lps::TransformedLps;

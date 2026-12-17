@@ -12,7 +12,8 @@ use crate::explore_explicit::ExplicitContext;
 use crate::explore_explicit::ExplicitLinearProcessSpecification;
 use crate::explore_explicit::ExplicitSummand;
 use crate::explore_explicit::LpsMultiActionLabel;
-use crate::transformations::TransformedLps;
+use crate::linear_process::LinearProcessSpecification;
+use crate::transformations::PrepareOptions;
 
 /// An explicit-state LPS view that selectively enables summands based on a
 /// [`ControlFlowGraph`].
@@ -58,8 +59,8 @@ impl CfgLinearProcessSpecification {
     /// # Errors
     ///
     /// Fails when the explicit LPS cannot be built, see [ExplicitLinearProcessSpecification::new].
-    pub fn new(lps: TransformedLps) -> Result<Self, MercError> {
-        let inner = ExplicitLinearProcessSpecification::new(lps)?;
+    pub fn new(lps: &LinearProcessSpecification, prepare: &PrepareOptions) -> Result<Self, MercError> {
+        let inner = ExplicitLinearProcessSpecification::new(lps, prepare)?;
 
         let summands: Vec<CfgSummand<'_>> = inner
             .summands()

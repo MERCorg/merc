@@ -1,15 +1,13 @@
 mod one_point_rule_rewrite;
 mod order_quantified_variables;
-mod preprocess;
 mod quantifiers_inside;
 mod simple_expression;
 mod simplify;
 mod srf;
 mod srf_pbes;
+mod transformed_pbes;
 
 pub use one_point_rule_rewrite::one_point_rule_rewrite;
-pub use order_quantified_variables::order_quantified_variables;
-pub use preprocess::preprocess;
 pub use quantifiers_inside::quantifiers_inside;
 pub use simple_expression::is_simple_expression;
 pub use simplify::replace_instantiations;
@@ -23,3 +21,5 @@ pub use srf::simplify_srf_pbes;
 pub use srf_pbes::SrfEquation;
 pub use srf_pbes::SrfPbes;
 pub use srf_pbes::SrfSummand;
+pub use transformed_pbes::PrepareOptions;
+pub use transformed_pbes::TransformedPbes;

@@ -13,9 +13,14 @@ use crate::LinearProcessSpecification;
 ///
 /// A summation variable that has the name and sort of a parameter only keeps that parameter, so
 /// [resolve_name_clashes](crate::transformations::resolve_name_clashes()) is not required.
+///
+/// # Preconditions
+///
+/// `lps` is well typed. This is only checked in debug builds.
 pub fn remove_unused_parameters(
     mut lps: LinearProcessSpecification,
 ) -> (LinearProcessSpecification, Vec<DataVariable>) {
+    debug_assert_eq!(lps.check_well_typed(), Ok(()), "the LPS is not well typed");
     let mut removed = merc_equations::remove_unused_parameters(&mut lps);
     debug_assert_eq!(removed.len(), 1, "an LPS has one equation");
     (lps, removed.pop().unwrap_or_default())

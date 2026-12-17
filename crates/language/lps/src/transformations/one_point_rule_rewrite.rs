@@ -25,8 +25,16 @@ pub struct OnePointEliminations {
 /// Eliminates summation variables whose value is determined by a conjunct `d == e` of the
 /// condition, and drops the summands whose condition is false.
 ///
-/// The global variables of `lps` must be instantiated first, see
-/// [instantiate_global_variables](crate::transformations::instantiate_global_variables()).
+/// # Preconditions
+///
+/// - `lps` is well typed, and has no global variables, see
+///   [instantiate_global_variables](crate::transformations::instantiate_global_variables()).
+/// - `rewriter` is built from the complete data specification of `lps`, and terminates on its
+///   conditions, also before the variables in them have a value.
+///
+/// # Postconditions
+///
+/// The result is strongly bisimilar to `lps`.
 pub fn one_point_rule_rewrite(
     mut lps: LinearProcessSpecification,
     rewriter: &mut DataRewriter,
@@ -35,6 +43,7 @@ pub fn one_point_rule_rewrite(
         lps.global_variables.is_empty(),
         "The one point rule requires the global variables to be instantiated"
     );
+    debug_assert_eq!(lps.check_well_typed(), Ok(()), "the LPS is not well typed");
     let mut eliminations = OnePointEliminations {
         summand_origin: Vec::new(),
         eliminated: Vec::with_capacity(lps.action_summands.len()),

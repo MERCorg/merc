@@ -40,6 +40,7 @@ use crate::transformations::simplify::occurring;
 ///
 /// # Preconditions
 ///
+/// - `pbes` is well typed, see [Pbes::check_well_typed]. This is only checked in debug builds.
 /// - `rewriter` rewrites with the equations of the data specification of `pbes`, and supports
 ///   its data expressions.
 /// - Every sort of a quantified variable is non-empty, since a remaining variable that no longer
@@ -50,6 +51,7 @@ use crate::transformations::simplify::occurring;
 /// The result has the same solution as `pbes`. A quantifier of which no variable is eliminated
 /// keeps its variables and its data operands.
 pub fn one_point_rule_rewrite<R: RewriteEngine>(pbes: &Pbes, rewriter: &mut R) -> Pbes {
+    debug_assert_eq!(pbes.check_well_typed(), Ok(()), "the PBES is not well typed");
     let mut eliminated = 0;
     let mut cache = HashMap::new();
     let result = pbes.map_formulas(|formula| {

@@ -23,7 +23,9 @@ use merc_pbes::PropositionalVariableInstantiation;
 use merc_pbes::TransformedPbes;
 use merc_pbes::explore_pbes;
 use merc_pbes::quantifiers_inside;
+use merc_pbes::read_pbes;
 use merc_pbes::simplify_pbes;
+use merc_pbes::write_pbes;
 use merc_syntax::Quantifier;
 use merc_syntax::SourceMap;
 use merc_syntax::UntypedDataSpecification;
@@ -331,8 +333,8 @@ fn test_constants_are_replaced_and_put_back() {
     }
 }
 
-/// Debug builds assert that the input of the explorer and of the transformations is well typed and
-/// has normalised sorts.
+/// Debug builds assert that the input of the explorer and of the transformations is well typed, and
+/// that the sorts of the input of the explorer are normalised.
 #[test]
 #[cfg_attr(miri, ignore)] // Building the rewriter is too slow under miri
 #[cfg_attr(not(debug_assertions), ignore)] // This is only checked in debug builds.
@@ -368,10 +370,11 @@ fn test_ill_typed_pbes_is_rejected() {
     );
     let alias: SortExpression = alias.into();
 
-    for (pbes, expected) in [
+    for (pbes, expected, transformation_asserts) in [
         (
             pbes(Mcrl2DataSpecification::default(), &[], undeclared.into()),
             "not well typed",
+            true,
         ),
         (
             pbes(
@@ -380,18 +383,60 @@ fn test_ill_typed_pbes_is_rejected() {
                 DataExpression::bool_literal(true),
             ),
             "not normalised",
+            false,
         ),
     ] {
-        for result in [
-            catch_unwind(AssertUnwindSafe(|| explore_with(&pbes, false).is_ok())),
-            catch_unwind(AssertUnwindSafe(|| simplify_pbes(&pbes).equations.is_empty())),
-        ] {
+        let mut results = vec![catch_unwind(AssertUnwindSafe(|| explore_with(&pbes, false).is_ok()))];
+        if transformation_asserts {
+            results.push(catch_unwind(AssertUnwindSafe(|| {
+                simplify_pbes(&pbes).equations.is_empty()
+            })));
+        }
+        for result in results {
             let payload = result.expect_err("the PBES is rejected");
             let message = payload
                 .downcast_ref::<String>()
                 .expect("the message contains the error");
             assert!(message.contains(expected), "{message}");
         }
+    }
+}
+
+/// `mu X(b: Bool) = exists b: Bool . b && Y(b)` with `nu Y(b: Bool) = b` and `init X(false)`: the
+/// quantifier shadows the parameter, which is well typed, so the PBES can be written to a file, read
+/// back and explored.
+#[test]
+#[cfg_attr(miri, ignore)] // Rewriting is too slow under miri
+fn test_shadowing_pbes_is_read_and_explored() {
+    let b = DataVariable::with_sort("b", SortExpression::bool().copy());
+    let value = DataExpression::from(b.clone());
+    let body = PbesExpression::and(&value.clone().into(), &instantiation("Y", std::slice::from_ref(&value)));
+    let variables = [b];
+    let pbes = Pbes::new(
+        Mcrl2DataSpecification::default(),
+        Vec::new(),
+        vec![
+            PbesEquation::new(
+                FixpointSymbol::Mu,
+                PropositionalVariable::new("X", &variables),
+                PbesExpression::exists(&variables, &body),
+            ),
+            PbesEquation::new(
+                FixpointSymbol::Nu,
+                PropositionalVariable::new("Y", &variables),
+                value.into(),
+            ),
+        ],
+        PropositionalVariableInstantiation::new("X", &[DataExpression::bool_literal(false)]),
+    );
+    pbes.check_no_shadowing()
+        .expect_err("the quantifier shadows the parameter");
+
+    let mut bytes = Vec::new();
+    write_pbes(&pbes, &mut bytes).unwrap();
+    let read = read_pbes(&bytes[..]).expect("shadowing is well typed");
+    for prepare in [false, true] {
+        assert_eq!(solve(&explore_with(&read, prepare).unwrap()), Player::Even);
     }
 }
 

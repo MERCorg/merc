@@ -17,6 +17,7 @@ use crate::LinearProcessSpecification;
 ///
 /// - `rewriter` is built from a data specification that contains the sorts and functions of `lps`.
 /// - `rewriter` supports every data expression of `lps`.
+/// - `lps` is well typed. This is only checked in debug builds.
 ///
 /// # Postconditions
 ///
@@ -25,6 +26,7 @@ pub fn eliminate_constant_parameters<R: RewriteEngine>(
     mut lps: LinearProcessSpecification,
     rewriter: &mut R,
 ) -> (LinearProcessSpecification, VecSubstitution) {
+    debug_assert_eq!(lps.check_well_typed(), Ok(()), "the LPS is not well typed");
     let mut eliminated = merc_equations::eliminate_constant_parameters(&mut lps, rewriter);
     lps.action_summands
         .retain(|summand| !is_bool_literal(&summand.condition, false));

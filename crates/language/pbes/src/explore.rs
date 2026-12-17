@@ -5,11 +5,13 @@ use std::iter;
 use std::ops::ControlFlow;
 use std::rc::Rc;
 
+use ahash::AHashSet;
 use merc_collections::IndexedSet;
 use merc_data::DataExpression;
 use merc_data::DataExpressionRef;
 use merc_data::DataVariable;
 use merc_data::DataVariableRef;
+use merc_data::collect_variables;
 use merc_enumerate::EnumerationPlans;
 use merc_enumerate::Enumerator;
 use merc_enumerate::EnumeratorFrame;
@@ -24,6 +26,7 @@ use merc_sabre::InnermostRewriter;
 use merc_sabre::RewriteEngine;
 use merc_sabre::RewriteSpecification;
 use merc_sabre::utilities::RewriteSubstitution;
+use merc_sabre::utilities::VecSubstitution;
 use merc_syntax::Quantifier;
 use merc_utilities::Boolean;
 use merc_utilities::MercError;
@@ -42,7 +45,6 @@ use merc_vpg::Priority;
 use merc_vpg::VertexIndex;
 
 use crate::FixpointSymbol;
-use crate::IndexedPbes;
 use crate::Pbes;
 use crate::PbesConnective;
 use crate::PbesEquation;
@@ -50,7 +52,9 @@ use crate::PbesExpression;
 use crate::PbesExpressionRef;
 use crate::PbesFold;
 use crate::PbesKind;
+use crate::PrepareOptions;
 use crate::PropositionalVariableInstantiation;
+use crate::TransformedPbes;
 use crate::fold_pbes_expr;
 use crate::split_and;
 use crate::split_or;
@@ -279,17 +283,23 @@ impl Rhs {
 /// of the body of an `exists`, or the negated data disjuncts of the body of a `forall`. The
 /// variables are enumerated in the order in which the quantifier lists them.
 ///
+/// The explorer first prepares its input, see [TransformedPbes::new], and
+/// [PbesExplorer::transformed] gives the result.
+///
 /// # Preconditions
 ///
-/// - The data specification is complete, see [Pbes::complete_data_specification].
+/// - The preconditions of [TransformedPbes::new].
 /// - Every guard that is reached has finitely many solutions; otherwise the exploration does not
-///   terminate. Nothing is done to restrict the guards: apply [preprocess](crate::preprocess) first.
+///   terminate. For example, the guard `n < m && m < 3` restricts both variables, but not when
+///   they are bound by nested quantifiers, until [quantifiers_inside](crate::quantifiers_inside)
+///   merges these.
 ///
-/// The other preconditions are checked by [PbesExplorer::new].
+/// The other requirements are checked by [PbesExplorer::new].
 ///
 /// The indices are shared through `&self`, so the explorer is not `Sync` and only supports
 /// sequential exploration.
 pub struct PbesExplorer<'a> {
+    transformed: TransformedPbes,
     /// The equations in order, followed by [SummandKind::Sink] for `true` and for `false`, and
     /// [SummandKind::Subformula].
     summands: Vec<PbesSummand>,
@@ -354,7 +364,7 @@ pub struct PbesContext {
     enumerator: Enumerator,
     /// The buffers of `enumerator`.
     frame: EnumeratorFrame,
-    /// The variables in scope, empty between two states.
+    /// The variables in scope of the right-hand side that is instantiated.
     environment: Environment,
     /// What [LPS::prepare] computed for the current state: its vertex, and the expression whose
     /// operands are its successors.
@@ -388,31 +398,29 @@ enum SummandKind {
 struct Equation {
     name: String,
     parameters: Vec<DataVariable>,
+    /// The values of the variables of [TransformedPbes::sigma] that occur in the right-hand side.
+    constants: VecSubstitution,
     rhs: Rc<Rhs>,
     priority: Priority,
 }
 
 impl<'a> PbesExplorer<'a> {
-    /// Creates the explorer for `pbes`. When `transform` is given, the
-    /// instantiated right-hand side of every instantiation is passed through it
-    /// before it is turned into vertices; at that point it is closed and has no
-    /// quantifiers.
+    /// Creates the explorer for `pbes`, which is prepared as `options` says, see
+    /// [TransformedPbes::new]. When `transform` is given, the instantiated right-hand side of every
+    /// instantiation is passed through it before it is turned into vertices; at that point it is
+    /// closed and has no quantifiers.
     ///
     /// # Errors
     ///
     /// Fails when:
     ///
-    /// - `pbes` has global variables;
-    /// - two equations define the same propositional variable, or an instantiation does not match an
-    ///   equation (see [IndexedPbes::new]);
+    /// - [TransformedPbes::new] fails, for example because `pbes` has global variables;
     /// - an instantiation occurs under a `!` or on the left of a `=>`, even if the solution is
     ///   well defined since it occurs under an even number of them.
-    pub fn new(pbes: &Pbes, transform: Option<RhsTransform<'a>>) -> Result<Self, MercError> {
-        if let Some(variable) = pbes.global_variables.first() {
-            return Err(format!("The global variable {variable} must be instantiated before the exploration").into());
-        }
-        let pbes = &IndexedPbes::new(pbes.clone())?.into_pbes();
+    pub fn new(pbes: &Pbes, options: &PrepareOptions, transform: Option<RhsTransform<'a>>) -> Result<Self, MercError> {
         check_normalised(pbes)?;
+        let transformed = TransformedPbes::new(pbes, options)?;
+        let pbes = transformed.pbes();
 
         let mut cache = HashMap::new();
         let priorities = compute_priorities(&pbes.equations);
@@ -438,6 +446,7 @@ impl<'a> PbesExplorer<'a> {
                 SummandKind::Equation(Equation {
                     name: equation.variable.name().value().to_string(),
                     parameters: equation.variable.parameters().iter().collect(),
+                    constants: occurring_constants(&equation.formula, transformed.sigma()),
                     rhs: Rhs::new(&equation.formula, &mut cache),
                     priority: Priority::new(priority),
                 })
@@ -450,7 +459,7 @@ impl<'a> PbesExplorer<'a> {
             .map(|kind| PbesSummand { kind })
             .collect();
 
-        let rewrite_specification = RewriteSpecification::from_data_specification(&pbes.data_specification);
+        let rewrite_specification = RewriteSpecification::from_data_specification(transformed.data_specification());
         let mut rewriter = InnermostRewriter::new(&rewrite_specification);
         let arguments: Vec<DataExpression> = pbes
             .initial_state
@@ -462,15 +471,22 @@ impl<'a> PbesExplorer<'a> {
         let mut initial_state = Vec::new();
         states.write(&PbesExpression::from(initial).copy(), &mut initial_state)?;
 
+        let plans = EnumerationPlans::build(transformed.data_specification());
         Ok(PbesExplorer {
+            transformed,
             summands,
             initial_state,
             rewrite_specification,
-            plans: Rc::new(EnumerationPlans::build(&pbes.data_specification)),
+            plans: Rc::new(plans),
             transform,
             states: Rc::new(states),
             lowest_priority,
         })
+    }
+
+    /// The PBES that is explored, with the values of its constants.
+    pub fn transformed(&self) -> &TransformedPbes {
+        &self.transformed
     }
 
     /// Computes the vertex of `state`, and the expression whose operands are its successors.
@@ -492,6 +508,10 @@ impl<'a> PbesExplorer<'a> {
                 let instantiation = PropositionalVariableInstantiation::new(&equation.name, &arguments);
 
                 context.environment.bindings.clear();
+                let constants = &equation.constants;
+                context
+                    .environment
+                    .bind(constants.variables(), constants.values().iter().cloned());
                 context.environment.bind(&equation.parameters, arguments);
                 let mut psi = instantiate(&equation.rhs, context)?;
                 if let Some(transform) = self.transform {
@@ -510,6 +530,32 @@ impl<'a> PbesExplorer<'a> {
             }
         }
     }
+}
+
+/// The bindings of `sigma` whose variable occurs in `formula`.
+fn occurring_constants(formula: &PbesExpression, sigma: &VecSubstitution) -> VecSubstitution {
+    if sigma.is_empty() {
+        return VecSubstitution::default();
+    }
+
+    let mut occurring = AHashSet::new();
+    let _: Option<()> = formula.copy().visit_distinct(&mut HashSet::new(), |_, kind| {
+        match kind {
+            PbesKind::Data(data) => collect_variables(&data, &mut occurring),
+            PbesKind::Instantiation(instantiation) => {
+                for argument in instantiation.arguments().iter() {
+                    collect_variables(&argument, &mut occurring);
+                }
+            }
+            _ => {}
+        }
+        ControlFlow::Continue(())
+    });
+    sigma
+        .iter()
+        .filter(|(variable, _)| occurring.contains(*variable))
+        .map(|(variable, value)| (variable.clone(), value.clone()))
+        .collect()
 }
 
 /// The constant `value`.
@@ -781,11 +827,11 @@ fn compute_priorities(equations: &[PbesEquation]) -> Vec<usize> {
     depths.iter().map(|&depth_of| depth - depth_of + shift).collect()
 }
 
-/// Instantiates `pbes` into a parity game, see [PbesExplorer]. The initial
-/// vertex is the initial instantiation, and `transform` is passed to
-/// [PbesExplorer::new].
+/// Instantiates `pbes` into a parity game, see [PbesExplorer]. The initial vertex is the initial
+/// instantiation, and `options` and `transform` are passed to [PbesExplorer::new].
 pub fn explore_pbes(
     pbes: &Pbes,
+    options: &PrepareOptions,
     transform: Option<RhsTransform<'_>>,
     strategy: ExplorationStrategy,
     timing: &Timing,
@@ -795,7 +841,7 @@ pub fn explore_pbes(
         labels: Vec<Option<PbesVertexLabel>>,
     }
 
-    let explorer = PbesExplorer::new(pbes, transform)?;
+    let explorer = PbesExplorer::new(pbes, options, transform)?;
     let mut builder = Builder {
         game: ParityGameBuilder::new(VertexIndex::new(0)),
         labels: Vec::new(),
