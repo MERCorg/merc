@@ -45,6 +45,7 @@ use mcrl2_sys::pbes::ffi::mcrl2_srf_pbes_data_specification;
 use mcrl2_sys::pbes::ffi::mcrl2_srf_pbes_equation_variable;
 use mcrl2_sys::pbes::ffi::mcrl2_srf_pbes_equations;
 use mcrl2_sys::pbes::ffi::mcrl2_srf_pbes_resolve_summand_variable_name_clashes;
+use mcrl2_sys::pbes::ffi::mcrl2_srf_pbes_split_conditions;
 use mcrl2_sys::pbes::ffi::mcrl2_srf_pbes_to_pbes;
 use mcrl2_sys::pbes::ffi::mcrl2_srf_pbes_unify_parameters;
 use mcrl2_sys::pbes::ffi::mcrl2_srf_summand_parameters;
@@ -760,6 +761,27 @@ impl SrfPbes {
         mcrl2_srf_pbes_resolve_summand_variable_name_clashes(self.srf_pbes.pin_mut())?;
 
         // Refresh the equations snapshot from the now-unified C++ object.
+        let mut ffi_equations = CxxVector::new();
+        mcrl2_srf_pbes_equations(
+            ffi_equations.pin_mut(),
+            self.srf_pbes.as_ref().expect("srf_pbes UniquePtr should not be null"),
+        );
+        self.equations = ffi_equations.iter().map(|eq| SrfEquation::new(eq)).collect();
+        self._ffi_equations = ffi_equations;
+
+        Ok(())
+    }
+
+    /// Splits the summand conditions to obtain more summands with fewer dependencies, as
+    /// `pbessolvesymbolic --split-conditions-unsafe=granularity` does after unifying the parameters:
+    /// 1 splits disjunctive conditions, 2 also splits conjunctive conditions into new equations,
+    /// and 3 splits conjunctive conditions with escapes to `X_true`/`X_false` instead.
+    ///
+    /// Like [`SrfPbes::unify_parameters`] this changes the C++ object in-place, so the Rust-side
+    /// equation snapshot is refreshed.
+    pub fn split_conditions(&mut self, granularity: usize) -> Result<(), MercError> {
+        mcrl2_srf_pbes_split_conditions(self.srf_pbes.pin_mut(), granularity)?;
+
         let mut ffi_equations = CxxVector::new();
         mcrl2_srf_pbes_equations(
             ffi_equations.pin_mut(),

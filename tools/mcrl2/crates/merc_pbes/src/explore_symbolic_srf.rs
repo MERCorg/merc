@@ -18,6 +18,45 @@ use merc_vpg::SymbolicParityGame;
 
 use crate::explore_srf::PbesSrfLps;
 
+/// How to split the summand conditions of an SRF PBES before symbolic exploration, mirroring the
+/// levels of mCRL2's `pbessolvesymbolic --split-conditions-unsafe`. Splitting yields more summands
+/// with fewer dependencies each, and so smaller transition groups; PBESs tend to have large
+/// summands.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, clap::ValueEnum)]
+pub enum SplitConditions {
+    /// Do not split conditions.
+    None,
+
+    /// Split a disjunctive condition `c1 || c2` into a summand per disjunct (level 1). This never
+    /// changes the game, and is cheap.
+    #[default]
+    Disjunctive,
+
+    /// Also split a conjunctive condition `c1 && c2` of a summand without summation variables, by
+    /// introducing an equation per conjunct (level 2). This weakens the guards and introduces more
+    /// reachable BES equations; a conjunct that is rewritten without the others can fail to rewrite
+    /// to true or false when the data equations are not sufficiently complete.
+    Conjunctive,
+
+    /// Like [`Self::Conjunctive`], but every conjunct escapes to `X_true`/`X_false` instead of
+    /// getting its own equation (level 3), so that even more states can become reachable.
+    ConjunctiveEscape,
+}
+
+impl SplitConditions {
+    /// Splits the conditions of `srf`, whose parameters must be unified.
+    pub fn apply(self, srf: &mut SrfPbes) -> Result<(), MercError> {
+        let granularity = match self {
+            Self::None => return Ok(()),
+            Self::Disjunctive => 1,
+            Self::Conjunctive => 2,
+            Self::ConjunctiveEscape => 3,
+        };
+        debug_assert!(srf.is_unified(), "conditions must be split after unifying the parameters");
+        srf.split_conditions(granularity)
+    }
+}
+
 /// A PBES explored symbolically into the ingredients of a parity game.
 pub struct SymbolicPbes<B: LddBackend = OxiddBackend> {
     /// The reachable states (BES equations).

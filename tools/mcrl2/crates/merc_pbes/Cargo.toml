@@ -20,6 +20,7 @@ merc_utilities.workspace = true
 merc_vpg = { workspace = true, features = ["clap"] }
 oxidd.workspace = true
 
+clap.workspace = true
 duct.workspace = true
 itertools.workspace = true
 log.workspace = true

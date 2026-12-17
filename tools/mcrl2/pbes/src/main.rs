@@ -42,6 +42,7 @@ use merc_pbes::Bsgs;
 use merc_pbes::Canonicaliser;
 use merc_pbes::GapConfig;
 use merc_pbes::ParameterLayoutLPS;
+use merc_pbes::SplitConditions;
 use merc_pbes::PbesLps;
 use merc_pbes::PbesSrfLps;
 use merc_pbes::PbesVertex;
@@ -317,6 +318,13 @@ struct SymbolicExploreArgs {
     #[arg(long, default_value_t = false)]
     reset: bool,
 
+    /// Split the summand conditions after unifying the parameters, to obtain more summands with
+    /// fewer dependencies: 'disjunctive' never changes the game; 'conjunctive' and
+    /// 'conjunctive-escape' also split conjunctions, which adds BES equations and can fail when a
+    /// conjunct cannot be rewritten on its own.
+    #[arg(long, value_enum, default_value_t = SplitConditions::default())]
+    split_conditions: SplitConditions,
+
     /// Write the unified SRF PBES actually explored to this file, after
     /// preprocessing, SRF conversion and parameter unification (i.e. exactly
     /// what every other option here sees).
@@ -325,8 +333,8 @@ struct SymbolicExploreArgs {
 }
 
 impl SymbolicExploreArgs {
-    /// Converts `pbes` to SRF form and unifies its parameter lists according to
-    /// `--reset`, writing the result to `--dump-srf` if requested. This is the
+    /// Converts `pbes` to SRF form, unifies its parameter lists according to
+    /// `--reset` and splits its conditions according to `--split-conditions`, writing the result to `--dump-srf` if requested. This is the
     /// exact PBES symbolic exploration then sees, unlike a dump produced by a
     /// separate, local unification.
     fn build_srf(&self, pbes: &Pbes) -> Result<SrfPbes, MercError> {
@@ -336,6 +344,7 @@ impl SymbolicExploreArgs {
         // so the counter-example equations are dropped from the parameter
         // vector entirely rather than padding it with unused positions.
         srf.unify_parameters(true, self.reset)?;
+        self.split_conditions.apply(&mut srf)?;
         if let Some(path) = &self.dump_srf {
             write!(File::create(path)?, "{}", srf.to_pbes())?;
             info!("Unified SRF PBES written to '{}'", path.display());
