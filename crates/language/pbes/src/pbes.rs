@@ -108,7 +108,10 @@ impl Pbes {
     }
 
     /// Returns this PBES with `f` applied to the right-hand side of every equation, in order.
-    pub(crate) fn map_formulas(&self, mut f: impl FnMut(&PbesExpression) -> PbesExpression) -> Pbes {
+    pub(crate) fn map_formulas<F>(&self, mut f: F) -> Pbes
+    where
+        F: FnMut(&PbesExpression) -> PbesExpression,
+    {
         let equations = self
             .equations
             .iter()

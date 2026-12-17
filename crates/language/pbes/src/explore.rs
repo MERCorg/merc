@@ -151,11 +151,11 @@ struct Environment {
 
 impl Environment {
     /// Adds a binding for every variable.
-    fn bind<'a>(
-        &mut self,
-        variables: impl IntoIterator<Item = &'a DataVariable>,
-        values: impl IntoIterator<Item = DataExpression>,
-    ) {
+    fn bind<'a, V, E>(&mut self, variables: V, values: E)
+    where
+        V: IntoIterator<Item = &'a DataVariable>,
+        E: IntoIterator<Item = DataExpression>,
+    {
         self.bindings.extend(variables.into_iter().cloned().zip(values));
     }
 

@@ -187,7 +187,10 @@ fn join(connective: PbesConnective, lhs: PbesExpression, rhs: PbesExpression) ->
 }
 
 /// Returns `operands` combined with `connective`.
-fn combine(connective: PbesConnective, operands: impl IntoIterator<Item = PbesExpression>) -> PbesExpression {
+fn combine<I>(connective: PbesConnective, operands: I) -> PbesExpression
+where
+    I: IntoIterator<Item = PbesExpression>,
+{
     match connective {
         PbesConnective::And => optimized_conjunction(operands),
         PbesConnective::Or => optimized_disjunction(operands),

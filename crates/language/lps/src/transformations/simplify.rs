@@ -58,10 +58,10 @@ pub fn simplify(mut lps: LinearProcessSpecification) -> LinearProcessSpecificati
 }
 
 /// Removes the `variables` that do not occur free in `expressions`, and returns how many.
-fn retain_occurring<'a>(
-    variables: &mut Vec<DataVariable>,
-    expressions: impl Iterator<Item = &'a DataExpression>,
-) -> usize {
+fn retain_occurring<'a, I>(variables: &mut Vec<DataVariable>, expressions: I) -> usize
+where
+    I: Iterator<Item = &'a DataExpression>,
+{
     if variables.is_empty() {
         return 0;
     }
