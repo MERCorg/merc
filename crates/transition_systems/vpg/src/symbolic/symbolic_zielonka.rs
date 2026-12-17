@@ -225,7 +225,7 @@ impl<B: LddBackend> SymbolicParityGame<B> {
             return Ok(SymbolicSolution::empty(self));
         }
 
-        recursion_progress.print((depth, num_vertices(m, v)));
+        recursion_progress.print_with(|| (depth, num_vertices(m, v)));
 
         let vplayer = self.players(v)?;
         let (priority, u) = self
