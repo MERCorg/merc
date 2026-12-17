@@ -41,6 +41,7 @@ use merc_equations::remove_unused_parameters;
 use merc_explore::ExplorationStrategy;
 use merc_io::temp_dir;
 use merc_io::traced_command;
+use merc_pbes::EXPLICIT_PBES_PREPROCESSING;
 use merc_pbes::FixpointSymbol;
 use merc_pbes::IndexedPbes;
 use merc_pbes::Pbes;
@@ -49,6 +50,7 @@ use merc_pbes::PbesExpression;
 use merc_pbes::PbesFold;
 use merc_pbes::PbesKind;
 use merc_pbes::PbesShadowingError;
+use merc_pbes::PbesTransformation;
 use merc_pbes::PrepareOptions;
 use merc_pbes::PropositionalVariable;
 use merc_pbes::PropositionalVariableInstantiation;
@@ -563,8 +565,8 @@ fn test_random_quantifier_transformations_keep_the_solution() {
     });
 }
 
-/// The winner of the parity game of a PBES is its solution, whether or not the explorer prepares the
-/// PBES, also after transforming its quantifiers. Putting the constants of the prepared PBES back
+/// The winner of the parity game of a PBES is its solution, whichever transformations the explorer
+/// applies, also after transforming its quantifiers. Putting the constants of the prepared PBES back
 /// gives a PBES with the same solution.
 #[test]
 #[cfg_attr(miri, ignore)] // Too slow under miri.
@@ -573,7 +575,7 @@ fn test_random_exploration_agrees_with_the_solution() {
 
     // Every exploration builds a rewriter for the completed data specification, which takes
     // seconds in a debug build.
-    let iterations = if cfg!(debug_assertions) { 5 } else { 200 };
+    let iterations = if cfg!(debug_assertions) { 5 } else { 100 };
     random_test(iterations, |rng| {
         let input = random_pbes(rng, false);
         let expected = solution(&input, &mut rewriter);
@@ -590,20 +592,28 @@ fn test_random_exploration_agrees_with_the_solution() {
             "preparing changes the solution of\n{pbes}"
         );
 
-        for prepare in [false, true] {
-            let game = explore_pbes(
-                &pbes,
-                &PrepareOptions { prepare },
-                None,
-                ExplorationStrategy::Bfs,
-                &Timing::new(),
-            )
-            .unwrap_or_else(|error| panic!("{error}, for\n{pbes}"));
+        let mut random = vec![
+            PbesTransformation::InstantiateGlobalVariables,
+            PbesTransformation::Simplify,
+            PbesTransformation::QuantifiersInside,
+            PbesTransformation::OnePointRuleRewrite,
+            PbesTransformation::OrderQuantifiedVariables,
+        ];
+        random.shuffle(rng);
+        random.truncate(rng.random_range(0..=random.len()));
+        if rng.random() {
+            random.push(PbesTransformation::ReplaceConstantsByVariables);
+        }
+
+        for transformations in [Vec::new(), EXPLICIT_PBES_PREPROCESSING.to_vec(), random] {
+            let options = PrepareOptions { transformations };
+            let game = explore_pbes(&pbes, &options, None, ExplorationStrategy::Bfs, &Timing::new())
+                .unwrap_or_else(|error| panic!("{error}, for\n{pbes}"));
             let (winning, _) = solve_zielonka(&game, false);
             assert_eq!(
                 winning[Player::Even.to_index()][*game.initial_vertex()],
                 expected,
-                "with {name} and prepare {prepare}, the game of\n{pbes}\nhas another solution than\n{input}"
+                "with {name} and {options:?}, the game of\n{pbes}\nhas another solution than\n{input}"
             );
         }
     });

@@ -13,12 +13,12 @@ supported.
 
 The crate also explores the state space of a linear process explicitly,
 optionally in parallel, or symbolically, using only the term rewriters and
-enumerator of MERC. The explorers accept every well-typed LPS without global
-variables. They prepare it themselves: a [`TransformedLps`] has the system
-defined equations, which a `.lps` file does not store, and by default the
-transformations that only make the exploration faster. The `transformations`
-module has these and others, such as instantiating the global variables, as
-functions from an LPS to an LPS.
+enumerator of MERC. The explorers accept every well-typed LPS. They prepare it
+themselves: a [`TransformedLps`] has the system defined equations, which a `.lps`
+file does not store, and is the result of a list of [`LpsTransformation`]s, of
+which it records what they did. By default these instantiate the global variables
+and make the exploration faster. The `transformations` module has most of them
+as functions from an LPS to an LPS as well.
 
 ## Usage
 

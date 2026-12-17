@@ -35,17 +35,18 @@ use merc_unsafety::print_allocator_metrics;
 use merc_utilities::MercError;
 use merc_utilities::Timing;
 
+use merc_lps::EXPLICIT_LPS_PREPROCESSING;
 use merc_lps::LinearProcessSpecification;
 use merc_lps::LpsMultiActionLabel;
+use merc_lps::LpsTransformation;
 use merc_lps::PrepareOptions;
 use merc_lps::RewriterKind;
+use merc_lps::SYMBOLIC_LPS_PREPROCESSING;
 use merc_lps::explore_lps_explicit;
 use merc_lps::explore_lps_explicit_parallel;
 use merc_lps::explore_lps_symbolic;
 use merc_lps::explore_lps_symbolic_to_sym;
 use merc_lps::read_lps;
-use merc_lps::transformations::complete_data_specification;
-use merc_lps::transformations::instantiate_global_variables;
 use merc_lps::transformations::normalise_sorts;
 
 /// A command line tool for linear process specifications (LPSs)
@@ -62,7 +63,7 @@ struct Cli {
     timings: bool,
 
     /// Skip the transformations that only make the exploration faster. The global variables of the
-    /// LPS are always instantiated, so its behaviour must not depend on their values.
+    /// LPS are still instantiated, so its behaviour must not depend on their values.
     #[arg(long, global = true, default_value_t = false)]
     no_preprocess: bool,
 
@@ -95,20 +96,9 @@ struct InputArgs {
 }
 
 impl InputArgs {
-    /// Reads the binary LPS and instantiates its global variables, since it cannot be explored with
-    /// them.
+    /// Reads the binary LPS.
     fn read(&self, timing: &Timing) -> Result<LinearProcessSpecification, MercError> {
-        let lps = timing.measure("load LPS", || read_lps(BufReader::new(File::open(&self.filename)?)))?;
-        if lps.global_variables.is_empty() {
-            return Ok(lps);
-        }
-
-        timing.measure("instantiate global variables", || {
-            let lps = normalise_sorts(&lps);
-            let data_specification = complete_data_specification(&lps)?;
-            let (lps, _) = instantiate_global_variables(lps, &data_specification)?;
-            Ok(lps)
-        })
+        timing.measure("load LPS", || read_lps(BufReader::new(File::open(&self.filename)?)))
     }
 }
 
@@ -215,16 +205,29 @@ fn main() -> ExitCode {
     report_error(result)
 }
 
-fn handle_command(cli: &Cli, timing: &Timing) -> Result<(), MercError> {
-    let prepare = PrepareOptions {
-        rewriter: cli.rewriter,
-        prepare: !cli.no_preprocess,
-    };
+impl Cli {
+    /// How the LPS is prepared: with the `usual` transformations, or without the ones that
+    /// `--no-preprocess` skips.
+    fn prepare(&self, usual: &[LpsTransformation]) -> PrepareOptions {
+        let transformations = if self.no_preprocess {
+            &[LpsTransformation::InstantiateGlobalVariables]
+        } else {
+            usual
+        };
+        PrepareOptions {
+            rewriter: self.rewriter,
+            transformations: transformations.to_vec(),
+        }
+    }
+}
 
+fn handle_command(cli: &Cli, timing: &Timing) -> Result<(), MercError> {
     if let Some(command) = &cli.commands {
         match command {
-            Commands::ExploreSymbolic(args) => handle_explore_symbolic(cli, args, timing, &prepare)?,
-            Commands::Explore(args) => handle_explore_explicit(args, timing, &prepare)?,
+            Commands::ExploreSymbolic(args) => {
+                handle_explore_symbolic(cli, args, timing, &cli.prepare(SYMBOLIC_LPS_PREPROCESSING))?
+            }
+            Commands::Explore(args) => handle_explore_explicit(args, timing, &cli.prepare(EXPLICIT_LPS_PREPROCESSING))?,
             Commands::Print(args) => print!("{}", read_lps(BufReader::new(File::open(&args.filename)?))?),
         }
     }

@@ -21,5 +21,8 @@ pub use srf::simplify_srf_pbes;
 pub use srf_pbes::SrfEquation;
 pub use srf_pbes::SrfPbes;
 pub use srf_pbes::SrfSummand;
+pub use transformed_pbes::AppliedPbesTransformation;
+pub use transformed_pbes::EXPLICIT_PBES_PREPROCESSING;
+pub use transformed_pbes::PbesTransformation;
 pub use transformed_pbes::PrepareOptions;
 pub use transformed_pbes::TransformedPbes;

@@ -1,7 +1,8 @@
 //! Transformations of linear process specifications.
 //!
 //! The functions map an LPS to another complete LPS, so the caller can apply them in any order. The
-//! explorers do not need them: they prepare their input with [TransformedLps::new].
+//! explorers do not need them: they prepare their input with [TransformedLps::new], which applies a
+//! list of [LpsTransformation]s.
 
 mod complete_data_specification;
 mod eliminate_constant_parameters;
@@ -25,5 +26,9 @@ pub use one_point_rule_rewrite::one_point_rule_rewrite;
 pub use remove_unused_parameters::remove_unused_parameters;
 pub use resolve_name_clashes::resolve_name_clashes;
 pub use simplify::simplify;
+pub use transformed_lps::AppliedLpsTransformation;
+pub use transformed_lps::EXPLICIT_LPS_PREPROCESSING;
+pub use transformed_lps::LpsTransformation;
 pub use transformed_lps::PrepareOptions;
+pub use transformed_lps::SYMBOLIC_LPS_PREPROCESSING;
 pub use transformed_lps::TransformedLps;

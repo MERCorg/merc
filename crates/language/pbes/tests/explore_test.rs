@@ -11,11 +11,13 @@ use merc_data::SortAlias;
 use merc_data::SortExpression;
 use merc_explore::ExplorationStrategy;
 use merc_lowering::lower_data_specification;
+use merc_pbes::AppliedPbesTransformation;
 use merc_pbes::FixpointSymbol;
 use merc_pbes::Pbes;
 use merc_pbes::PbesEquation;
 use merc_pbes::PbesExpression;
 use merc_pbes::PbesGame;
+use merc_pbes::PbesTransformation;
 use merc_pbes::PbesVertexLabel;
 use merc_pbes::PrepareOptions;
 use merc_pbes::PropositionalVariable;
@@ -43,15 +45,23 @@ fn explore(pbes: &Pbes) -> Result<PbesGame, MercError> {
     explore_with(&quantifiers_inside(pbes), true)
 }
 
-/// Explores `pbes`, which the explorer prepares when `prepare` is true.
+/// Explores `pbes`, which the explorer prepares with the usual transformations when `prepare` is
+/// true, and with none otherwise.
 fn explore_with(pbes: &Pbes, prepare: bool) -> Result<PbesGame, MercError> {
     explore_pbes(
         pbes,
-        &PrepareOptions { prepare },
+        &if prepare { PrepareOptions::default() } else { only(&[]) },
         None,
         ExplorationStrategy::Bfs,
         &Timing::new(),
     )
+}
+
+/// The options with which only the given `transformations` are applied.
+fn only(transformations: &[PbesTransformation]) -> PrepareOptions {
+    PrepareOptions {
+        transformations: transformations.to_vec(),
+    }
 }
 
 /// The winner of the initial vertex of `game`.
@@ -331,6 +341,57 @@ fn test_constants_are_replaced_and_put_back() {
         assert_eq!(solve(&game), Player::Even);
         assert_eq!(instantiations(&game), instantiations(&expected));
     }
+}
+
+/// `glob g: Bool; nu X(b: Bool) = val(b == g) && X(!true)` with `init X(g)`: the transformations are
+/// recorded in the order in which they are applied, with the value of `g`, and replacing the
+/// constants must come last.
+#[test]
+#[cfg_attr(miri, ignore)] // Rewriting is too slow under miri
+fn test_transformations_are_recorded() {
+    let boolean = SortExpression::bool();
+    let [g, b] = ["g", "b"].map(|name| DataVariable::with_sort(name, boolean.copy()));
+    let constant = DataExpression::negation(&DataExpression::bool_literal(true));
+    let formula = PbesExpression::and(
+        &DataExpression::equal(&boolean, &b.clone().into(), &g.clone().into()).into(),
+        &instantiation("X", &[constant]),
+    );
+    let pbes = Pbes::new(
+        Mcrl2DataSpecification::default(),
+        vec![g.clone()],
+        vec![PbesEquation::new(
+            FixpointSymbol::Nu,
+            PropositionalVariable::new("X", &[b]),
+            formula,
+        )],
+        PropositionalVariableInstantiation::new("X", &[g.clone().into()]),
+    );
+
+    let mut list = vec![
+        PbesTransformation::InstantiateGlobalVariables,
+        PbesTransformation::Simplify,
+        PbesTransformation::QuantifiersInside,
+        PbesTransformation::OnePointRuleRewrite,
+        PbesTransformation::OrderQuantifiedVariables,
+        PbesTransformation::ReplaceConstantsByVariables,
+    ];
+    let transformed = TransformedPbes::new(&pbes, &only(&list)).unwrap();
+    let applied = transformed.transformations();
+    assert_eq!(applied.iter().map(|applied| applied.kind()).collect::<Vec<_>>(), list);
+    let AppliedPbesTransformation::InstantiateGlobalVariables { assignments } = &applied[0] else {
+        panic!("the global variables are instantiated first");
+    };
+    assert_eq!(assignments.variables(), [g]);
+    assert!(!transformed.sigma().is_empty());
+
+    list.push(PbesTransformation::Simplify);
+    let error = TransformedPbes::new(&pbes, &only(&list))
+        .err()
+        .expect("the order is wrong");
+    assert!(
+        error.to_string().contains("after the constants are replaced"),
+        "{error}"
+    );
 }
 
 /// Debug builds assert that the input of the explorer and of the transformations is well typed, and
