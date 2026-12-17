@@ -37,13 +37,15 @@ use crate::transformations::simplify::occurring;
 ///
 /// # Preconditions
 ///
-/// Every sort of a quantified variable is non-empty; see [simplify](crate::simplify).
+/// - `pbes` is well typed, see [Pbes::check_well_typed]. This is only checked in debug builds.
+/// - Every sort of a quantified variable is non-empty; see [simplify](crate::simplify).
 ///
 /// # Postconditions
 ///
 /// The result has the same solution as `pbes`, none of the rules above applies to it, and when
 /// `pbes` is simplified, then so is the result.
 pub fn quantifiers_inside(pbes: &Pbes) -> Pbes {
+    debug_assert_eq!(pbes.check_well_typed(), Ok(()), "the PBES is not well typed");
     let mut cache = HashMap::new();
     pbes.map_formulas(|formula| push_inside(formula, &mut cache))
 }

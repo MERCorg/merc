@@ -48,7 +48,7 @@ use merc_pbes::PbesEquation;
 use merc_pbes::PbesExpression;
 use merc_pbes::PbesFold;
 use merc_pbes::PbesKind;
-use merc_pbes::PbesWellTypedError;
+use merc_pbes::PbesShadowingError;
 use merc_pbes::PrepareOptions;
 use merc_pbes::PropositionalVariable;
 use merc_pbes::PropositionalVariableInstantiation;
@@ -716,10 +716,16 @@ fn test_random_srf_keeps_the_solution() {
                     let simplified = simplify_srf_pbes(&srf).to_pbes();
                     assert_eq!(simplified.to_string(), result.to_string(), "not simplified: {context}");
                 }
-                match result.check_well_typed() {
-                    Ok(()) => assert!(pre || is_srf(&result).expect("the result is well typed"), "{context}"),
+                result
+                    .check_well_typed()
+                    .unwrap_or_else(|error| panic!("{error}: {context}"));
+                match result.check_no_shadowing() {
+                    Ok(()) => assert!(
+                        pre || is_srf(&result).expect("the result has no shadowing"),
+                        "{context}"
+                    ),
                     // TODO: a condition that is moved below a quantifier can repeat its variable.
-                    Err(PbesWellTypedError::QuantifierShadowsQuantifier { .. }) if merge => {}
+                    Err(PbesShadowingError::Quantifier { .. }) if merge => {}
                     Err(error) => panic!("{error}: {context}"),
                 }
                 assert_eq!(solution(&result, &mut rewriter), expected, "{context}");

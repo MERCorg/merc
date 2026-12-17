@@ -21,7 +21,8 @@ use merc_utilities::MercError;
 use merc_utilities::Timing;
 
 use crate::explore_explicit::ExplicitLinearProcessSpecification;
-use crate::transformations::TransformedLps;
+use crate::linear_process::LinearProcessSpecification;
+use crate::transformations::PrepareOptions;
 
 /// Explore the linear process specification using symbolic reachability.
 ///
@@ -32,8 +33,8 @@ use crate::transformations::TransformedLps;
 /// the transition groups and in which order their parameters are stored,
 /// mirroring the `--groups` and `--reorder` options of mCRL2's `lpsreach`.
 ///
-/// The LPS is explored as given: any preprocessing (see [`preprocess`](crate::transformations::preprocess))
-/// is the caller's responsibility.
+/// The LPS is prepared as `prepare` says, see [`ExplicitLinearProcessSpecification::new`] for its
+/// requirements.
 ///
 /// This only reports the reachable state (and, when requested, deadlock)
 /// count; it does not retain the transition relation or action labels
@@ -47,13 +48,14 @@ use crate::transformations::TransformedLps;
 /// [`ControlFlow::Break`], see [`merc_symbolic::reachability_with_callback`].
 pub fn explore_lps_symbolic<B: LddBackend, F: FnMut(usize, &B::Ldd) -> ControlFlow<()>>(
     storage: &B,
-    lps: TransformedLps,
+    lps: &LinearProcessSpecification,
+    prepare: &PrepareOptions,
     encoding: &SymbolicLpsOptions,
     options: &ReachabilityOptions,
     timing: &Timing,
     on_iteration: F,
 ) -> Result<ReachabilityResult<B>, MercError> {
-    let lps = ExplicitLinearProcessSpecification::new(lps)?;
+    let lps = ExplicitLinearProcessSpecification::new(lps, prepare)?;
     let symbolic = SymbolicLps::with_options(storage, lps, encoding)?;
     debug!("{symbolic:?}");
 
@@ -70,13 +72,14 @@ pub fn explore_lps_symbolic<B: LddBackend, F: FnMut(usize, &B::Ldd) -> ControlFl
 /// [`ControlFlow::Break`], see [`merc_symbolic::reachability_with_callback`].
 pub fn explore_lps_symbolic_to_sym<B: LddBackend, F: FnMut(usize, &B::Ldd) -> ControlFlow<()>>(
     storage: &B,
-    lps: TransformedLps,
+    lps: &LinearProcessSpecification,
+    prepare: &PrepareOptions,
     encoding: &SymbolicLpsOptions,
     options: &ReachabilityOptions,
     timing: &Timing,
     on_iteration: F,
 ) -> Result<ExploredSymbolicLts<B>, MercError> {
-    let lps = ExplicitLinearProcessSpecification::new(lps)?;
+    let lps = ExplicitLinearProcessSpecification::new(lps, prepare)?;
     let symbolic = SymbolicLps::with_options(storage, lps, encoding)?;
     debug!("{symbolic:?}");
 

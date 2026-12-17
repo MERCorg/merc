@@ -148,7 +148,7 @@ impl LinearProcessSpecification {
     }
 
     /// The names of all variables that occur in this LPS, including free ones such as those
-    /// introduced by [replace_constants_by_variables](crate::transformations::replace_constants_by_variables).
+    /// introduced by [merc_equations::replace_constants_by_variables].
     pub(crate) fn variable_names(&self) -> AHashSet<String> {
         let mut variables: AHashSet<DataVariable> = self
             .global_variables

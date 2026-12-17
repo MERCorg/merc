@@ -29,7 +29,8 @@ use crate::transformations::simplify;
 /// Converts a PBES into standard recursive form, simplified by [simplify_srf_pbes].
 ///
 /// `pbes` must already be normalised (no `!`/`=>` left at the PBES level), and must be well
-/// typed: a [crate::PbesWellTypedError] is returned otherwise.
+/// typed and without shadowing: a [crate::PbesWellTypedError] or [crate::PbesShadowingError] is
+/// returned otherwise.
 pub fn pbes_to_srf(pbes: &Pbes, merge_simple_expressions: bool) -> Result<SrfPbes, MercError> {
     let srf = pbes_to_pre_srf_impl(pbes, false, merge_simple_expressions)?;
     Ok(simplify_srf_pbes(&srf))
@@ -41,7 +42,8 @@ pub fn pbes_to_srf(pbes: &Pbes, merge_simple_expressions: bool) -> Result<SrfPbe
 /// occurs under a negation.
 ///
 /// `pbes` must already be normalised (no `!`/`=>` left at the PBES level), and must be well
-/// typed: a [crate::PbesWellTypedError] is returned otherwise.
+/// typed and without shadowing: a [crate::PbesWellTypedError] or [crate::PbesShadowingError] is
+/// returned otherwise.
 pub fn pbes_to_pre_srf(pbes: &Pbes, merge_simple_expressions: bool) -> Result<SrfPbes, MercError> {
     pbes_to_pre_srf_impl(pbes, true, merge_simple_expressions)
 }
@@ -135,6 +137,9 @@ pub fn is_conjunctive(phi: &PbesExpressionRef<'_>, allow_ce: bool) -> Result<boo
 
 fn pbes_to_pre_srf_impl(pbes: &Pbes, allow_ce: bool, merge_simple_expressions: bool) -> Result<SrfPbes, MercError> {
     pbes.check_well_typed()?;
+    // The summands move conditions below quantifiers, which must not capture their variables. A file
+    // can contain such a PBES, so this is an error in release builds as well.
+    pbes.check_no_shadowing()?;
 
     // Fresh propositional variable names, distinct from every equation of the input.
     let mut id_generator = FreshNameGenerator::new(
@@ -284,9 +289,9 @@ impl SrfBuilder {
     /// The quantifier matches the equation's shape, so its variables become summand parameters.
     ///
     /// The summands of `body` end up under `bound`, next to conditions that come from outside the
-    /// quantifier (see [strengthen]). This cannot capture any variable, because a well-typed PBES
-    /// has no quantifier that shadows a parameter, a global variable, or an enclosing quantifier;
-    /// see [Pbes::check_well_typed].
+    /// quantifier (see [strengthen]). This cannot capture any variable, because no quantifier of
+    /// the input shadows a parameter, a global variable, or an enclosing quantifier; see
+    /// [Pbes::check_no_shadowing].
     fn collect_quantifier(
         &mut self,
         conjunctive: bool,
@@ -483,7 +488,7 @@ mod tests {
     use crate::Pbes;
     use crate::PbesEquation;
     use crate::PbesExpression;
-    use crate::PbesWellTypedError;
+    use crate::PbesShadowingError;
     use crate::PropositionalVariable;
     use crate::PropositionalVariableInstantiation;
     use crate::SrfEquation;
@@ -827,7 +832,7 @@ mod tests {
     }
 
     /// `X(b: Bool) = val(b) || exists b: Bool . Y(b)`: moving the guard `!val(b)` under the
-    /// existential would capture it, so the PBES is rejected as ill-typed instead.
+    /// existential would capture it, so the PBES is rejected instead.
     #[test]
     fn test_quantifier_shadowing_parameter_is_rejected() {
         let b_variable = DataVariable::with_sort("b", SortExpression::bool().copy());
@@ -852,11 +857,11 @@ mod tests {
         );
 
         for merge in [false, true] {
-            let error = pbes_to_srf(&pbes, merge).err().expect("expected an ill-typed PBES");
+            let error = pbes_to_srf(&pbes, merge).err().expect("the shadowing is rejected");
             assert!(
                 matches!(
-                    error.downcast_ref::<PbesWellTypedError>(),
-                    Some(PbesWellTypedError::QuantifierShadowsParameter { .. })
+                    error.downcast_ref::<PbesShadowingError>(),
+                    Some(PbesShadowingError::Parameter { .. })
                 ),
                 "got {error:?}"
             );

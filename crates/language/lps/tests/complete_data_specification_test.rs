@@ -1,6 +1,6 @@
 //! Properties of [complete_data_specification], applied after [normalise_sorts] as
-//! [TransformedLps::new] does: the user defined part of the file is kept unchanged and never type
-//! checked, the system defined part covers every sort that occurs in the LPS, and every function
+//! [TransformedLps::new](merc_lps::TransformedLps::new) does: the user defined part of the file is
+//! kept unchanged and never type checked, the system defined part covers every sort that occurs in the LPS, and every function
 //! symbol that occurs in the LPS is declared with exactly the term that occurs.
 //!
 //! The oracle property runs on every `.lps` in `MERC_LPS_ORACLE_DIR`, and is skipped when it is not

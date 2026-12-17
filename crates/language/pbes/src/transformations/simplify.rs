@@ -19,8 +19,10 @@ use crate::fold_pbes_expr;
 ///
 /// # Preconditions
 ///
-/// Every sort of a quantified variable is non-empty; see [simplify].
+/// - `pbes` is well typed, see [Pbes::check_well_typed]. This is only checked in debug builds.
+/// - Every sort of a quantified variable is non-empty; see [simplify].
 pub fn simplify_pbes(pbes: &Pbes) -> Pbes {
+    debug_assert_eq!(pbes.check_well_typed(), Ok(()), "the PBES is not well typed");
     let mut cache = HashMap::new();
     pbes.map_formulas(|formula| simplify(&formula.copy(), &mut cache))
 }

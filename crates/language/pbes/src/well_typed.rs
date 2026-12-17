@@ -4,12 +4,14 @@ use std::convert::Infallible;
 use std::fmt;
 use std::ops::ControlFlow;
 
+use merc_aterm::ATerm;
 use merc_aterm::ATermRef;
 use merc_aterm::Symb;
 use merc_aterm::Term;
 use merc_data::DataExpressionKind;
 use merc_data::DataExpressionRef;
 use merc_data::DataVariable;
+use merc_data::is_structured_sort;
 use merc_utilities::ScopeIndex;
 use merc_utilities::Scopes;
 use merc_utilities::Step;
@@ -52,14 +54,6 @@ pub enum PbesWellTypedError {
     DuplicateParameter { location: PbesLocation, parameter: String },
     #[error("the global variable name '{name}' is declared more than once")]
     DuplicateGlobalVariable { name: String },
-    #[error("the quantifier variable '{variable}' in {location} has the same name as a parameter")]
-    QuantifierShadowsParameter { location: PbesLocation, variable: String },
-    #[error(
-        "the quantifier variable '{variable}' in {location} occurs within the scope of a quantifier variable with the same name"
-    )]
-    QuantifierShadowsQuantifier { location: PbesLocation, variable: String },
-    #[error("the quantifier variable '{variable}' in {location} is also a global variable")]
-    QuantifierShadowsGlobal { location: PbesLocation, variable: String },
     #[error("the free variable '{variable}' in {location} is not declared as a global variable")]
     UndeclaredFreeVariable { location: PbesLocation, variable: String },
     #[error("{location} refers to the undeclared propositional variable '{name}'")]
@@ -72,16 +66,30 @@ pub enum PbesWellTypedError {
     },
 }
 
+/// A quantifier variable with the name of a variable that is already in scope, see
+/// [Pbes::check_no_shadowing].
+#[derive(Clone, Debug, PartialEq, Eq, thiserror::Error)]
+pub enum PbesShadowingError {
+    #[error("the quantifier variable '{variable}' in {location} has the same name as a parameter")]
+    Parameter { location: PbesLocation, variable: String },
+    #[error(
+        "the quantifier variable '{variable}' in {location} occurs within the scope of a quantifier variable with the same name"
+    )]
+    Quantifier { location: PbesLocation, variable: String },
+    #[error("the quantifier variable '{variable}' in {location} is also a global variable")]
+    Global { location: PbesLocation, variable: String },
+}
+
 impl Pbes {
     /// Checks the well-typedness conditions.
     ///
     /// - the names of the equations, of the parameters of each equation, and of the global
     ///   variables are unique;
-    /// - a quantifier variable has a different name than the parameters of its equation and than
-    ///   the variables of the quantifiers it occurs in, and is not a global variable;
     /// - every free variable is a global variable;
     /// - every instantiation, including the initial state, refers to a declared propositional
     ///   variable, with as many arguments as it has parameters and of the same sorts.
+    ///
+    /// A quantifier may bind a variable that is already in scope, see [Pbes::check_no_shadowing].
     ///
     /// Sorts are compared as terms, so they must be normalised; mCRL2 compares them modulo aliases.
     /// Unlike mCRL2, an instantiation of an undeclared propositional variable is rejected too.
@@ -118,23 +126,93 @@ impl Pbes {
             &PbesExpressionRef::from(Term::copy(&self.initial_state)),
         )
     }
-}
 
-/// The variables that one construct binds.
-struct Bound {
-    variables: Vec<DataVariable>,
-    binder: Binder,
-}
+    /// Checks that no quantifier variable has the name of a parameter of its equation, of a variable
+    /// of a quantifier that it occurs in, of another variable of the same quantifier, or is a global
+    /// variable.
+    ///
+    /// This is not a condition of [Pbes::check_well_typed]. A transformation that moves an expression
+    /// to below a quantifier without renaming requires it, since the quantifier could otherwise
+    /// capture a variable of that expression.
+    pub fn check_no_shadowing(&self) -> Result<(), PbesShadowingError> {
+        for equation in &self.equations {
+            let location = PbesLocation::Equation(equation.variable.name().value().to_string());
+            let parameters = equation.variable.parameters().to_vec();
+            let mut scopes: Scopes<Vec<DataVariable>> = Scopes::new();
 
-/// What binds the variables of a [Bound].
-#[derive(Clone, Copy, PartialEq, Eq)]
-enum Binder {
-    /// The equation, whose parameters are bound in its whole formula.
-    Equation,
-    /// A quantifier of the formula.
-    Quantifier,
-    /// A binder or where clause inside a data expression.
-    Data,
+            // As for [Checker::check_expression], the result depends on the variables in scope.
+            let mut seen: HashSet<(PbesExpressionRef<'_>, Option<ScopeIndex>)> = HashSet::new();
+            let result: Option<Infallible> = equation.formula.copy().try_visit_with(None, |expr, kind, scope| {
+                if !seen.insert((expr.copy(), scope)) {
+                    return Ok(ControlFlow::Continue(Step::Prune));
+                }
+                let (PbesKind::Forall(variables, _) | PbesKind::Exists(variables, _)) = kind else {
+                    return Ok(ControlFlow::Continue(Step::Into(scope)));
+                };
+
+                let variables = variables.to_vec();
+                for (index, variable) in variables.iter().enumerate() {
+                    let same_name = |other: &DataVariable| other.name() == variable.name();
+                    let (location, name) = (location.clone(), variable.name().to_string());
+                    if parameters.iter().any(same_name) {
+                        return Err(PbesShadowingError::Parameter {
+                            location,
+                            variable: name,
+                        });
+                    }
+                    if scopes.chain(scope).flatten().any(same_name) || variables[..index].iter().any(same_name) {
+                        return Err(PbesShadowingError::Quantifier {
+                            location,
+                            variable: name,
+                        });
+                    }
+                    if self.global_variables.contains(variable) {
+                        return Err(PbesShadowingError::Global {
+                            location,
+                            variable: name,
+                        });
+                    }
+                }
+                Ok(ControlFlow::Continue(Step::Into(Some(scopes.push(scope, variables)))))
+            })?;
+            match result {
+                None => {}
+                Some(never) => match never {},
+            }
+        }
+        Ok(())
+    }
+
+    /// An alias that occurs in a data expression of this PBES although it has a normal form, which is
+    /// the case for every alias that does not name a structured sort.
+    ///
+    /// This inspects every term of the PBES, so it is meant for debug assertions.
+    pub(crate) fn unnormalised_sort(&self) -> Option<String> {
+        let aliases: HashSet<ATerm> = self
+            .data_specification
+            .aliases()
+            .iter()
+            .filter(|alias| !is_structured_sort(&alias.reference()))
+            .map(|alias| alias.name().protect().into())
+            .collect();
+        if aliases.is_empty() {
+            return None;
+        }
+
+        // Every distinct subterm is inspected once.
+        let expressions = self.data_expressions();
+        let mut pending: Vec<ATermRef<'_>> = expressions.iter().map(Term::copy).collect();
+        let mut visited = HashSet::new();
+        while let Some(term) = pending.pop() {
+            if visited.insert(term.copy()) {
+                if aliases.contains(&term.protect()) {
+                    return Some(term.to_string());
+                }
+                pending.extend(term.arguments());
+            }
+        }
+        None
+    }
 }
 
 struct Checker<'p> {
@@ -151,13 +229,7 @@ impl Checker<'_> {
         expr: &PbesExpressionRef<'a>,
     ) -> Result<(), PbesWellTypedError> {
         let mut scopes = Scopes::new();
-        let root = scopes.push(
-            None,
-            Bound {
-                variables: parameters,
-                binder: Binder::Equation,
-            },
-        );
+        let root = scopes.push(None, parameters);
         let mut data = FreeVariableChecker {
             global_variables: self.global_variables,
             location,
@@ -186,12 +258,9 @@ impl Checker<'_> {
                 }
                 PbesKind::Forall(variables, _) | PbesKind::Exists(variables, _) => {
                     let variables = variables.to_vec();
-                    self.check_quantifier(location, &data.scopes, scope, &variables)?;
-                    let bound = Bound {
-                        variables,
-                        binder: Binder::Quantifier,
-                    };
-                    return Ok(ControlFlow::Continue(Step::Into(data.scopes.push(Some(scope), bound))));
+                    return Ok(ControlFlow::Continue(Step::Into(
+                        data.scopes.push(Some(scope), variables),
+                    )));
                 }
                 _ => {}
             }
@@ -238,47 +307,6 @@ impl Checker<'_> {
 
         Ok(())
     }
-
-    /// Checks the variables of a quantifier occurring in `scope` against the parameters, the
-    /// enclosing quantifiers and the global variables.
-    fn check_quantifier(
-        &self,
-        location: &PbesLocation,
-        scopes: &Scopes<Bound>,
-        scope: ScopeIndex,
-        variables: &[DataVariable],
-    ) -> Result<(), PbesWellTypedError> {
-        for (index, variable) in variables.iter().enumerate() {
-            let error = |make: fn(PbesLocation, String) -> PbesWellTypedError| {
-                Err(make(location.clone(), variable.name().to_string()))
-            };
-            let same_name = |other: &DataVariable| other.name() == variable.name();
-
-            let shadows = |binder: Binder| {
-                scopes
-                    .chain(Some(scope))
-                    .any(|bound| bound.binder == binder && bound.variables.iter().any(same_name))
-            };
-
-            if shadows(Binder::Equation) {
-                return error(|location, variable| PbesWellTypedError::QuantifierShadowsParameter {
-                    location,
-                    variable,
-                });
-            }
-            if shadows(Binder::Quantifier) || variables[..index].iter().any(same_name) {
-                return error(|location, variable| PbesWellTypedError::QuantifierShadowsQuantifier {
-                    location,
-                    variable,
-                });
-            }
-            if self.global_variables.contains(variable) {
-                return error(|location, variable| PbesWellTypedError::QuantifierShadowsGlobal { location, variable });
-            }
-        }
-
-        Ok(())
-    }
 }
 
 /// Checks that every free variable of the data expressions it visits is a global variable. The
@@ -286,7 +314,7 @@ impl Checker<'_> {
 struct FreeVariableChecker<'c, 'a> {
     global_variables: &'c [DataVariable],
     location: &'c PbesLocation,
-    scopes: Scopes<Bound>,
+    scopes: Scopes<Vec<DataVariable>>,
     /// The (term, scope) pairs that have been visited, since the result only depends on those.
     seen: HashSet<(DataExpressionRef<'a>, ScopeIndex)>,
 }
@@ -294,8 +322,7 @@ struct FreeVariableChecker<'c, 'a> {
 impl<'a> FreeVariableChecker<'_, 'a> {
     /// The scope inside `scope` of a binder or where clause of a data expression.
     fn enter(&mut self, scope: ScopeIndex, variables: Vec<DataVariable>) -> ScopeIndex {
-        let binder = Binder::Data;
-        self.scopes.push(Some(scope), Bound { variables, binder })
+        self.scopes.push(Some(scope), variables)
     }
 
     /// Checks the free variables of `expr`, which occurs in `scope`.
@@ -307,7 +334,7 @@ impl<'a> FreeVariableChecker<'_, 'a> {
 
             let scope = match kind {
                 DataExpressionKind::Variable(variable) => {
-                    let mut bound = self.scopes.chain(Some(scope)).flat_map(|bound| &bound.variables);
+                    let mut bound = self.scopes.chain(Some(scope)).flatten();
                     if !bound.any(|bound| bound.copy() == *variable)
                         && !self.global_variables.iter().any(|global| global.copy() == *variable)
                     {
@@ -378,18 +405,26 @@ mod tests {
     use crate::PbesEquation;
     use crate::PbesExpression;
     use crate::PbesLocation;
+    use crate::PbesShadowingError;
     use crate::PbesWellTypedError;
     use crate::PropositionalVariable;
     use crate::PropositionalVariableInstantiation;
 
-    fn check(globals: &[DataVariable], equations: Vec<PbesEquation>) -> Result<(), PbesWellTypedError> {
+    fn pbes(globals: &[DataVariable], equations: Vec<PbesEquation>) -> Pbes {
         Pbes::new(
             Mcrl2DataSpecification::default(),
             globals.to_vec(),
             equations,
             PropositionalVariableInstantiation::new("X", &[]),
         )
-        .check_well_typed()
+    }
+
+    fn check(globals: &[DataVariable], equations: Vec<PbesEquation>) -> Result<(), PbesWellTypedError> {
+        pbes(globals, equations).check_well_typed()
+    }
+
+    fn check_shadowing(globals: &[DataVariable], equations: Vec<PbesEquation>) -> Result<(), PbesShadowingError> {
+        pbes(globals, equations).check_no_shadowing()
     }
 
     fn at_x() -> PbesLocation {
@@ -521,13 +556,13 @@ mod tests {
     }
 
     #[test]
-    fn test_quantifier_shadowing_parameter_is_rejected() {
+    fn test_quantifier_shadowing_parameter_is_reported() {
         let b = DataVariable::with_sort("b", SortExpression::bool().copy());
         let formula = PbesExpression::exists(
             &[DataVariable::with_sort("b", SortExpression::nat().copy())],
             &PbesExpression::true_constant(),
         );
-        let error = check(
+        let error = check_shadowing(
             &[],
             vec![PbesEquation::new(
                 FixpointSymbol::Mu,
@@ -537,7 +572,7 @@ mod tests {
         );
         assert_eq!(
             error,
-            Err(PbesWellTypedError::QuantifierShadowsParameter {
+            Err(PbesShadowingError::Parameter {
                 location: at_x(),
                 variable: "b".into()
             })
@@ -545,7 +580,7 @@ mod tests {
     }
 
     #[test]
-    fn test_quantifier_shadowing_quantifier_is_rejected() {
+    fn test_quantifier_shadowing_quantifier_is_reported() {
         let b = DataVariable::with_sort("b", SortExpression::bool().copy());
         let inner = PbesExpression::forall(
             std::slice::from_ref(&b),
@@ -555,7 +590,7 @@ mod tests {
             std::slice::from_ref(&b),
             &PbesExpression::and(&PbesExpression::from(DataExpression::from(b.clone())), &inner),
         );
-        let error = check(
+        let error = check_shadowing(
             &[],
             vec![PbesEquation::new(
                 FixpointSymbol::Mu,
@@ -565,7 +600,7 @@ mod tests {
         );
         assert_eq!(
             error,
-            Err(PbesWellTypedError::QuantifierShadowsQuantifier {
+            Err(PbesShadowingError::Quantifier {
                 location: at_x(),
                 variable: "b".into()
             })
@@ -577,7 +612,7 @@ mod tests {
             &PbesExpression::from(DataExpression::from(b.clone())),
         );
         assert_eq!(
-            check(
+            check_shadowing(
                 &[],
                 vec![PbesEquation::new(
                     FixpointSymbol::Mu,
@@ -585,7 +620,7 @@ mod tests {
                     formula
                 )]
             ),
-            Err(PbesWellTypedError::QuantifierShadowsQuantifier {
+            Err(PbesShadowingError::Quantifier {
                 location: at_x(),
                 variable: "b".into()
             })
@@ -593,13 +628,13 @@ mod tests {
     }
 
     #[test]
-    fn test_quantifier_shadowing_global_is_rejected() {
+    fn test_quantifier_shadowing_global_is_reported() {
         let g = DataVariable::with_sort("g", SortExpression::bool().copy());
         let formula = PbesExpression::exists(
             std::slice::from_ref(&g),
             &PbesExpression::from(DataExpression::from(g.clone())),
         );
-        let error = check(
+        let error = check_shadowing(
             std::slice::from_ref(&g),
             vec![PbesEquation::new(
                 FixpointSymbol::Mu,
@@ -609,7 +644,7 @@ mod tests {
         );
         assert_eq!(
             error,
-            Err(PbesWellTypedError::QuantifierShadowsGlobal {
+            Err(PbesShadowingError::Global {
                 location: at_x(),
                 variable: "g".into()
             })

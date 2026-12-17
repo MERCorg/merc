@@ -1,5 +1,6 @@
 use std::collections::HashMap;
 
+use merc_data::Mcrl2DataSpecification;
 use merc_enumerate::EnumerationPlans;
 use merc_utilities::optimized_and;
 use merc_utilities::optimized_implies;
@@ -16,15 +17,15 @@ use crate::fold_pbes_expr;
 ///
 /// # Preconditions
 ///
-/// The data specification of `pbes` is complete, see [Pbes::complete_data_specification]. A variable
-/// whose sort has no constructors is otherwise placed last.
+/// `data_specification` is the complete data specification of `pbes`, see
+/// [Pbes::complete_data_specification].
 ///
 /// # Postconditions
 ///
 /// The result is `pbes` up to the order of the variables of its quantifiers, and up to the
 /// constants that the Boolean operators absorb, so it has the same solution.
-pub fn order_quantified_variables(pbes: &Pbes) -> Pbes {
-    let plans = EnumerationPlans::build(&pbes.data_specification);
+pub(super) fn order_quantified_variables(pbes: &Pbes, data_specification: &Mcrl2DataSpecification) -> Pbes {
+    let plans = EnumerationPlans::build(data_specification);
     let mut cache = HashMap::new();
     pbes.map_formulas(|formula| {
         fold_pbes_expr(&formula.copy(), &mut cache, |expr, node| match node {
