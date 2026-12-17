@@ -24,6 +24,7 @@ use crate::SylvanTransitionGroup;
 use crate::SymbolicLPS;
 use crate::SymbolicLTS;
 use crate::SymbolicLts;
+use crate::TransitionGroup;
 use crate::Value;
 use crate::backend_tests;
 use crate::convert_symbolic_lts;
@@ -31,6 +32,7 @@ use crate::from_iter;
 use crate::random_symbolic_lts;
 use crate::reachability_with_callback;
 use crate::reachability_with_options;
+use crate::reachability_with_snapshots;
 use crate::read_sylvan;
 use crate::read_sylvan_without_copy_nodes;
 use crate::testing::oxidd_backend;
@@ -175,6 +177,7 @@ fn assert_fixture_is_reachable_set<B: LddBackend>(manager: &B, name: &str, bytes
 
 backend_tests!(
     test_reachability_callback => check_reachability_callback,
+    test_reachability_snapshots => check_reachability_snapshots,
     test_reachability_strategies_agree => check_reachability_strategies_agree,
     test_reachability_fixture_is_reachable_set => check_reachability_fixture_is_reachable_set,
     test_random_reachability_strategies_agree => check_random_reachability_strategies_agree,
@@ -267,6 +270,66 @@ fn check_reachability_callback<B: LddBackend>(manager: &B) {
             assert!(last.states == full.states, "{strategy:?}");
         }
     }
+}
+
+/// In every snapshot the states outside the frontier have all their successors in the states, under
+/// the relations of the snapshot, and the deadlocks are the ones among them. An error of the
+/// callback ends the exploration.
+fn check_reachability_snapshots<B: LddBackend>(manager: &B) {
+    let bytes = include_bytes!("../../../../../../examples/ldd/anderson.4.ldd");
+
+    for strategy in strategies(manager).filter(|strategy| !learns_in_rounds(*strategy)) {
+        let options = ReachabilityOptions {
+            strategy,
+            detect_deadlocks: true,
+            cached: true,
+            saturation_rounds: None,
+        };
+        let lts = read_sylvan(manager, &mut &bytes[..]).expect("Loading should work correctly");
+        let full = reach(manager, &lts, &options);
+
+        let mut iterations = 0;
+        let mut finished = false;
+        let result = reachability_with_snapshots(manager, &lts, &options, &Timing::new(), |snapshot| {
+            iterations += 1;
+            assert_eq!(snapshot.iteration, iterations, "{strategy:?}");
+            finished = manager.is_empty(snapshot.frontier);
+
+            let expanded = manager.difference(snapshot.states, snapshot.frontier)?;
+            let mut deadlocks = expanded.clone();
+            for group in snapshot.groups() {
+                let successors = manager.relational_successors(&expanded, group.relation(), group.meta())?;
+                let missing = manager.difference(&successors, snapshot.states)?;
+                assert!(
+                    manager.is_empty(&missing),
+                    "{strategy:?}: an expanded state has a successor outside the states"
+                );
+                let with_successor =
+                    manager.relational_predecessors(&successors, group.relation(), group.meta(), &expanded)?;
+                deadlocks = manager.difference(&deadlocks, &with_successor)?;
+            }
+            assert!(snapshot.deadlocks == Some(&deadlocks), "{strategy:?}");
+            Ok(ControlFlow::Continue(()))
+        })
+        .expect("Reachability should work correctly");
+        assert!(finished, "{strategy:?}: no snapshot of the fixpoint");
+        assert!(result.complete, "{strategy:?}");
+        assert!(result.states == full.states, "{strategy:?}");
+        assert!(result.deadlocks == full.deadlocks, "{strategy:?}");
+
+        let result = reachability_with_snapshots(manager, &lts, &options, &Timing::new(), |_| Err("stop".into()));
+        assert!(result.is_err(), "{strategy:?}");
+    }
+
+    let lts = read_sylvan(manager, &mut &bytes[..]).expect("Loading should work correctly");
+    let options = ReachabilityOptions {
+        strategy: ExplorationStrategy::Saturation,
+        ..ReachabilityOptions::default()
+    };
+    let result = reachability_with_snapshots(manager, &lts, &options, &Timing::new(), |_| {
+        Ok(ControlFlow::Continue(()))
+    });
+    assert!(result.is_err(), "saturation has no frontier");
 }
 
 fn check_reachability_strategies_agree<B: LddBackend>(manager: &B) {

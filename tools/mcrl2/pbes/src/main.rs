@@ -4,6 +4,7 @@ use std::path::Path;
 use std::path::PathBuf;
 use std::process::ExitCode;
 use std::sync::Arc;
+use std::time::Duration;
 
 use clap::Parser;
 use clap::Subcommand;
@@ -41,13 +42,14 @@ use merc_utilities::Timing;
 use merc_pbes::Bsgs;
 use merc_pbes::Canonicaliser;
 use merc_pbes::GapConfig;
+use merc_pbes::OnTheFlyOptions;
 use merc_pbes::ParameterLayoutLPS;
-use merc_pbes::SplitConditions;
 use merc_pbes::PbesLps;
 use merc_pbes::PbesSrfLps;
 use merc_pbes::PbesVertex;
 use merc_pbes::Permutation;
 use merc_pbes::QuotientLps;
+use merc_pbes::SplitConditions;
 use merc_pbes::SymmetryAlgorithm;
 use merc_pbes::check_parameter_basis;
 use merc_pbes::explore_common::UNIFY_IGNORE_CE_EQUATIONS;
@@ -72,12 +74,13 @@ use merc_vpg::PG;
 use merc_vpg::PGBuilder;
 use merc_vpg::ParityGame;
 use merc_vpg::ParityGameBuilder;
+use merc_vpg::PartialSolver;
 use merc_vpg::Player;
 use merc_vpg::Solver;
 use merc_vpg::VertexIndex;
 use merc_vpg::convert_symbolic_parity_game;
 use merc_vpg::solve_priority_promotion;
-use merc_vpg::solve_symbolic_zielonka;
+use merc_vpg::solve_symbolic_zielonka_from;
 use merc_vpg::solve_zielonka;
 use merc_vpg::verify_solution;
 use merc_vpg::verify_symbolic_strategy;
@@ -388,6 +391,21 @@ struct SolveSymbolicArgs {
     /// Whether to verify the solution after computing it.
     #[arg(long, default_value_t = false)]
     verify_solution: bool,
+
+    /// Decide vertices during exploration with this partial solver; the exploration is aborted as
+    /// soon as the initial vertex is decided. Not supported with `--strategy saturation`.
+    #[arg(long, value_enum)]
+    solve_strategy: Option<PartialSolver>,
+
+    /// Restrict the cycle and fatal attractor detection of `--solve-strategy` to the safe vertices
+    /// of each player up front, instead of accounting for the unexplored edges in every step.
+    #[arg(long, requires = "solve_strategy")]
+    safe_vertices: bool,
+
+    /// The minimal exploration time in seconds between two runs of the `--solve-strategy` solver.
+    /// It also waits at least as long as its previous run took.
+    #[arg(long, default_value_t = 1.0, requires = "solve_strategy")]
+    solve_min_interval: f64,
 }
 
 /// Parses the `--groups` argument, since [`MercError`] is not a [`std::error::Error`] that clap accepts.
@@ -780,11 +798,24 @@ fn handle_solve_symbolic(
     let srf_pbes = args.symbolic.build_srf(&pbes)?;
     let rewriter = DataRewriter::new(&pbes.data_specification(), cli.rewriter)?;
 
+    let on_the_fly = match args.solve_strategy {
+        Some(solver) => Some(OnTheFlyOptions {
+            solver,
+            within_safe_vertices: args.safe_vertices,
+            min_interval: Duration::try_from_secs_f64(args.solve_min_interval)
+                .map_err(|error| format!("invalid --solve-min-interval: {error}"))?,
+            // Verifying and writing the game both need all of it.
+            complete_game: args.verify_solution || args.output.is_some(),
+        }),
+        None => None,
+    };
+
     cli.symbolic.with_backend(SolveSymbolic {
         args,
         srf_pbes,
         rewriter,
         encoding: &encoding,
+        on_the_fly,
         timing,
     })
 }
@@ -795,6 +826,7 @@ struct SolveSymbolic<'a> {
     srf_pbes: SrfPbes,
     rewriter: DataRewriter,
     encoding: &'a SymbolicLpsOptions,
+    on_the_fly: Option<OnTheFlyOptions>,
     timing: &'a Timing,
 }
 
@@ -807,6 +839,7 @@ impl WithBackend for SolveSymbolic<'_> {
             srf_pbes,
             rewriter,
             encoding,
+            on_the_fly,
             timing,
         } = self;
 
@@ -825,31 +858,43 @@ impl WithBackend for SolveSymbolic<'_> {
                 encoding,
                 &options,
                 args.verify_solution,
+                on_the_fly,
                 timing,
             )
         })?;
 
+        let Some(game) = symbolic.game else {
+            // The exploration was aborted because the initial vertex is decided: the solve is finished.
+            let winner = symbolic
+                .decided
+                .winner(storage, &symbolic.initial_vertex)
+                .expect("the exploration is only aborted once the initial vertex is decided");
+            println!("{}", winner.solution());
+            return Ok(());
+        };
+
         // Formatting counts the vertex sets, which is only done when the message is logged.
-        info!("{}", symbolic.game);
+        info!("{game}");
 
         if let Some(output) = &args.output {
-            let (game, _) = convert_symbolic_parity_game(storage, &symbolic.game, &symbolic.vertices)?;
+            let (game, _) = convert_symbolic_parity_game(storage, &game, &symbolic.vertices)?;
             let mut output_file = File::create(output)?;
             write_pg(&mut output_file, &game)?;
             info!("Parity game written to '{}'", output.display());
         }
 
         let epg = ExtendedParityGame::new(
-            symbolic
-                .game
-                .with_attractor_algorithm(AttractorAlgorithm::from(args.symbolic.exploration.strategy)),
+            game.with_attractor_algorithm(AttractorAlgorithm::from(args.symbolic.exploration.strategy)),
             symbolic.initial_vertex,
             symbolic.sinks,
         );
 
         // Verifying needs the full winning partition, not just the initial vertex's winner, so it
-        // disables the early termination plain solving relies on for speed.
-        let (winner, solution) = timing.measure("solve", || solve_symbolic_zielonka(&epg, !args.verify_solution))?;
+        // disables the early termination plain solving relies on for speed. The vertices decided
+        // during exploration seed the solver.
+        let (winner, solution) = timing.measure("solve", || {
+            solve_symbolic_zielonka_from(&epg, None, symbolic.decided, !args.verify_solution)
+        })?;
 
         if args.verify_solution {
             timing.measure("verify", || {

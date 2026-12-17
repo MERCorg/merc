@@ -53,6 +53,7 @@ pub use explore_pbes::explore_pbes_parallel;
 pub use explore_srf::PbesSrfLps;
 pub use explore_srf::explore_srf_pbes;
 pub use explore_srf::explore_srf_pbes_parallel;
+pub use explore_symbolic_srf::OnTheFlyOptions;
 pub use explore_symbolic_srf::SplitConditions;
 pub use explore_symbolic_srf::SymbolicPbes;
 pub use explore_symbolic_srf::explore_pbes_symbolic;

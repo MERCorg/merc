@@ -22,6 +22,7 @@ use crate::SymbolicLPS;
 use crate::TransitionGroup;
 use crate::parallel_map_reduce;
 
+use super::ExplorationSnapshot;
 use super::ExplorationStrategy;
 use super::Explored;
 use super::LearnedRelations;
@@ -29,7 +30,7 @@ use super::ReachabilityOptions;
 use super::remove_states_with_successor;
 
 /// Performs reachability with the breadth-first, chaining or fixpoint strategies, see
-/// [`super::reachability_with_callback`].
+/// [`super::reachability_with_snapshots`].
 pub(super) fn step_reachability<L, T, F>(
     storage: &L::Backend,
     lts: &L,
@@ -41,7 +42,7 @@ pub(super) fn step_reachability<L, T, F>(
 where
     L: SymbolicLPS + Sync,
     T: GroupLearner<L::Backend> + Sync,
-    F: FnMut(usize, &LddOf<L::Backend>) -> ControlFlow<()>,
+    F: FnMut(&ExplorationSnapshot<'_, L::Backend>) -> Result<ControlFlow<()>, MercError>,
 {
     let mut todo = lts.initial_state().clone();
     let mut states = lts.initial_state().clone();
@@ -70,6 +71,8 @@ where
         },
         10,
     );
+
+    let groups = || relations.groups(lts);
 
     timing.measure("reachability", || {
         while !storage.is_empty(&todo) {
@@ -103,7 +106,14 @@ where
 
             iteration += 1;
 
-            if on_iteration(iteration, &states).is_break() {
+            let snapshot = ExplorationSnapshot {
+                iteration,
+                states: &states,
+                frontier: &todo,
+                deadlocks: deadlocks.as_ref(),
+                groups: &groups,
+            };
+            if on_iteration(&snapshot)?.is_break() {
                 // The iteration that is stopped can also be the one that found nothing new.
                 complete = storage.is_empty(&todo);
                 break;

@@ -193,19 +193,13 @@ impl<'a, B: LddBackend, T: GroupLearner<B>> LearnedRelations<'a, B, T> {
     }
 
     /// Returns the groups of `lts` with the relations as they are now.
-    pub fn into_groups<L: SymbolicLPS<Backend = B>>(self, lts: &L) -> Vec<ExploredGroup<B>> {
-        let relations: Vec<B::Ldd> = match self.state {
-            State::Fixed(relations) => relations,
-            State::Learning { groups, .. } => groups.into_iter().map(|state| state.learned.into_inner().0).collect(),
-        };
-
+    pub fn groups<L: SymbolicLPS<Backend = B>>(&self, lts: &L) -> Vec<ExploredGroup<B>> {
         lts.transition_groups()
             .iter()
-            .zip(relations)
-            .zip(self.metas)
-            .map(|((group, relation), meta)| ExploredGroup {
-                relation,
-                meta,
+            .enumerate()
+            .map(|(i, group)| ExploredGroup {
+                relation: self.relation(i),
+                meta: self.metas[i].clone(),
                 read_indices: group.read_indices().to_vec(),
                 write_indices: group.write_indices().to_vec(),
                 action_label_index: group.action_label_index(),

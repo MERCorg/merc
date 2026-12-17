@@ -105,11 +105,41 @@ pub struct ReachabilityResult<B: LddBackend = LDDManagerRef> {
     pub groups: Vec<ExploredGroup<B>>,
 }
 
-/// What a strategy computes; [reachability_with_callback] adds the learned relations.
+/// What a strategy computes; [reachability_with_snapshots] adds the learned relations.
 struct Explored<B: LddBackend> {
     states: B::Ldd,
     deadlocks: Option<B::Ldd>,
     complete: bool,
+}
+
+/// The state of a run of [reachability_with_snapshots] after an iteration, passed to its callback.
+pub struct ExplorationSnapshot<'a, B: LddBackend = LDDManagerRef> {
+    /// The number of iterations completed, starting at one.
+    pub iteration: usize,
+
+    /// The states found so far.
+    pub states: &'a B::Ldd,
+
+    /// The states that will be expanded in the next iteration. When it is empty the exploration has
+    /// reached its fixpoint, and the exploration ends.
+    ///
+    /// Every iteration expands exactly the frontier, so these are the states whose outgoing
+    /// transitions are not all known yet, and all other states are expanded.
+    pub frontier: &'a B::Ldd,
+
+    /// The deadlocks among the expanded states, when [ReachabilityOptions::detect_deadlocks] is set.
+    pub deadlocks: Option<&'a B::Ldd>,
+
+    /// Returns the groups with their relations as learned so far.
+    groups: &'a dyn Fn() -> Vec<ExploredGroup<B>>,
+}
+
+impl<B: LddBackend> ExplorationSnapshot<'_, B> {
+    /// Returns the transition groups with the relations learned so far. A relation covers at least
+    /// every expanded state, i.e. every state outside [Self::frontier].
+    pub fn groups(&self) -> Vec<ExploredGroup<B>> {
+        (self.groups)()
+    }
 }
 
 /// Performs reachability analysis using the given initial state and transitions.
@@ -153,7 +183,7 @@ pub fn reachability_with_callback<L: SymbolicLPS + Sync, F: FnMut(usize, &LddOf<
     lts: &L,
     options: &ReachabilityOptions,
     timing: &Timing,
-    on_iteration: F,
+    mut on_iteration: F,
 ) -> Result<ReachabilityResult<L::Backend>, MercError> {
     if options.saturation_rounds.is_some() && options.strategy != ExplorationStrategy::Saturation {
         return Err(format!(
@@ -178,7 +208,9 @@ pub fn reachability_with_callback<L: SymbolicLPS + Sync, F: FnMut(usize, &LddOf<
         | ExplorationStrategy::Chaining
         | ExplorationStrategy::Fixpoint
         | ExplorationStrategy::FixpointChaining => {
-            step::step_reachability(storage, lts, &relations, options, timing, on_iteration)
+            step::step_reachability(storage, lts, &relations, options, timing, |snapshot| {
+                Ok(on_iteration(snapshot.iteration, snapshot.states))
+            })
         }
     }?;
 
@@ -186,7 +218,42 @@ pub fn reachability_with_callback<L: SymbolicLPS + Sync, F: FnMut(usize, &LddOf<
         states: explored.states,
         deadlocks: explored.deadlocks,
         complete: explored.complete,
-        groups: relations.into_groups(lts),
+        groups: relations.groups(lts),
+    })
+}
+
+/// Like [reachability_with_callback], but the callback sees an [ExplorationSnapshot] after every
+/// iteration, which includes the relations learned so far, and can fail.
+///
+/// The callback is also called after the iteration that reaches the fixpoint, with an empty
+/// [frontier](ExplorationSnapshot::frontier).
+///
+/// Saturation has no frontier, so [ExplorationStrategy::Saturation] and
+/// [ReachabilityOptions::saturation_rounds] are rejected.
+pub fn reachability_with_snapshots<L, F>(
+    storage: &L::Backend,
+    lts: &L,
+    options: &ReachabilityOptions,
+    timing: &Timing,
+    on_iteration: F,
+) -> Result<ReachabilityResult<L::Backend>, MercError>
+where
+    L: SymbolicLPS + Sync,
+    F: FnMut(&ExplorationSnapshot<'_, L::Backend>) -> Result<ControlFlow<()>, MercError>,
+{
+    if options.strategy == ExplorationStrategy::Saturation || options.saturation_rounds.is_some() {
+        return Err("reachability with snapshots does not support the saturation strategy".into());
+    }
+
+    let learner = lts.group_learner(storage);
+    let relations = LearnedRelations::new(storage, lts, learner.as_ref(), options.cached)?;
+    let explored = step::step_reachability(storage, lts, &relations, options, timing, on_iteration)?;
+
+    Ok(ReachabilityResult {
+        states: explored.states,
+        deadlocks: explored.deadlocks,
+        complete: explored.complete,
+        groups: relations.groups(lts),
     })
 }
 
