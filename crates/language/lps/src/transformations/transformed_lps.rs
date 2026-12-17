@@ -2,9 +2,8 @@ use itertools::Itertools;
 use merc_data::Mcrl2DataSpecification;
 use merc_equations::replace_constants_by_variables;
 use merc_equations::restore_constants;
-use merc_sabre::DataRewriter;
-use merc_sabre::RewriteSpecification;
-use merc_sabre::RewriterKind;
+use merc_rewriter::DataRewriter;
+use merc_rewriter::RewriterKind;
 use merc_sabre::utilities::VecSubstitution;
 use merc_utilities::MercError;
 
@@ -85,7 +84,7 @@ impl TransformedLps {
     /// Fails when `lps` has global variables, see
     /// [instantiate_global_variables](crate::transformations::instantiate_global_variables()),
     /// since these would otherwise end up in the states as distinct values. It also fails when the
-    /// data specification cannot be completed.
+    /// data specification cannot be completed, or when the selected rewriter cannot be built.
     pub fn new(lps: &LinearProcessSpecification, options: &PrepareOptions) -> Result<Self, MercError> {
         if !lps.global_variables.is_empty() {
             return Err(format!(
@@ -104,8 +103,7 @@ impl TransformedLps {
 
         let mut sigma = VecSubstitution::default();
         if options.prepare {
-            let specification = RewriteSpecification::from_data_specification(&data_specification);
-            let mut rewriter = DataRewriter::new(options.rewriter, &specification);
+            let mut rewriter = DataRewriter::new(options.rewriter, &data_specification)?;
 
             (lps, _) = one_point_rule_rewrite(lps, &mut rewriter);
             lps = simplify(lps);
