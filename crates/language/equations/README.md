@@ -18,7 +18,10 @@ equation, and `merc_pbes` for an `IndexedPbes`. The transformations are:
 - [eliminate_constant_parameters], which replaces the parameters that have the
   same value in every reachable instantiation;
 - [remove_unused_parameters], which removes the parameters that the observed
-  data does not depend on.
+  data does not depend on;
+- [replace_constants_by_variables], which replaces closed data expressions by
+  variables with a fixed value, so that they are rewritten only once, and its
+  inverse [restore_constants].
 
 ## Usage
 

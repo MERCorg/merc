@@ -1366,7 +1366,9 @@ version = "3.0.0"
 dependencies = [
  "ahash",
  "log",
+ "merc_aterm",
  "merc_data",
+ "merc_enumerate",
  "merc_sabre",
  "merc_utilities",
 ]
@@ -1467,6 +1469,7 @@ dependencies = [
  "rayon",
  "tempfile",
  "test-case",
+ "thiserror",
 ]
 
 [[package]]

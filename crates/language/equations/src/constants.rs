@@ -1,51 +1,103 @@
 use std::collections::HashMap;
 
+use log::info;
+use merc_aterm::ATerm;
+use merc_aterm::ApplyContext;
+use merc_aterm::apply_with;
+use merc_aterm::storage::THREAD_TERM_POOL;
 use merc_data::DataApplication;
 use merc_data::DataExpression;
 use merc_data::DataVariable;
 use merc_data::is_closed;
 use merc_data::is_data_application;
 use merc_enumerate::FreshVariableGenerator;
-use merc_sabre::DataRewriter;
 use merc_sabre::RewriteEngine;
 use merc_sabre::utilities::VecSubstitution;
 
-use crate::LinearProcessSpecification;
-use crate::transformations::map_summand::map_action_summand;
-use crate::transformations::map_summand::map_deadlock_summand;
+use crate::EquationIndex;
+use crate::ParameterisedSystem;
 
-/// Replaces every maximal closed application in the summands by a variable that does not occur in
-/// `lps` yet, returning the normal forms of these variables.
-pub fn replace_constants_by_variables(
-    mut lps: LinearProcessSpecification,
-    rewriter: &mut DataRewriter,
-) -> (LinearProcessSpecification, VecSubstitution) {
+/// Replaces every maximal closed application in the right-hand sides of `system` by a variable, so
+/// that it is rewritten once instead of every time that a right-hand side is evaluated. Returns the
+/// substitution that maps these variables to the normal forms of the applications. The initial
+/// instantiation is left as it is, and so are the applications inside a binder or where clause of a
+/// data expression.
+///
+/// The variables occur free in the result, which therefore only has a meaning together with the
+/// substitution.
+///
+/// # Preconditions
+///
+/// - `names` contains the name of every variable that occurs in `system`, free or bound.
+/// - `rewriter` supports every closed data expression of `system`, and terminates on it. A closed
+///   expression is also rewritten when evaluating `system` never reaches it.
+///
+/// # Postconditions
+///
+/// - The variables of the substitution are distinct, and their names are not in `names`.
+/// - The values of the substitution are closed and in normal form.
+/// - [restore_constants] gives `system` again, with these closed applications in normal form.
+pub fn replace_constants_by_variables<S, R, I>(system: &mut S, names: I, rewriter: &mut R) -> VecSubstitution
+where
+    S: ParameterisedSystem,
+    R: RewriteEngine,
+    I: IntoIterator<Item = String>,
+{
     let mut replacer = ConstantReplacer {
         rewriter,
-        generator: FreshVariableGenerator::new("@rewr_var", lps.variable_names()),
+        generator: FreshVariableGenerator::new("@rewr_var", names),
         substitutions: HashMap::new(),
         assignments: VecSubstitution::default(),
         replaced: HashMap::new(),
     };
-
-    for summand in &mut lps.action_summands {
-        map_action_summand(summand, |_, expression| replacer.replace(expression));
-    }
-    for summand in &mut lps.deadlock_summands {
-        map_deadlock_summand(summand, |_, expression| replacer.replace(expression));
+    for equation in 0..system.num_equations() {
+        system.map_data(EquationIndex::new(equation), &mut |_, expression| {
+            replacer.replace(expression)
+        });
     }
 
-    let assignments = replacer.assignments;
-    (lps, assignments)
+    info!("Replaced {} constant(s) by variables", replacer.assignments.len());
+    replacer.assignments
+}
+
+/// Replaces the variables of `sigma` in the right-hand sides of `system` by their values, which is
+/// the inverse of [replace_constants_by_variables].
+///
+/// # Preconditions
+///
+/// - The values of `sigma` are closed, so no binder captures a variable in them.
+/// - No parameter of `system` and no binder in it binds a variable of `sigma`.
+pub fn restore_constants<S: ParameterisedSystem>(system: &mut S, sigma: &VecSubstitution) {
+    if sigma.is_empty() {
+        return;
+    }
+
+    // Since no variable of `sigma` is bound or captured, it can be replaced in every term.
+    let values: HashMap<ATerm, ATerm> = sigma
+        .iter()
+        .map(|(variable, value)| (variable.clone().into(), value.clone().into()))
+        .collect();
+    let mut context = ApplyContext::new();
+    for equation in 0..system.num_equations() {
+        system.map_data(EquationIndex::new(equation), &mut |_, expression| {
+            THREAD_TERM_POOL
+                .with(|tp| {
+                    apply_with(&mut context, tp, &expression.clone().into(), &|_, term| {
+                        values.get(term).cloned()
+                    })
+                })
+                .into()
+        });
+    }
 }
 
 /// Replaces maximal closed applications by variables.
-struct ConstantReplacer<'a> {
-    rewriter: &'a mut DataRewriter,
+struct ConstantReplacer<'a, R> {
+    rewriter: &'a mut R,
     generator: FreshVariableGenerator,
     substitutions: HashMap<DataExpression, DataVariable>,
     assignments: VecSubstitution,
-    /// The subexpressions seen so far, which the summands share.
+    /// The subexpressions seen so far, which the right-hand sides share.
     replaced: HashMap<DataExpression, Replaced>,
 }
 
@@ -57,7 +109,7 @@ enum Replaced {
     Open(DataExpression),
 }
 
-impl ConstantReplacer<'_> {
+impl<R: RewriteEngine> ConstantReplacer<'_, R> {
     /// Replaces the maximal closed applications in `expression`, which are those whose
     /// enclosing application is open. The head of an application is kept as it is.
     fn replace(&mut self, expression: &DataExpression) -> DataExpression {
