@@ -16,6 +16,7 @@ use merc_data::SortExpression;
 use merc_explore::ExplorationStrategy;
 use merc_lowering::lower_data_specification;
 use merc_pbes::AppliedPbesTransformation;
+use merc_pbes::EXPLICIT_PBES_PREPROCESSING;
 use merc_pbes::FixpointSymbol;
 use merc_pbes::Pbes;
 use merc_pbes::PbesEquation;
@@ -23,7 +24,6 @@ use merc_pbes::PbesExpression;
 use merc_pbes::PbesGame;
 use merc_pbes::PbesTransformation;
 use merc_pbes::PbesVertexLabel;
-use merc_pbes::PrepareOptions;
 use merc_pbes::PropositionalVariable;
 use merc_pbes::PropositionalVariableInstantiation;
 use merc_pbes::TransformedPbes;
@@ -32,6 +32,8 @@ use merc_pbes::quantifiers_inside;
 use merc_pbes::read_pbes;
 use merc_pbes::simplify_pbes;
 use merc_pbes::write_pbes;
+use merc_rewriter::InnerDataRewriter;
+use merc_rewriter::RewriterKind;
 use merc_syntax::Quantifier;
 use merc_syntax::SourceMap;
 use merc_syntax::UntypedDataSpecification;
@@ -54,18 +56,29 @@ fn explore(pbes: &Pbes) -> Result<PbesGame, MercError> {
 fn explore_with(pbes: &Pbes, prepare: bool) -> Result<PbesGame, MercError> {
     explore_pbes(
         pbes,
-        &if prepare { PrepareOptions::default() } else { only(&[]) },
+        &rewriter(pbes),
+        if prepare { EXPLICIT_PBES_PREPROCESSING } else { &[] },
         None,
         ExplorationStrategy::Bfs,
         &Timing::new(),
     )
 }
 
-/// The options with which only the given `transformations` are applied.
-fn only(transformations: &[PbesTransformation]) -> PrepareOptions {
-    PrepareOptions {
-        transformations: transformations.to_vec(),
-    }
+/// A rewriter for the data expressions of `pbes`.
+fn rewriter(pbes: &Pbes) -> InnerDataRewriter {
+    InnerDataRewriter::new(RewriterKind::default(), &pbes.data_specification).unwrap()
+}
+
+/// As [Pbes::new], with the data specification completed as a reader does.
+fn complete_pbes(
+    data_specification: Mcrl2DataSpecification,
+    global_variables: Vec<DataVariable>,
+    equations: Vec<PbesEquation>,
+    initial_state: PropositionalVariableInstantiation,
+) -> Pbes {
+    let mut pbes = Pbes::new(data_specification, global_variables, equations, initial_state);
+    pbes.data_specification = pbes.complete_data_specification().unwrap();
+    pbes
 }
 
 /// The winner of the initial vertex of `game`.
@@ -170,7 +183,7 @@ fn example(sigma: FixpointSymbol) -> Pbes {
     );
 
     let initial = PropositionalVariableInstantiation::new("X", &[mapping(&data, "one").into()]);
-    Pbes::new(
+    complete_pbes(
         data,
         Vec::new(),
         vec![
@@ -219,7 +232,7 @@ fn test_unused_quantified_variable_is_removed() {
     let n = nat("n");
     let m = nat("m");
     let guard = apply(&data, "guard", &[mapping(&data, "one").into(), n.clone().into()]);
-    let pbes = Pbes::new(
+    let pbes = complete_pbes(
         data,
         Vec::new(),
         vec![PbesEquation::new(
@@ -241,7 +254,7 @@ fn test_alternation() {
         (FixpointSymbol::Nu, FixpointSymbol::Mu, Player::Even),
         (FixpointSymbol::Mu, FixpointSymbol::Nu, Player::Odd),
     ] {
-        let pbes = Pbes::new(
+        let pbes = complete_pbes(
             Mcrl2DataSpecification::default(),
             Vec::new(),
             vec![
@@ -274,7 +287,7 @@ fn test_one_point_rule() {
         std::slice::from_ref(&e),
         &PbesExpression::and(&is_d.clone().into(), &instantiation("Y", &[e.clone().into()])),
     );
-    let pbes = Pbes::new(
+    let pbes = complete_pbes(
         data,
         Vec::new(),
         vec![
@@ -317,7 +330,7 @@ fn test_constants_are_replaced_and_put_back() {
         &apply(&data, "is_three", &[s.clone().into()]).into(),
         &PbesExpression::exists(&[n], &body),
     );
-    let pbes = Pbes::new(
+    let pbes = complete_pbes(
         data,
         Vec::new(),
         vec![PbesEquation::new(
@@ -328,7 +341,7 @@ fn test_constants_are_replaced_and_put_back() {
         PropositionalVariableInstantiation::new("X", &[one]),
     );
 
-    let transformed = TransformedPbes::new(&pbes, &PrepareOptions::default()).unwrap();
+    let transformed = TransformedPbes::new(&pbes, &rewriter(&pbes), EXPLICIT_PBES_PREPROCESSING).unwrap();
     assert_eq!(transformed.sigma().len(), 1);
     transformed
         .pbes()
@@ -360,7 +373,7 @@ fn test_transformations_are_recorded() {
         &DataExpression::equal(&boolean, &b.clone().into(), &g.clone().into()).into(),
         &instantiation("X", &[constant]),
     );
-    let pbes = Pbes::new(
+    let pbes = complete_pbes(
         Mcrl2DataSpecification::default(),
         vec![g.clone()],
         vec![PbesEquation::new(
@@ -379,7 +392,8 @@ fn test_transformations_are_recorded() {
         PbesTransformation::OrderQuantifiedVariables,
         PbesTransformation::ReplaceConstantsByVariables,
     ];
-    let transformed = TransformedPbes::new(&pbes, &only(&list)).unwrap();
+    let rewriter = rewriter(&pbes);
+    let transformed = TransformedPbes::new(&pbes, &rewriter, &list).unwrap();
     let applied = transformed.transformations();
     assert_eq!(applied.iter().map(|applied| applied.kind()).collect::<Vec<_>>(), list);
     let AppliedPbesTransformation::InstantiateGlobalVariables { assignments } = &applied[0] else {
@@ -389,7 +403,7 @@ fn test_transformations_are_recorded() {
     assert!(!transformed.sigma().is_empty());
 
     list.push(PbesTransformation::Simplify);
-    let error = TransformedPbes::new(&pbes, &only(&list))
+    let error = TransformedPbes::new(&pbes, &rewriter, &list)
         .err()
         .expect("the order is wrong");
     assert!(
@@ -404,7 +418,7 @@ fn test_transformations_are_recorded() {
 #[cfg_attr(not(debug_assertions), ignore)] // This is only checked in debug builds.
 fn test_ill_typed_pbes_is_rejected() {
     let undeclared = DataExpression::from(DataVariable::with_sort("b", SortExpression::bool().copy()));
-    let pbes = Pbes::new(
+    let pbes = complete_pbes(
         Mcrl2DataSpecification::default(),
         Vec::new(),
         vec![PbesEquation::new(
@@ -430,7 +444,8 @@ fn test_ill_typed_pbes_is_rejected() {
 /// `nu X(e: E) = exists g: E . val(g == e) && Y(g)` with `nu Y(l: List(Bool)) = val(is_empty(l))` and
 /// `init X(none)`, where `E` is an alias of `List(Bool)`, `none: E` is the empty list, and
 /// `is_empty` takes an `E`. The PBES mixes the alias with its definition, also between an
-/// instantiation and its declaration, and is accepted by the reader and by the explorer.
+/// instantiation and its declaration. Once its sorts are normalised, which the reader does, it is well
+/// typed and can be explored.
 #[test]
 #[cfg_attr(miri, ignore)] // Rewriting is too slow under miri
 fn test_sort_alias_is_normalised() {
@@ -499,11 +514,23 @@ fn test_sort_alias_is_normalised() {
     }
 
     // Without the one-point rule, the lists that are equal to `e` would have to be enumerated.
-    for pbes in [&pbes, &read] {
-        let game = explore_with(pbes, true).unwrap();
-        assert_eq!(solve(&game), Player::Even);
-        assert_eq!(instantiations(&game).len(), 2, "X([]) and Y([])");
-    }
+    let game = explore_with(&read, true).unwrap();
+    assert_eq!(solve(&game), Player::Even);
+    assert_eq!(instantiations(&game).len(), 2, "X([]) and Y([])");
+
+    // A reader completes the data specification again, so only the user defined part is written.
+    let stored = read.data_specification.user_defined();
+    assert_eq!(stored.mappings().len(), pbes.data_specification.mappings().len());
+    assert_eq!(stored.equations().len(), pbes.data_specification.equations().len());
+    assert!(read.data_specification.equations().len() > stored.equations().len());
+    let mut again = Vec::new();
+    write_pbes(&read, &mut again).unwrap();
+    let again = read_pbes(&again[..]).unwrap();
+    assert_eq!(again.to_string(), read.to_string());
+    assert_eq!(
+        again.data_specification.equations(),
+        read.data_specification.equations()
+    );
 }
 
 /// `mu X(b: Bool) = exists b: Bool . b && Y(b)` with `nu Y(b: Bool) = b` and `init X(false)`: the
@@ -516,7 +543,7 @@ fn test_shadowing_pbes_is_read_and_explored() {
     let value = DataExpression::from(b.clone());
     let body = PbesExpression::and(&value.clone().into(), &instantiation("Y", std::slice::from_ref(&value)));
     let variables = [b];
-    let pbes = Pbes::new(
+    let pbes = complete_pbes(
         Mcrl2DataSpecification::default(),
         Vec::new(),
         vec![
@@ -569,7 +596,7 @@ fn test_order_of_quantified_variables_does_not_matter() {
 
     let labels = |variables: [DataVariable; 2]| {
         let body = instantiation("Y", &parameters.clone().map(DataExpression::from));
-        let pbes = Pbes::new(
+        let pbes = complete_pbes(
             data.clone(),
             Vec::new(),
             vec![
@@ -626,7 +653,7 @@ fn test_one_point_rule_with_dependent_value() {
             ),
         };
         let is_two = apply(&data, "is_two", &[m.clone().into()]);
-        let pbes = Pbes::new(
+        let pbes = complete_pbes(
             data,
             Vec::new(),
             vec![
@@ -672,7 +699,7 @@ fn test_nested_quantifiers_are_enumerated_together() {
     let body = PbesExpression::and(&apply(&data, "bounded", &values).into(), &instantiation("Y", &values));
     let x = PbesExpression::exists(&variables[..1], &PbesExpression::exists(&variables[1..], &body));
     let is_two = apply(&data, "is_two", &values[..1]);
-    let pbes = Pbes::new(
+    let pbes = complete_pbes(
         data,
         Vec::new(),
         vec![
@@ -711,7 +738,7 @@ fn test_unsupported_pbes_is_rejected() {
         )
     };
     let pbes = |global_variables: Vec<DataVariable>, equations: Vec<PbesEquation>| {
-        Pbes::new(
+        complete_pbes(
             Mcrl2DataSpecification::default(),
             global_variables,
             equations,

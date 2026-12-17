@@ -1537,6 +1537,7 @@ dependencies = [
  "merc_io",
  "merc_lowering",
  "merc_macros",
+ "merc_rewriter",
  "merc_sabre",
  "merc_syntax",
  "merc_typecheck",

@@ -6,6 +6,7 @@ use merc_data::DataExpression;
 use merc_data::DataVariable;
 use merc_lts::LtsAction;
 use merc_lts::LtsMultiAction;
+use merc_rewriter::InnerDataRewriter;
 use merc_symbolic::LddBackend;
 use merc_symbolic::OxiddBackend;
 use merc_symbolic::ReachabilityOptions;
@@ -22,7 +23,7 @@ use merc_utilities::Timing;
 
 use crate::explore_explicit::ExplicitLinearProcessSpecification;
 use crate::linear_process::LinearProcessSpecification;
-use crate::transformations::PrepareOptions;
+use crate::transformations::LpsTransformation;
 
 /// Explore the linear process specification using symbolic reachability.
 ///
@@ -33,8 +34,8 @@ use crate::transformations::PrepareOptions;
 /// the transition groups and in which order their parameters are stored,
 /// mirroring the `--groups` and `--reorder` options of mCRL2's `lpsreach`.
 ///
-/// The LPS is prepared as `prepare` says, see [`ExplicitLinearProcessSpecification::new`] for its
-/// requirements.
+/// The `transformations` are applied to the LPS first, and `rewriter` evaluates its data expressions,
+/// see [`ExplicitLinearProcessSpecification::new`] for the requirements on both.
 ///
 /// This only reports the reachable state (and, when requested, deadlock)
 /// count; it does not retain the transition relation or action labels
@@ -46,16 +47,18 @@ use crate::transformations::PrepareOptions;
 /// `on_iteration` is called after every iteration of the exploration with the number of iterations that
 /// have completed and the states found so far, and stops the exploration early by returning
 /// [`ControlFlow::Break`], see [`merc_symbolic::reachability_with_callback`].
+#[allow(clippy::too_many_arguments)]
 pub fn explore_lps_symbolic<B: LddBackend, F: FnMut(usize, &B::Ldd) -> ControlFlow<()>>(
     storage: &B,
     lps: &LinearProcessSpecification,
-    prepare: &PrepareOptions,
+    rewriter: &InnerDataRewriter,
+    transformations: &[LpsTransformation],
     encoding: &SymbolicLpsOptions,
     options: &ReachabilityOptions,
     timing: &Timing,
     on_iteration: F,
 ) -> Result<ReachabilityResult<B>, MercError> {
-    let lps = ExplicitLinearProcessSpecification::new(lps, prepare)?;
+    let lps = ExplicitLinearProcessSpecification::new(lps, rewriter, transformations)?;
     let symbolic = SymbolicLps::with_options(storage, lps, encoding)?;
     debug!("{symbolic:?}");
 
@@ -70,16 +73,18 @@ pub fn explore_lps_symbolic<B: LddBackend, F: FnMut(usize, &B::Ldd) -> ControlFl
 /// `on_iteration` is called after every iteration of the exploration with the number of iterations that
 /// have completed and the states found so far, and stops the exploration early by returning
 /// [`ControlFlow::Break`], see [`merc_symbolic::reachability_with_callback`].
+#[allow(clippy::too_many_arguments)]
 pub fn explore_lps_symbolic_to_sym<B: LddBackend, F: FnMut(usize, &B::Ldd) -> ControlFlow<()>>(
     storage: &B,
     lps: &LinearProcessSpecification,
-    prepare: &PrepareOptions,
+    rewriter: &InnerDataRewriter,
+    transformations: &[LpsTransformation],
     encoding: &SymbolicLpsOptions,
     options: &ReachabilityOptions,
     timing: &Timing,
     on_iteration: F,
 ) -> Result<ExploredSymbolicLts<B>, MercError> {
-    let lps = ExplicitLinearProcessSpecification::new(lps, prepare)?;
+    let lps = ExplicitLinearProcessSpecification::new(lps, rewriter, transformations)?;
     let symbolic = SymbolicLps::with_options(storage, lps, encoding)?;
     debug!("{symbolic:?}");
 
@@ -90,7 +95,7 @@ pub fn explore_lps_symbolic_to_sym<B: LddBackend, F: FnMut(usize, &B::Ldd) -> Co
 
     // The data specification never changes during exploration, so it is only
     // converted once here rather than tracked incrementally.
-    let data_specification = inner.user_data_specification().clone();
+    let data_specification = inner.transformed().lps().data_specification.clone();
 
     // The process parameters in the order of the diagram levels.
     let process_parameters = permuted.permute(inner.parameters());

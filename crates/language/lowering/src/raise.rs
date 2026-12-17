@@ -67,7 +67,7 @@ impl fmt::Display for Pretty<'_> {
     }
 }
 
-/// Displays a lowered data specification as specification text, with its sorts, expressions and
+/// Displays the user defined part of a lowered data specification as specification text, with its sorts, expressions and
 /// equations raised as by [raise_sort] and [Pretty]. Every equation is preceded by the `var`
 /// section that declares its variables, shared by consecutive equations over the same variables.
 ///
@@ -76,7 +76,7 @@ pub struct PrettyDataSpecification<'a>(pub &'a Mcrl2DataSpecification);
 
 impl fmt::Display for PrettyDataSpecification<'_> {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        let data = self.0;
+        let data = self.0.user_defined();
         if !data.sorts().is_empty() || !data.aliases().is_empty() {
             writeln!(f, "sort")?;
             for sort in data.sorts() {

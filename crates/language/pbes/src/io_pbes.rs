@@ -23,16 +23,23 @@ use crate::is_pbes_expression;
 use crate::is_propositional_variable;
 use crate::is_propositional_variable_instantiation;
 
-/// Reads a PBES in the binary `.pbes` format of the mCRL2 toolset, normalises its sorts and
-/// checks that it is well typed; see [Pbes::normalise_sorts] and [Pbes::check_well_typed].
+/// Reads a PBES in the binary `.pbes` format of the mCRL2 toolset, and checks that it is well
+/// typed, see [Pbes::check_well_typed]. Its sorts are normalised and its data specification is
+/// complete, see [Pbes].
+///
+/// # Errors
+///
+/// Fails when the stream is not a well-formed PBES, when the PBES is not well typed, and when its data
+/// specification cannot be completed, see [Pbes::complete_data_specification].
 pub fn read_pbes<R: Read>(reader: R) -> Result<Pbes, MercError> {
     let mut reader = BinaryATermReader::new(BufReader::new(reader))?;
-    let pbes = Pbes::read(&mut reader)?.normalise_sorts();
+    let pbes = Pbes::read(&mut reader)?;
     pbes.check_well_typed()?;
     Ok(pbes)
 }
 
-/// Writes a PBES in the binary `.pbes` format of the mCRL2 toolset.
+/// Writes a PBES in the binary `.pbes` format of the mCRL2 toolset, which stores only the user defined
+/// part of its data specification.
 pub fn write_pbes<W: Write>(pbes: &Pbes, writer: W) -> Result<(), MercError> {
     let mut writer = BinaryATermWriter::new(BufWriter::new(writer))?;
     pbes.write(&mut writer)?;
@@ -43,6 +50,9 @@ pub fn write_pbes<W: Write>(pbes: &Pbes, writer: W) -> Result<(), MercError> {
 /// equations and the initial state. Each equation is written as three
 /// consecutive terms instead of one, so the equations are a count followed by
 /// these triples.
+///
+/// The sorts are normalised when reading, so the aliases in a file that is read and written again are
+/// replaced by their definitions.
 impl ATermStreamable for Pbes {
     fn write<W: ATermWrite>(&self, writer: &mut W) -> Result<(), MercError> {
         writer.write_aterm(&pbes_marker())?;
@@ -98,12 +108,9 @@ impl ATermStreamable for Pbes {
             "propositional variable instantiation",
         )?;
 
-        Ok(Pbes::new(
-            data_specification,
-            global_variables,
-            equations,
-            initial_state,
-        ))
+        let mut pbes = Pbes::new(data_specification, global_variables, equations, initial_state).normalise_sorts();
+        pbes.data_specification = pbes.complete_data_specification()?;
+        Ok(pbes)
     }
 }
 

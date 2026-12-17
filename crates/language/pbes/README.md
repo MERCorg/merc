@@ -27,9 +27,11 @@ let pbes = PbesSpecification::from_untyped(untyped).unwrap();
 assert_eq!(pbes.equations().len(), 1);
 ```
 
-A PBES in mCRL2's binary format can be read with `read_pbes`, which also checks
-that it is well typed. It can then be converted into SRF, in which every
-equation is a disjunction (or conjunction) of summands of the shape
+A PBES in mCRL2's binary format can be read with `read_pbes`, which also
+normalises its sorts, adds the system defined part of its data specification,
+and checks that it is well typed. A `Pbes` that is built in memory is assumed to
+be normalised and complete as well. It can then be converted into SRF, in which
+every equation is a disjunction (or conjunction) of summands of the shape
 `exists e. c && X(f)`.
 
 ```rust,no_run

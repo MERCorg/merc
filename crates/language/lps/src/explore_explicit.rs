@@ -19,7 +19,6 @@ use merc_aterm::Term;
 use merc_aterm::structural_cmp;
 use merc_data::DataExpression;
 use merc_data::DataVariable;
-use merc_data::Mcrl2DataSpecification;
 use merc_data::is_bool_literal;
 use merc_data::is_undefined_real;
 use merc_data::mark_occurrences;
@@ -55,7 +54,6 @@ use merc_sabre::Rewriter;
 use merc_sabre::utilities::SliceSubstitution;
 use merc_sabre::utilities::VecSubstitution;
 use merc_unsafety::ConcurrentIndexedSet;
-use merc_unsafety::NoCloneArc;
 use merc_utilities::MercError;
 use merc_utilities::ShardedCounter;
 use merc_utilities::Timing;
@@ -64,7 +62,7 @@ use crate::ActionSummand;
 use crate::LinearProcessSpecification;
 use crate::cfg_lps::CfgLinearProcessSpecification;
 use crate::io_lps::action_label_term;
-use crate::transformations::PrepareOptions;
+use crate::transformations::LpsTransformation;
 use crate::transformations::TransformedLps;
 
 /// Periodic progress reporter for LPS exploration, printing the number of
@@ -81,17 +79,19 @@ pub fn lps_progress() -> TimeProgress<(usize, usize)> {
 /// Explore the linear process specification explicitly, forwarding the
 /// discovered transitions to `builder`.
 ///
-/// The LPS is prepared as `prepare` says, see [`ExplicitLinearProcessSpecification::new`] for its
-/// requirements.
+/// The `transformations` are applied to the LPS first, and `rewriter` evaluates its data expressions,
+/// see [`ExplicitLinearProcessSpecification::new`] for the requirements on both.
 ///
 /// When `control_flow` is set, a [`ControlFlowGraph`](crate::ControlFlowGraph)
 /// is layered on top of the explicit LPS to prune summands whose control flow
 /// guard cannot hold in the current state (see [`CfgLinearProcessSpecification`]).
 /// The pruning never changes the explored transition system.
+#[allow(clippy::too_many_arguments)]
 pub fn explore_lps_explicit<B>(
     builder: &mut B,
     lps: &LinearProcessSpecification,
-    prepare: &PrepareOptions,
+    rewriter: &InnerDataRewriter,
+    transformations: &[LpsTransformation],
     caching: CachingStrategy,
     strategy: ExplorationStrategy,
     control_flow: bool,
@@ -101,7 +101,7 @@ where
     B: LtsBuilder<LpsMultiActionLabel>,
 {
     if control_flow {
-        let lps = CfgLinearProcessSpecification::new(lps, prepare)?;
+        let lps = CfgLinearProcessSpecification::new(lps, rewriter, transformations)?;
         info!(
             "Control flow analysis identified {} control flow parameter(s)",
             lps.control_flow_parameters().len()
@@ -110,7 +110,7 @@ where
         debug!("{}", lps.metrics());
         result
     } else {
-        let lps = ExplicitLinearProcessSpecification::new(lps, prepare)?;
+        let lps = ExplicitLinearProcessSpecification::new(lps, rewriter, transformations)?;
         debug!("{lps:?}");
         explore_lps_explicit_impl(builder, &lps, caching, strategy, timing)
     }
@@ -119,7 +119,7 @@ where
 /// Shared exploration driver over any explicit-state [`LPS`] view producing
 /// multi-action labels, used by both the plain explicit explorer and the
 /// control-flow-pruning variant.
-fn explore_lps_explicit_impl<B, L>(
+fn explore_lps_explicit_impl<'r, B, L>(
     builder: &mut B,
     lps: &L,
     caching: CachingStrategy,
@@ -128,7 +128,7 @@ fn explore_lps_explicit_impl<B, L>(
 ) -> Result<B::LTS, MercError>
 where
     B: LtsBuilder<LpsMultiActionLabel>,
-    L: LPS<Value = usize, Label = LpsMultiActionLabel, StateInfo = (), Summand = ExplicitSummand>,
+    L: LPS<Value = usize, Label = LpsMultiActionLabel, StateInfo = (), Summand = ExplicitSummand<'r>>,
 {
     // Only layer the enumeration cache on top of the LPS when a caching strategy
     // is actually requested; otherwise explore the bare LPS directly.
@@ -204,12 +204,14 @@ where
 /// `threads` worker threads, streaming the discovered transitions into
 /// `builder`.
 ///
-/// As for [`explore_lps_explicit`], the LPS is prepared as `prepare` says.
+/// The `rewriter` and `transformations` are as for [`explore_lps_explicit`]; the threads share the
+/// rewriter.
 #[allow(clippy::too_many_arguments)]
 pub fn explore_lps_explicit_parallel<B>(
     builder: &mut B,
     lps: &LinearProcessSpecification,
-    prepare: &PrepareOptions,
+    rewriter: &InnerDataRewriter,
+    transformations: &[LpsTransformation],
     caching: CachingStrategy,
     threads: usize,
     control_flow: bool,
@@ -220,7 +222,7 @@ where
     B: ConcurrentLtsBuilder<LpsMultiActionLabel>,
 {
     if control_flow {
-        let lps = CfgLinearProcessSpecification::new(lps, prepare)?;
+        let lps = CfgLinearProcessSpecification::new(lps, rewriter, transformations)?;
         info!(
             "Control flow analysis identified {} control flow parameter(s)",
             lps.control_flow_parameters().len()
@@ -229,7 +231,7 @@ where
         debug!("{}", lps.metrics());
         result
     } else {
-        let lps = ExplicitLinearProcessSpecification::new(lps, prepare)?;
+        let lps = ExplicitLinearProcessSpecification::new(lps, rewriter, transformations)?;
         explore_lps_explicit_parallel_impl(builder, &lps, caching, threads, pinned, timing)
     }
 }
@@ -237,7 +239,7 @@ where
 /// Shared parallel exploration driver over any explicit-state [`LPS`] view,
 /// used by both the plain explicit explorer and the control-flow-pruning
 /// variant.
-fn explore_lps_explicit_parallel_impl<B, L>(
+fn explore_lps_explicit_parallel_impl<'r, B, L>(
     builder: &mut B,
     lps: &L,
     caching: CachingStrategy,
@@ -247,7 +249,7 @@ fn explore_lps_explicit_parallel_impl<B, L>(
 ) -> Result<B::LTS, MercError>
 where
     B: ConcurrentLtsBuilder<LpsMultiActionLabel>,
-    L: LPS<Value = usize, Label = LpsMultiActionLabel, StateInfo = (), Summand = ExplicitSummand> + Sync,
+    L: LPS<Value = usize, Label = LpsMultiActionLabel, StateInfo = (), Summand = ExplicitSummand<'r>> + Sync,
 {
     let pool = configure_rayon_thread_pool(threads, pinned)?;
 
@@ -442,23 +444,26 @@ type ValueTable = ProtectedSend<ConcurrentIndexedSet<ATermRef<'static>>>;
 /// State vectors are indices into a shared table of the parameter values in normal form. The view
 /// is `Sync`: the worker threads read (and clone) its terms, and only the value table is shared
 /// mutable state.
-pub struct ExplicitLinearProcessSpecification {
+pub struct ExplicitLinearProcessSpecification<'r> {
     lps: TransformedLps,
-    /// Shared with the summands and by the worker threads, which each have a context for it.
-    rewriter: NoCloneArc<InnerDataRewriter>,
-    summands: Vec<ExplicitSummand>,
+    /// Shared by the worker threads, which each have a context for it.
+    rewriter: &'r InnerDataRewriter,
+    summands: Vec<ExplicitSummand<'r>>,
     values: Arc<ValueTable>,
     initial_state: Vec<usize>,
 }
 
-impl ExplicitLinearProcessSpecification {
-    /// Prepares `lps` for exploration as `options` says, see [TransformedLps::new] for what that
-    /// changes, and for the requirements on `lps` and the errors. It also fails when the selected
-    /// rewriter cannot be built.
-    pub fn new(lps: &LinearProcessSpecification, options: &PrepareOptions) -> Result<Self, MercError> {
-        let lps = TransformedLps::new(lps, options)?;
+impl<'r> ExplicitLinearProcessSpecification<'r> {
+    /// Prepares `lps` for exploration by applying `transformations`, see [TransformedLps::new] for
+    /// what that changes, for the requirements on `lps` and `rewriter`, and for the errors. The
+    /// `rewriter` evaluates the data expressions, also during the exploration.
+    pub fn new(
+        lps: &LinearProcessSpecification,
+        rewriter: &'r InnerDataRewriter,
+        transformations: &[LpsTransformation],
+    ) -> Result<Self, MercError> {
+        let lps = TransformedLps::new(lps, rewriter, transformations)?;
         let values = Arc::new(ValueTable::default());
-        let mut rewriter = NoCloneArc::new(InnerDataRewriter::new(options.rewriter, lps.data_specification())?);
         let summands = lps
             .lps()
             .action_summands
@@ -471,7 +476,7 @@ impl ExplicitLinearProcessSpecification {
                     &lps.lps().process_parameters,
                     lps.sigma(),
                     values.clone(),
-                    rewriter.share(),
+                    rewriter,
                 )
             })
             .collect();
@@ -503,12 +508,6 @@ impl ExplicitLinearProcessSpecification {
     /// The process parameter variables in declaration order.
     pub fn parameters(&self) -> &[DataVariable] {
         &self.lps.lps().process_parameters
-    }
-
-    /// The user defined part of the data specification, which is the part an exploration result
-    /// stores since the rest can be generated from it.
-    pub fn user_data_specification(&self) -> &Mcrl2DataSpecification {
-        &self.lps.lps().data_specification
     }
 
     /// The value interned at `index`.
@@ -581,7 +580,7 @@ pub struct ExplicitContext {
 }
 
 /// A single summand of the LPS, prepared for explicit enumeration.
-pub struct ExplicitSummand {
+pub struct ExplicitSummand<'r> {
     index: usize,
     read_indices: Vec<usize>,
     write_indices: Vec<usize>,
@@ -598,17 +597,17 @@ pub struct ExplicitSummand {
     actions: Vec<(MCRL2ActionLabel, Vec<DataExpression>)>,
     time: Option<DataExpression>,
     values: Arc<ValueTable>,
-    rewriter: NoCloneArc<InnerDataRewriter>,
+    rewriter: &'r InnerDataRewriter,
 }
 
-impl ExplicitSummand {
+impl<'r> ExplicitSummand<'r> {
     fn new(
         index: usize,
         summand: &ActionSummand,
         parameters: &[DataVariable],
         constants: &VecSubstitution,
         values: Arc<ValueTable>,
-        rewriter: NoCloneArc<InnerDataRewriter>,
+        rewriter: &'r InnerDataRewriter,
     ) -> Self {
         debug_assert!(
             summand
@@ -697,11 +696,11 @@ impl ExplicitSummand {
     }
 }
 
-impl LPS for ExplicitLinearProcessSpecification {
+impl<'r> LPS for ExplicitLinearProcessSpecification<'r> {
     type Value = usize;
     type Label = LpsMultiActionLabel;
     type StateInfo = ();
-    type Summand = ExplicitSummand;
+    type Summand = ExplicitSummand<'r>;
 
     fn initial_state(&self) -> Vec<usize> {
         self.initial_state.clone()
@@ -732,7 +731,7 @@ impl LPS for ExplicitLinearProcessSpecification {
 /// Rewrites the effects of `summand` under the substitution of its variables by `image`, and
 /// reports the resulting transition.
 fn report_solution<R, F>(
-    summand: &ExplicitSummand,
+    summand: &ExplicitSummand<'_>,
     rewriter: &mut R,
     image: &[DataExpression],
     cache: &mut ValueCache,
@@ -778,7 +777,7 @@ where
     report(label, next_state)
 }
 
-impl Summand for ExplicitSummand {
+impl Summand for ExplicitSummand<'_> {
     type Value = usize;
     type Label = LpsMultiActionLabel;
     type Context = ExplicitContext;
@@ -829,7 +828,7 @@ impl Summand for ExplicitSummand {
             if !is_bool_literal(&condition, true) {
                 return Err(undecided_condition(&condition));
             }
-            let mut rewriter = BoundRewriter::new(&*self.rewriter, rewriter_context);
+            let mut rewriter = BoundRewriter::new(self.rewriter, rewriter_context);
             return report_solution(self, &mut rewriter, image, cache, labels, next_state, &mut report);
         }
 
@@ -869,7 +868,7 @@ fn undecided_condition(condition: &DataExpression) -> MercError {
     .into()
 }
 
-impl fmt::Debug for ExplicitLinearProcessSpecification {
+impl fmt::Debug for ExplicitLinearProcessSpecification<'_> {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         writeln!(f, "ExplicitLinearProcessSpecification:")?;
         for summand in &self.summands {

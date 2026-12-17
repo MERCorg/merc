@@ -36,10 +36,10 @@ use merc_utilities::MercError;
 use merc_utilities::Timing;
 
 use merc_lps::EXPLICIT_LPS_PREPROCESSING;
+use merc_lps::InnerDataRewriter;
 use merc_lps::LinearProcessSpecification;
 use merc_lps::LpsMultiActionLabel;
 use merc_lps::LpsTransformation;
-use merc_lps::PrepareOptions;
 use merc_lps::RewriterKind;
 use merc_lps::SYMBOLIC_LPS_PREPROCESSING;
 use merc_lps::explore_lps_explicit;
@@ -47,7 +47,6 @@ use merc_lps::explore_lps_explicit_parallel;
 use merc_lps::explore_lps_symbolic;
 use merc_lps::explore_lps_symbolic_to_sym;
 use merc_lps::read_lps;
-use merc_lps::transformations::normalise_sorts;
 
 /// A command line tool for linear process specifications (LPSs)
 #[derive(clap::Parser, Debug)]
@@ -206,28 +205,27 @@ fn main() -> ExitCode {
 }
 
 impl Cli {
-    /// How the LPS is prepared: with the `usual` transformations, or without the ones that
+    /// The transformations that prepare the LPS: the `usual` ones, or without the ones that
     /// `--no-preprocess` skips.
-    fn prepare(&self, usual: &[LpsTransformation]) -> PrepareOptions {
-        let transformations = if self.no_preprocess {
+    fn transformations(&self, usual: &'static [LpsTransformation]) -> &'static [LpsTransformation] {
+        if self.no_preprocess {
             &[LpsTransformation::InstantiateGlobalVariables]
         } else {
             usual
-        };
-        PrepareOptions {
-            rewriter: self.rewriter,
-            transformations: transformations.to_vec(),
         }
+    }
+
+    /// The rewriter of `--rewriter` for the data expressions of `lps`.
+    fn rewriter(&self, lps: &LinearProcessSpecification) -> Result<InnerDataRewriter, MercError> {
+        InnerDataRewriter::new(self.rewriter, &lps.data_specification)
     }
 }
 
 fn handle_command(cli: &Cli, timing: &Timing) -> Result<(), MercError> {
     if let Some(command) = &cli.commands {
         match command {
-            Commands::ExploreSymbolic(args) => {
-                handle_explore_symbolic(cli, args, timing, &cli.prepare(SYMBOLIC_LPS_PREPROCESSING))?
-            }
-            Commands::Explore(args) => handle_explore_explicit(args, timing, &cli.prepare(EXPLICIT_LPS_PREPROCESSING))?,
+            Commands::ExploreSymbolic(args) => handle_explore_symbolic(cli, args, timing)?,
+            Commands::Explore(args) => handle_explore_explicit(cli, args, timing)?,
             Commands::Print(args) => print!("{}", read_lps(BufReader::new(File::open(&args.filename)?))?),
         }
     }
@@ -236,13 +234,9 @@ fn handle_command(cli: &Cli, timing: &Timing) -> Result<(), MercError> {
 }
 
 /// Handles symbolic exploration of an LPS, with the decision diagram library of `--backend`.
-fn handle_explore_symbolic(
-    cli: &Cli,
-    args: &ExploreSymbolicArgs,
-    timing: &Timing,
-    prepare: &PrepareOptions,
-) -> Result<(), MercError> {
+fn handle_explore_symbolic(cli: &Cli, args: &ExploreSymbolicArgs, timing: &Timing) -> Result<(), MercError> {
     let lps = args.input.read(timing)?;
+    let rewriter = cli.rewriter(&lps)?;
 
     let options = ReachabilityOptions {
         strategy: args.exploration.strategy,
@@ -259,7 +253,8 @@ fn handle_explore_symbolic(
     let complete = cli.symbolic.with_backend(ExploreSymbolic {
         args,
         lps: &lps,
-        prepare,
+        rewriter: &rewriter,
+        transformations: cli.transformations(SYMBOLIC_LPS_PREPROCESSING),
         encoding: &encoding,
         options: &options,
         timing,
@@ -275,7 +270,8 @@ fn handle_explore_symbolic(
 struct ExploreSymbolic<'a> {
     args: &'a ExploreSymbolicArgs,
     lps: &'a LinearProcessSpecification,
-    prepare: &'a PrepareOptions,
+    rewriter: &'a InnerDataRewriter,
+    transformations: &'a [LpsTransformation],
     encoding: &'a SymbolicLpsOptions,
     options: &'a ReachabilityOptions,
     timing: &'a Timing,
@@ -288,7 +284,8 @@ impl WithBackend for ExploreSymbolic<'_> {
         let ExploreSymbolic {
             args,
             lps,
-            prepare,
+            rewriter,
+            transformations,
             encoding,
             options,
             timing,
@@ -297,7 +294,16 @@ impl WithBackend for ExploreSymbolic<'_> {
         let mut cache = L::LenCache::default();
 
         if let Some(output) = &args.output {
-            let result = explore_lps_symbolic_to_sym(storage, lps, prepare, encoding, options, timing, on_iteration)?;
+            let result = explore_lps_symbolic_to_sym(
+                storage,
+                lps,
+                rewriter,
+                transformations,
+                encoding,
+                options,
+                timing,
+                on_iteration,
+            )?;
             println!(
                 "Number of states: {}",
                 storage.len_cached(result.lts.states(), &mut cache)
@@ -310,7 +316,16 @@ impl WithBackend for ExploreSymbolic<'_> {
             write_symbolic_lts(storage, &mut file, &result.lts)?;
             Ok(result.complete)
         } else {
-            let result = explore_lps_symbolic(storage, lps, prepare, encoding, options, timing, on_iteration)?;
+            let result = explore_lps_symbolic(
+                storage,
+                lps,
+                rewriter,
+                transformations,
+                encoding,
+                options,
+                timing,
+                on_iteration,
+            )?;
             println!("Number of states: {}", storage.len_cached(&result.states, &mut cache));
             if let Some(deadlocks) = &result.deadlocks {
                 println!("Number of deadlocks: {}", storage.len_cached(deadlocks, &mut cache));
@@ -321,19 +336,17 @@ impl WithBackend for ExploreSymbolic<'_> {
 }
 
 /// Handles the explicit exploration of an LPS.
-fn handle_explore_explicit(
-    args: &ExploreExplicitArgs,
-    timing: &Timing,
-    prepare: &PrepareOptions,
-) -> Result<(), MercError> {
+fn handle_explore_explicit(cli: &Cli, args: &ExploreExplicitArgs, timing: &Timing) -> Result<(), MercError> {
     let lps = args.input.read(timing)?;
+    let rewriter = cli.rewriter(&lps)?;
+    let transformations = cli.transformations(EXPLICIT_LPS_PREPROCESSING);
 
     let output_format = guess_lts_output_format(args.output.as_deref(), args.out_format, LtsFormat::Aut);
 
     // The binary `.lts` format additionally carries a data specification, so it's handled
     // separately (see `handle_explore_explicit_lts`).
     if output_format == LtsFormat::Lts {
-        return handle_explore_explicit_lts(args, &lps, prepare, timing);
+        return handle_explore_explicit_lts(args, &lps, &rewriter, transformations, timing);
     }
 
     let aut_format = match output_format {
@@ -355,7 +368,8 @@ fn handle_explore_explicit(
             explore_lps_explicit_parallel(
                 &mut builder,
                 &lps,
-                prepare,
+                &rewriter,
+                transformations,
                 args.caching,
                 args.threads,
                 args.control_flow,
@@ -367,7 +381,8 @@ fn handle_explore_explicit(
             explore_lps_explicit_parallel(
                 &mut (),
                 &lps,
-                prepare,
+                &rewriter,
+                transformations,
                 args.caching,
                 args.threads,
                 args.control_flow,
@@ -381,7 +396,8 @@ fn handle_explore_explicit(
         explore_lps_explicit(
             &mut builder,
             &lps,
-            prepare,
+            &rewriter,
+            transformations,
             args.caching,
             args.strategy,
             args.control_flow,
@@ -393,7 +409,8 @@ fn handle_explore_explicit(
         explore_lps_explicit(
             &mut builder,
             &lps,
-            prepare,
+            &rewriter,
+            transformations,
             args.caching,
             args.strategy,
             args.control_flow,
@@ -409,7 +426,8 @@ fn handle_explore_explicit(
 fn handle_explore_explicit_lts(
     args: &ExploreExplicitArgs,
     lps: &LinearProcessSpecification,
-    prepare: &PrepareOptions,
+    rewriter: &InnerDataRewriter,
+    transformations: &[LpsTransformation],
     timing: &Timing,
 ) -> Result<(), MercError> {
     let Some(output) = &args.output else {
@@ -419,7 +437,8 @@ fn handle_explore_explicit_lts(
             explore_lps_explicit_parallel(
                 &mut (),
                 lps,
-                prepare,
+                rewriter,
+                transformations,
                 args.caching,
                 args.threads,
                 args.control_flow,
@@ -430,7 +449,8 @@ fn handle_explore_explicit_lts(
             explore_lps_explicit(
                 &mut (),
                 lps,
-                prepare,
+                rewriter,
+                transformations,
                 args.caching,
                 args.strategy,
                 args.control_flow,
@@ -441,15 +461,15 @@ fn handle_explore_explicit_lts(
     };
 
     // `LtsStream::new` writes the data specification immediately, as the format's header.
-    let data_specification = normalise_sorts(lps).data_specification;
-    let stream = LtsStream::new(File::create(output)?, &data_specification)?;
+    let stream = LtsStream::new(File::create(output)?, &lps.data_specification)?;
 
     if args.threads > 1 {
         let mut builder = MutexLtsBuilder::new(stream);
         explore_lps_explicit_parallel(
             &mut builder,
             lps,
-            prepare,
+            rewriter,
+            transformations,
             args.caching,
             args.threads,
             args.control_flow,
@@ -461,7 +481,8 @@ fn handle_explore_explicit_lts(
         explore_lps_explicit(
             &mut builder,
             lps,
-            prepare,
+            rewriter,
+            transformations,
             args.caching,
             args.strategy,
             args.control_flow,

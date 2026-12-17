@@ -51,7 +51,6 @@ use merc_pbes::PbesFold;
 use merc_pbes::PbesKind;
 use merc_pbes::PbesShadowingError;
 use merc_pbes::PbesTransformation;
-use merc_pbes::PrepareOptions;
 use merc_pbes::PropositionalVariable;
 use merc_pbes::PropositionalVariableInstantiation;
 use merc_pbes::TransformedPbes;
@@ -67,6 +66,8 @@ use merc_pbes::read_pbes;
 use merc_pbes::simplify_pbes;
 use merc_pbes::simplify_srf_pbes;
 use merc_pbes::write_pbes;
+use merc_rewriter::InnerDataRewriter;
+use merc_rewriter::RewriterKind;
 use merc_sabre::BoundRewriter;
 use merc_sabre::InnerRewriter;
 use merc_sabre::InnermostRewriter;
@@ -582,11 +583,14 @@ fn test_random_exploration_agrees_with_the_solution() {
     let mut context = inner.create_context();
     let mut rewriter = BoundRewriter::new(&inner, &mut context);
 
-    // Every exploration builds a rewriter for the completed data specification, which takes
-    // seconds in a debug build.
-    let iterations = if cfg!(debug_assertions) { 5 } else { 100 };
+    // The generated PBESs only use Boolean operations, so the explorations can share a rewriter.
+    let data_specification = bool_data_specification();
+    let shared = InnerDataRewriter::new(RewriterKind::default(), &data_specification).unwrap();
+
+    let iterations = if cfg!(debug_assertions) { 20 } else { 100 };
     random_test(iterations, |rng| {
-        let input = random_pbes(rng, false);
+        let mut input = random_pbes(rng, false);
+        input.data_specification = data_specification.clone();
         let expected = solution(&input, &mut rewriter);
         let (name, pbes) = match rng.random_range(0..4) {
             0 => ("nothing", input.clone()),
@@ -594,7 +598,8 @@ fn test_random_exploration_agrees_with_the_solution() {
             2 => ("quantifiers_inside", quantifiers_inside(&input)),
             _ => ("one_point_rule", one_point_rule_rewrite(&input, &mut rewriter)),
         };
-        let prepared = TransformedPbes::new(&pbes, &PrepareOptions::default()).expect("the PBES is well formed");
+        let prepared =
+            TransformedPbes::new(&pbes, &shared, EXPLICIT_PBES_PREPROCESSING).expect("the PBES is well formed");
         assert_eq!(
             solution(&prepared.to_pbes(), &mut rewriter),
             expected,
@@ -614,15 +619,21 @@ fn test_random_exploration_agrees_with_the_solution() {
             random.push(PbesTransformation::ReplaceConstantsByVariables);
         }
 
-        for transformations in [Vec::new(), EXPLICIT_PBES_PREPROCESSING.to_vec(), random] {
-            let options = PrepareOptions { transformations };
-            let game = explore_pbes(&pbes, &options, None, ExplorationStrategy::Bfs, &Timing::new())
-                .unwrap_or_else(|error| panic!("{error}, for\n{pbes}"));
+        for transformations in [&[], EXPLICIT_PBES_PREPROCESSING, &random] {
+            let game = explore_pbes(
+                &pbes,
+                &shared,
+                transformations,
+                None,
+                ExplorationStrategy::Bfs,
+                &Timing::new(),
+            )
+            .unwrap_or_else(|error| panic!("{error}, for\n{pbes}"));
             let (winning, _) = solve_zielonka(&game, false);
             assert_eq!(
                 winning[Player::Even.to_index()][*game.initial_vertex()],
                 expected,
-                "with {name} and {options:?}, the game of\n{pbes}\nhas another solution than\n{input}"
+                "with {name} and {transformations:?}, the game of\n{pbes}\nhas another solution than\n{input}"
             );
         }
     });
@@ -1239,10 +1250,7 @@ fn compare(mcrl2: &Path, input: &Path, work: &Path, constants: bool) {
     let reference_path = work.join("pbesconstelm.pbes");
     run(mcrl2, "pbesconstelm", &[input, &reference_path]);
     let pbes = read(input);
-    let data = pbes
-        .complete_data_specification()
-        .unwrap_or_else(|error| panic!("Failed to complete the data specification: {error}"));
-    let rewriter = InnermostRewriter::new(&RewriteSpecification::from_data_specification(&data));
+    let rewriter = InnermostRewriter::new(&RewriteSpecification::from_data_specification(&pbes.data_specification));
     let mut system = IndexedPbes::new(pbes).expect("The PBES is well formed");
     eliminate_constant_parameters(
         &mut system,

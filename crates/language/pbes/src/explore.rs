@@ -12,26 +12,18 @@ use merc_data::DataExpressionRef;
 use merc_data::DataVariable;
 use merc_data::DataVariableRef;
 use merc_data::collect_variables;
-use merc_enumerate::EnumerationPlans;
-use merc_enumerate::Enumerator;
-use merc_enumerate::EnumeratorContext;
-use merc_enumerate::EnumeratorFrame;
-use merc_enumerate::FreshVariableGenerator;
 use merc_enumerate::Outcome;
 use merc_explore::ExplorationStrategy;
 use merc_explore::LPS;
 use merc_explore::StateEffect;
 use merc_explore::Summand;
 use merc_explore::explore;
-use merc_sabre::BoundRewriter;
+use merc_rewriter::DataRewriterContext;
+use merc_rewriter::InnerDataRewriter;
 use merc_sabre::InnerRewriter;
-use merc_sabre::InnermostContext;
-use merc_sabre::InnermostRewriter;
-use merc_sabre::RewriteSpecification;
 use merc_sabre::utilities::RewriteSubstitution;
 use merc_sabre::utilities::VecSubstitution;
 use merc_syntax::Quantifier;
-use merc_unsafety::NoCloneArc;
 use merc_utilities::Boolean;
 use merc_utilities::MercError;
 use merc_utilities::TermTraverse;
@@ -56,7 +48,7 @@ use crate::PbesExpression;
 use crate::PbesExpressionRef;
 use crate::PbesFold;
 use crate::PbesKind;
-use crate::PrepareOptions;
+use crate::PbesTransformation;
 use crate::PropositionalVariableInstantiation;
 use crate::TransformedPbes;
 use crate::fold_pbes_expr;
@@ -282,7 +274,7 @@ impl Rhs {
 /// | `true` or `false` | `[summand]` |
 /// | nested `&&` or `\|\|` | `[summand, index of the subformula]` |
 ///
-/// The right-hand side of an instantiation is instantiated with the innermost rewriter, and its
+/// The right-hand side of an instantiation is instantiated with the given rewriter, and its
 /// quantifiers are eliminated by enumerating the solutions of their data guard: the data conjuncts
 /// of the body of an `exists`, or the negated data disjuncts of the body of a `forall`. The
 /// variables are enumerated in the order in which the quantifier lists them.
@@ -308,7 +300,7 @@ pub struct PbesExplorer<'a> {
     /// [SummandKind::Subformula].
     summands: Vec<PbesSummand>,
     initial_state: Vec<usize>,
-    rewrite_specification: RewriteSpecification,
+    rewriter: &'a InnerDataRewriter,
     transform: Option<RhsTransform<'a>>,
     states: Rc<States>,
     /// The lowest priority of an equation.
@@ -360,17 +352,8 @@ impl States {
 
 /// The per-thread context of a [PbesExplorer].
 pub struct PbesContext {
-    /// Rewrites the data expressions, and decides the quantifiers inside them.
-    rewriter: InnermostRewriter<Enumerator>,
-    /// The context of `rewriter`.
-    rewriter_context: InnermostContext<Enumerator>,
-    /// Enumerates the solutions of the guards of PBES quantifiers, separately from the
-    /// enumerator of the data quantifiers inside the rewriter.
-    enumerator: Enumerator,
-    /// The context of `enumerator`.
-    enumerator_context: EnumeratorContext,
-    /// The buffers of `enumerator`.
-    frame: EnumeratorFrame,
+    /// The context of the rewriter of the explorer.
+    rewriter: DataRewriterContext,
     /// The variables in scope of the right-hand side that is instantiated.
     environment: Environment,
     /// What [LPS::prepare] computed for the current state: its vertex, and the expression whose
@@ -412,10 +395,11 @@ struct Equation {
 }
 
 impl<'a> PbesExplorer<'a> {
-    /// Creates the explorer for `pbes`, which is prepared as `options` says, see
-    /// [TransformedPbes::new]. When `transform` is given, the instantiated right-hand side of every
-    /// instantiation is passed through it before it is turned into vertices; at that point it is
-    /// closed and has no quantifiers.
+    /// Creates the explorer for `pbes`, to which the `transformations` are applied first, see
+    /// [TransformedPbes::new] for the requirements on `pbes` and `rewriter`. The `rewriter`
+    /// evaluates the data expressions, also during the exploration. When `transform` is given, the
+    /// instantiated right-hand side of every instantiation is passed through it before it is turned
+    /// into vertices; at that point it is closed and has no quantifiers.
     ///
     /// # Errors
     ///
@@ -424,9 +408,14 @@ impl<'a> PbesExplorer<'a> {
     /// - [TransformedPbes::new] fails, for example because `pbes` has global variables;
     /// - an instantiation occurs under a `!` or on the left of a `=>`, even if the solution is
     ///   well defined since it occurs under an even number of them.
-    pub fn new(pbes: &Pbes, options: &PrepareOptions, transform: Option<RhsTransform<'a>>) -> Result<Self, MercError> {
+    pub fn new(
+        pbes: &Pbes,
+        rewriter: &'a InnerDataRewriter,
+        transformations: &[PbesTransformation],
+        transform: Option<RhsTransform<'a>>,
+    ) -> Result<Self, MercError> {
         check_normalised(pbes)?;
-        let transformed = TransformedPbes::new(pbes, options)?;
+        let transformed = TransformedPbes::new(pbes, rewriter, transformations)?;
         let pbes = transformed.pbes();
 
         let mut cache = HashMap::new();
@@ -466,8 +455,6 @@ impl<'a> PbesExplorer<'a> {
             .map(|kind| PbesSummand { kind })
             .collect();
 
-        let rewrite_specification = RewriteSpecification::from_data_specification(transformed.data_specification());
-        let rewriter = InnermostRewriter::new(&rewrite_specification);
         let mut context = rewriter.create_context();
         let arguments: Vec<DataExpression> = pbes
             .initial_state
@@ -483,7 +470,7 @@ impl<'a> PbesExplorer<'a> {
             transformed,
             summands,
             initial_state,
-            rewrite_specification,
+            rewriter,
             transform,
             states: Rc::new(states),
             lowest_priority,
@@ -519,7 +506,7 @@ impl<'a> PbesExplorer<'a> {
                     .environment
                     .bind(constants.variables(), constants.values().iter().cloned());
                 context.environment.bind(&equation.parameters, arguments);
-                let mut psi = instantiate(&equation.rhs, context)?;
+                let mut psi = instantiate(&equation.rhs, self.rewriter, context)?;
                 if let Some(transform) = self.transform {
                     psi = transform(&instantiation, psi);
                 }
@@ -577,12 +564,14 @@ fn constant(value: bool) -> PbesExpression {
 /// expressions to normal form, and eliminates its quantifiers.
 ///
 /// The environment is the same afterwards, unless an error is returned.
-fn instantiate(rhs: &Rhs, context: &mut PbesContext) -> Result<PbesExpression, MercError> {
+fn instantiate(
+    rhs: &Rhs,
+    rewriter: &InnerDataRewriter,
+    context: &mut PbesContext,
+) -> Result<PbesExpression, MercError> {
     match rhs {
         Rhs::Data(data) => {
-            let result = context
-                .rewriter
-                .rewrite_with(&mut context.rewriter_context, data, &context.environment);
+            let result = rewriter.rewrite_with(&mut context.rewriter, data, &context.environment);
             if result.is_true() || result.is_false() {
                 Ok(result.into())
             } else {
@@ -592,23 +581,19 @@ fn instantiate(rhs: &Rhs, context: &mut PbesContext) -> Result<PbesExpression, M
         Rhs::Instantiation(name, arguments) => {
             let arguments: Vec<DataExpression> = arguments
                 .iter()
-                .map(|argument| {
-                    context
-                        .rewriter
-                        .rewrite_with(&mut context.rewriter_context, argument, &context.environment)
-                })
+                .map(|argument| rewriter.rewrite_with(&mut context.rewriter, argument, &context.environment))
                 .collect();
             Ok(PropositionalVariableInstantiation::new(name, &arguments).into())
         }
-        Rhs::Not(body) => Ok(optimized_not(instantiate(body, context)?)),
+        Rhs::Not(body) => Ok(optimized_not(instantiate(body, rewriter, context)?)),
         Rhs::Imp(lhs, rhs) => Ok(optimized_implies(
-            instantiate(lhs, context)?,
-            instantiate(rhs, context)?,
+            instantiate(lhs, rewriter, context)?,
+            instantiate(rhs, rewriter, context)?,
         )),
         Rhs::Chain(connective, operands) => {
             let mut result = constant(*connective == PbesConnective::And);
             for operand in operands {
-                let operand = instantiate(operand, context)?;
+                let operand = instantiate(operand, rewriter, context)?;
                 if combine(*connective, &mut result, operand).is_break() {
                     break;
                 }
@@ -628,9 +613,9 @@ fn instantiate(rhs: &Rhs, context: &mut PbesContext) -> Result<PbesExpression, M
             };
             let mut result = constant(connective == PbesConnective::And);
             let scope = context.environment.bindings.len();
-            for values in solutions(variables, guard, context)? {
+            for values in solutions(variables, guard, rewriter, context)? {
                 context.environment.bind(variables, values);
-                let instance = instantiate(rest, context)?;
+                let instance = instantiate(rest, rewriter, context)?;
                 context.environment.bindings.truncate(scope);
                 if combine(connective, &mut result, instance).is_break() {
                     break;
@@ -669,27 +654,19 @@ fn combine(connective: PbesConnective, result: &mut PbesExpression, operand: Pbe
 fn solutions(
     variables: &[DataVariable],
     guard: &DataExpression,
+    rewriter: &InnerDataRewriter,
     context: &mut PbesContext,
 ) -> Result<Vec<Vec<DataExpression>>, MercError> {
     let scope = context.environment.bindings.len();
     context.environment.bind_free(variables);
-    let guard = context
-        .rewriter
-        .rewrite_with(&mut context.rewriter_context, guard, &context.environment);
+    let guard = rewriter.rewrite_with(&mut context.rewriter, guard, &context.environment);
     context.environment.bindings.truncate(scope);
 
     let mut solutions = Vec::new();
-    let outcome = context.enumerator.enumerate_normalized(
-        &context.enumerator_context,
-        &mut context.frame,
-        &mut BoundRewriter::new(&context.rewriter, &mut context.rewriter_context),
-        variables,
-        guard,
-        |_, solution| {
-            solutions.push(solution.values().to_vec());
-            ControlFlow::<()>::Continue(())
-        },
-    );
+    let outcome = rewriter.enumerate_normalized(&mut context.rewriter, variables, guard, |_, solution| {
+        solutions.push(solution.values().to_vec());
+        ControlFlow::<()>::Continue(())
+    });
     match outcome {
         Outcome::Exhausted => Ok(solutions),
         Outcome::Stopped(()) => unreachable!("the consumer never stops the enumeration"),
@@ -720,23 +697,8 @@ impl LPS for PbesExplorer<'_> {
     }
 
     fn create_context(&self) -> PbesContext {
-        let used = || {
-            self.summands.iter().flat_map(|summand| match &summand.kind {
-                SummandKind::Equation(equation) => equation.parameters.as_slice(),
-                SummandKind::Sink(_) | SummandKind::Subformula => &[],
-            })
-        };
-        let names = || used().map(|parameter| parameter.name().to_string());
-        let mut plans = NoCloneArc::new(EnumerationPlans::build(self.transformed.data_specification()));
-        let quantifiers = Enumerator::new(plans.share(), FreshVariableGenerator::new("@d", names()));
-        let enumerator = Enumerator::new(plans, FreshVariableGenerator::new("@p", names()));
-        let rewriter = InnermostRewriter::with_enumerator(&self.rewrite_specification, quantifiers);
         PbesContext {
-            rewriter_context: rewriter.create_context(),
-            rewriter,
-            enumerator_context: enumerator.create_context(),
-            enumerator,
-            frame: EnumeratorFrame::default(),
+            rewriter: self.rewriter.create_context(),
             environment: Environment::default(),
             prepared: None,
             states: self.states.clone(),
@@ -846,10 +808,12 @@ fn compute_priorities(equations: &[PbesEquation]) -> Vec<usize> {
 }
 
 /// Instantiates `pbes` into a parity game, see [PbesExplorer]. The initial vertex is the initial
-/// instantiation, and `options` and `transform` are passed to [PbesExplorer::new].
+/// instantiation, and `rewriter`, `transformations` and `transform` are passed to
+/// [PbesExplorer::new].
 pub fn explore_pbes(
     pbes: &Pbes,
-    options: &PrepareOptions,
+    rewriter: &InnerDataRewriter,
+    transformations: &[PbesTransformation],
     transform: Option<RhsTransform<'_>>,
     strategy: ExplorationStrategy,
     timing: &Timing,
@@ -859,7 +823,7 @@ pub fn explore_pbes(
         labels: Vec<Option<PbesVertexLabel>>,
     }
 
-    let explorer = PbesExplorer::new(pbes, options, transform)?;
+    let explorer = PbesExplorer::new(pbes, rewriter, transformations, transform)?;
     let mut builder = Builder {
         game: ParityGameBuilder::new(VertexIndex::new(0)),
         labels: Vec::new(),

@@ -2,7 +2,6 @@ use log::info;
 use merc_data::is_bool_literal;
 use merc_enumerate::QuantifierKind;
 use merc_enumerate::simplify_one_point;
-use merc_rewriter::DataRewriter;
 use merc_sabre::Rewriter;
 use merc_sabre::utilities::VecSubstitution;
 
@@ -35,9 +34,9 @@ pub struct OnePointEliminations {
 /// # Postconditions
 ///
 /// The result is strongly bisimilar to `lps`.
-pub fn one_point_rule_rewrite(
+pub fn one_point_rule_rewrite<R: Rewriter>(
     mut lps: LinearProcessSpecification,
-    rewriter: &mut DataRewriter,
+    rewriter: &mut R,
 ) -> (LinearProcessSpecification, OnePointEliminations) {
     debug_assert!(
         lps.global_variables.is_empty(),
@@ -71,7 +70,7 @@ pub fn one_point_rule_rewrite(
 }
 
 /// Applies the one point rule to `summand`, returning the eliminated variables and their values.
-fn rewrite_summand(summand: &mut ActionSummand, rewriter: &mut DataRewriter) -> VecSubstitution {
+fn rewrite_summand<R: Rewriter>(summand: &mut ActionSummand, rewriter: &mut R) -> VecSubstitution {
     let mut condition = rewriter.rewrite(&summand.condition);
     let (remaining, eliminated) = simplify_one_point(
         rewriter,

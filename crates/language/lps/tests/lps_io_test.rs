@@ -1,7 +1,13 @@
 use merc_aterm::ATermString;
+use merc_data::BasicSort;
+use merc_data::DataApplication;
+use merc_data::DataEquation;
 use merc_data::DataExpression;
+use merc_data::DataFunctionSymbol;
 use merc_data::DataVariable;
 use merc_data::Mcrl2DataSpecification;
+use merc_data::SortAlias;
+use merc_data::SortArrow;
 use merc_data::SortExpression;
 use merc_lps::Action;
 use merc_lps::ActionLabel;
@@ -61,6 +67,81 @@ fn test_lps_round_trip() {
         lps.deadlock_summands[0].condition,
         reread.deadlock_summands[0].condition
     );
+}
+
+/// With `sort E = Bool`, every `E` in [example] is read back as `Bool`.
+#[test]
+#[cfg_attr(miri, ignore)]
+fn test_lps_is_read_with_normalised_sorts() {
+    let expected = example();
+    let mut lps = example();
+    let alias: SortExpression = BasicSort::new("E").into();
+    lps.data_specification = Mcrl2DataSpecification::new(
+        Vec::new(),
+        vec![SortAlias::new(BasicSort::new("E"), SortExpression::bool())],
+        Vec::new(),
+        Vec::new(),
+        Vec::new(),
+    );
+    let b = DataVariable::with_sort("b", alias.copy());
+    lps.process_parameters[0] = b.clone();
+    lps.action_summands[0].condition = b.into();
+
+    let mut bytes = Vec::new();
+    write_lps(&lps, &mut bytes).unwrap();
+    let read = read_lps(&bytes[..]).unwrap();
+
+    assert_eq!(read.process_parameters, expected.process_parameters);
+    assert_eq!(read.action_summands, expected.action_summands);
+    read.check_well_typed().unwrap();
+}
+
+/// Reading completes the data specification, and neither writing nor printing shows the system defined
+/// part, also not after reading it again.
+#[test]
+#[cfg_attr(miri, ignore)]
+fn test_lps_is_read_with_complete_data_specification() {
+    let nat = SortExpression::nat();
+    let x = DataVariable::with_sort("x", nat.copy());
+    let f = DataFunctionSymbol::with_sort(
+        "f",
+        SortExpression::from(SortArrow::new(std::slice::from_ref(&nat), &nat)).copy(),
+    );
+    let equation = DataEquation::new(
+        std::slice::from_ref(&x),
+        None,
+        DataApplication::with_args(&f, &[DataExpression::from(x.clone())]).into(),
+        x.clone().into(),
+    );
+    let mut lps = example();
+    lps.data_specification = Mcrl2DataSpecification::new(
+        Vec::new(),
+        Vec::new(),
+        Vec::new(),
+        vec![f.clone()],
+        vec![equation.clone()],
+    );
+    lps.deadlock_summands[0].time = None;
+
+    let mut read = lps.clone();
+    for _ in 0..2 {
+        let mut bytes = Vec::new();
+        write_lps(&read, &mut bytes).unwrap();
+        read = read_lps(&bytes[..]).unwrap();
+
+        let data = &read.data_specification;
+        assert_eq!(data.user_defined().constructors(), []);
+        assert_eq!(data.user_defined().mappings(), std::slice::from_ref(&f));
+        assert_eq!(data.user_defined().equations(), std::slice::from_ref(&equation));
+        for constant in ["true", "false", "@c0"] {
+            let declared = data
+                .constructors()
+                .iter()
+                .filter(|symbol| symbol.name().value() == constant);
+            assert_eq!(declared.count(), 1, "{constant} is declared once");
+        }
+        assert_eq!(read.to_string(), lps.to_string());
+    }
 }
 
 #[test]

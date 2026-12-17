@@ -1,19 +1,17 @@
 use itertools::Itertools;
 use merc_data::DataVariable;
-use merc_data::Mcrl2DataSpecification;
 use merc_equations::replace_constants_by_variables;
 use merc_equations::restore_constants;
-use merc_rewriter::DataRewriter;
-use merc_rewriter::RewriterKind;
+use merc_rewriter::InnerDataRewriter;
+use merc_sabre::BoundRewriter;
+use merc_sabre::InnerRewriter;
 use merc_sabre::utilities::VecSubstitution;
 use merc_utilities::MercError;
 
 use crate::LinearProcessSpecification;
 use crate::transformations::OnePointEliminations;
-use crate::transformations::complete_data_specification;
 use crate::transformations::eliminate_constant_parameters;
 use crate::transformations::instantiate_global_variables;
-use crate::transformations::normalise_sorts;
 use crate::transformations::one_point_rule_rewrite;
 use crate::transformations::order_summand_variables::order_summand_variables;
 use crate::transformations::remove_unused_parameters;
@@ -110,34 +108,9 @@ impl AppliedLpsTransformation {
     }
 }
 
-/// How an LPS is prepared for exploration, see [TransformedLps::new].
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct PrepareOptions {
-    /// The rewrite engine that evaluates the data expressions, also during the exploration.
-    pub rewriter: RewriterKind,
-
-    /// The transformations to apply, in this order, see [EXPLICIT_LPS_PREPROCESSING] and
-    /// [SYMBOLIC_LPS_PREPROCESSING] for the usual ones.
-    ///
-    /// Some of these rewrite closed data expressions in a part of the LPS that is never reached, or
-    /// conditions with variables in them. When the equations of the user do not terminate on
-    /// those, the exploration only terminates without these transformations.
-    pub transformations: Vec<LpsTransformation>,
-}
-
-impl Default for PrepareOptions {
-    /// Applies [EXPLICIT_LPS_PREPROCESSING], with the default rewrite engine.
-    fn default() -> Self {
-        PrepareOptions {
-            rewriter: RewriterKind::default(),
-            transformations: EXPLICIT_LPS_PREPROCESSING.to_vec(),
-        }
-    }
-}
-
-/// An LPS in the form in which it is explored: the linear process, its complete data specification,
-/// a substitution `sigma` with the values of the constants that were replaced by variables, and a
-/// record of the transformations that were applied.
+/// An LPS in the form in which it is explored: the linear process, a substitution `sigma` with the
+/// values of the constants that were replaced by variables, and a record of the transformations that
+/// were applied.
 ///
 /// The linear process on its own has no meaning, since the variables of `sigma` occur free in it.
 /// [TransformedLps::to_lps] gives an ordinary LPS.
@@ -150,21 +123,28 @@ impl Default for PrepareOptions {
 #[derive(Clone)]
 pub struct TransformedLps {
     lps: LinearProcessSpecification,
-    data_specification: Mcrl2DataSpecification,
     sigma: VecSubstitution,
     renamings: Vec<Vec<(DataVariable, DataVariable)>>,
     transformations: Vec<AppliedLpsTransformation>,
 }
 
 impl TransformedLps {
-    /// Prepares `lps` for exploration. This always normalises its sorts, completes its data
-    /// specification, and renames the summation variables that have the name of a process
-    /// parameter. It then applies [PrepareOptions::transformations] one by one, and records them.
+    /// Prepares `lps` for exploration. This always renames the
+    /// summation variables that have the name of a process parameter. It then applies
+    /// `transformations` one by one, and records them, see [EXPLICIT_LPS_PREPROCESSING] and
+    /// [SYMBOLIC_LPS_PREPROCESSING] for the usual ones.
+    ///
+    /// Some transformations use `rewriter` on closed data expressions in a part of the LPS that is
+    /// never reached, or on conditions with variables in them. When the equations of the user do not
+    /// terminate on those, the exploration only terminates without these transformations.
     ///
     /// # Preconditions
     ///
     /// - `lps` is well typed, see [LinearProcessSpecification::check_well_typed]. This is only
     ///   checked in debug builds.
+    /// - The sorts of `lps` are normalised and its data specification is complete, see
+    ///   [LinearProcessSpecification].
+    /// - `rewriter` was built from the data specification of `lps`.
     /// - The sort of every summation variable is non-empty.
     /// - The behaviour of `lps` does not depend on the values of its global variables.
     ///
@@ -176,41 +156,40 @@ impl TransformedLps {
     ///
     /// Fails when:
     ///
-    /// - the data specification cannot be completed, or the selected rewriter cannot be built;
     /// - a global variable has a sort without a representative;
     /// - the result has global variables, since these would otherwise end up in the states as
     ///   distinct values;
     /// - a transformation comes after [LpsTransformation::ReplaceConstantsByVariables], or
     ///   [LpsTransformation::OnePointRuleRewrite] is applied to an LPS with global variables.
-    pub fn new(lps: &LinearProcessSpecification, options: &PrepareOptions) -> Result<Self, MercError> {
-        let lps = normalise_sorts(lps);
+    pub fn new(
+        lps: &LinearProcessSpecification,
+        rewriter: &InnerDataRewriter,
+        transformations: &[LpsTransformation],
+    ) -> Result<Self, MercError> {
         debug_assert_eq!(lps.check_well_typed(), Ok(()), "the LPS is not well typed");
-        let data_specification = complete_data_specification(&lps)?;
-        let (lps, renamings) = resolve_name_clashes(lps);
+        let (lps, renamings) = resolve_name_clashes(lps.clone());
 
         let mut result = TransformedLps {
             lps,
-            data_specification,
             sigma: VecSubstitution::default(),
             renamings,
-            transformations: Vec::with_capacity(options.transformations.len()),
+            transformations: Vec::with_capacity(transformations.len()),
         };
-        let mut rewriter = None;
-        for &transformation in &options.transformations {
-            result = result.transform(transformation, options.rewriter, &mut rewriter)?;
+        let mut context = rewriter.create_context();
+        let mut rewriter = BoundRewriter::new(rewriter, &mut context);
+        for &transformation in transformations {
+            result = result.transform(transformation, &mut rewriter)?;
         }
 
         result.check_no_global_variables("the exploration")?;
         Ok(result)
     }
 
-    /// Applies `transformation` and records it. The first transformation that rewrites builds the
-    /// rewriter of the given `kind`, and the later ones use it again.
+    /// Applies `transformation` and records it.
     fn transform(
         self,
         transformation: LpsTransformation,
-        kind: RewriterKind,
-        rewriter: &mut Option<DataRewriter>,
+        rewriter: &mut BoundRewriter<'_, InnerDataRewriter>,
     ) -> Result<Self, MercError> {
         if let Some(AppliedLpsTransformation::ReplaceConstantsByVariables) = self.transformations.last() {
             return Err(
@@ -223,7 +202,6 @@ impl TransformedLps {
 
         let TransformedLps {
             mut lps,
-            data_specification,
             mut sigma,
             renamings,
             mut transformations,
@@ -231,12 +209,12 @@ impl TransformedLps {
         let applied = match transformation {
             LpsTransformation::InstantiateGlobalVariables => {
                 let assignments;
-                (lps, assignments) = instantiate_global_variables(lps, &data_specification)?;
+                (lps, assignments) = instantiate_global_variables(lps)?;
                 AppliedLpsTransformation::InstantiateGlobalVariables { assignments }
             }
             LpsTransformation::OnePointRuleRewrite => {
                 let eliminations;
-                (lps, eliminations) = one_point_rule_rewrite(lps, cached(rewriter, kind, &data_specification)?);
+                (lps, eliminations) = one_point_rule_rewrite(lps, rewriter);
                 AppliedLpsTransformation::OnePointRuleRewrite(eliminations)
             }
             LpsTransformation::Simplify => {
@@ -245,7 +223,7 @@ impl TransformedLps {
             }
             LpsTransformation::EliminateConstantParameters => {
                 let assignments;
-                (lps, assignments) = eliminate_constant_parameters(lps, cached(rewriter, kind, &data_specification)?);
+                (lps, assignments) = eliminate_constant_parameters(lps, rewriter);
                 AppliedLpsTransformation::EliminateConstantParameters { assignments }
             }
             LpsTransformation::RemoveUnusedParameters => {
@@ -254,12 +232,12 @@ impl TransformedLps {
                 AppliedLpsTransformation::RemoveUnusedParameters { removed }
             }
             LpsTransformation::OrderSummandVariables => {
-                order_summand_variables(&mut lps, &data_specification);
+                order_summand_variables(&mut lps);
                 AppliedLpsTransformation::OrderSummandVariables
             }
             LpsTransformation::ReplaceConstantsByVariables => {
                 let names = lps.variable_names();
-                sigma = replace_constants_by_variables(&mut lps, names, cached(rewriter, kind, &data_specification)?);
+                sigma = replace_constants_by_variables(&mut lps, names, rewriter);
                 AppliedLpsTransformation::ReplaceConstantsByVariables
             }
         };
@@ -267,7 +245,6 @@ impl TransformedLps {
         transformations.push(applied);
         Ok(TransformedLps {
             lps,
-            data_specification,
             sigma,
             renamings,
             transformations,
@@ -302,14 +279,9 @@ impl TransformedLps {
     }
 
     /// The linear process, in which the variables of [TransformedLps::sigma] occur free. Its data
-    /// specification is the user defined part of [TransformedLps::data_specification].
+    /// specification is the one of the input.
     pub fn lps(&self) -> &LinearProcessSpecification {
         &self.lps
-    }
-
-    /// The data specification including all system defined equations.
-    pub fn data_specification(&self) -> &Mcrl2DataSpecification {
-        &self.data_specification
     }
 
     /// The values of the variables that replace constants.
@@ -324,17 +296,4 @@ impl TransformedLps {
         restore_constants(&mut lps, &self.sigma);
         lps
     }
-}
-
-/// The rewriter in `cache`, which is built for `data_specification` when there is none yet.
-fn cached<'a>(
-    cache: &'a mut Option<DataRewriter>,
-    kind: RewriterKind,
-    data_specification: &Mcrl2DataSpecification,
-) -> Result<&'a mut DataRewriter, MercError> {
-    let rewriter = match cache.take() {
-        Some(rewriter) => rewriter,
-        None => DataRewriter::new(kind, data_specification)?,
-    };
-    Ok(cache.insert(rewriter))
 }

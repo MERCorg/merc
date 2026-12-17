@@ -57,18 +57,20 @@ impl SortNormaliser {
     }
 
     /// Returns `data` with its sorts normalised. Every alias is still declared, with the normal form
-    /// of its right-hand side.
+    /// of its right-hand side, and the same elements are user defined.
     pub fn apply_data_specification(&self, data: &Mcrl2DataSpecification) -> Mcrl2DataSpecification {
-        Mcrl2DataSpecification::new(
-            data.sorts().to_vec(),
-            data.aliases()
+        Mcrl2DataSpecification {
+            sorts: data.sorts().to_vec(),
+            aliases: data
+                .aliases()
                 .iter()
                 .map(|alias| SortAlias::new(alias.name().protect(), self.apply(&alias.reference().protect())))
                 .collect(),
-            data.constructors().iter().map(|symbol| self.apply(symbol)).collect(),
-            data.mappings().iter().map(|symbol| self.apply(symbol)).collect(),
-            data.equations().iter().map(|equation| self.apply(equation)).collect(),
-        )
+            constructors: data.constructors().iter().map(|symbol| self.apply(symbol)).collect(),
+            mappings: data.mappings().iter().map(|symbol| self.apply(symbol)).collect(),
+            equations: data.equations().iter().map(|equation| self.apply(equation)).collect(),
+            user_defined: data.user_defined,
+        }
     }
 }
 

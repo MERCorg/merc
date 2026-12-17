@@ -25,6 +25,7 @@ merc_equations.workspace = true
 merc_explore.workspace = true
 merc_lowering.workspace = true
 merc_macros.workspace = true
+merc_rewriter.workspace = true
 merc_sabre.workspace = true
 merc_syntax.workspace = true
 merc_typecheck = { workspace = true, features = ["internal"] }

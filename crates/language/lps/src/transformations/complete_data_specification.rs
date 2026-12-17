@@ -5,7 +5,8 @@ use merc_utilities::MercError;
 use crate::LinearProcessSpecification;
 
 /// Returns the data specification of `lps` extended with the system defined sorts, constructors,
-/// mappings and equations, from which a rewriter can be built. This is
+/// mappings and equations, from which a rewriter can be built. An LPS that is read has such a data
+/// specification already; this is for making one for an LPS that is built in memory. This is
 /// [merc_lowering::complete_data_specification] with the data expressions and action label sorts
 /// of `lps` as its context.
 ///

@@ -118,6 +118,14 @@ pub struct DeadlockSummand {
 
 /// A linear process specification (LPS): a single process whose body is a choice between summands,
 /// each of which performs at most one multi-action before continuing as the process itself.
+///
+/// # Invariant
+///
+/// The sorts are normalised, see [normalise_sorts](crate::transformations::normalise_sorts()), and the
+/// data specification is complete, see
+/// [complete_data_specification](crate::transformations::complete_data_specification()), so a rewriter
+/// can be built from it. This holds for every LPS that is read. It is assumed, and not checked, for an
+/// LPS that is built in memory.
 #[derive(Clone)]
 pub struct LinearProcessSpecification {
     pub data_specification: Mcrl2DataSpecification,

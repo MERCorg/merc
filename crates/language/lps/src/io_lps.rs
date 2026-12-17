@@ -34,19 +34,23 @@ use crate::lps_terms::Distribution;
 use crate::lps_terms::DistributionRef;
 use crate::lps_terms::LPS_SYMBOLS;
 use crate::lps_terms::LinearProcessInit;
+use crate::transformations::complete_data_specification;
+use crate::transformations::normalise_sorts;
 
-/// Reads a linear process specification in the binary `.lps` format of the mCRL2 toolset.
+/// Reads a linear process specification in the binary `.lps` format of the mCRL2 toolset. Its sorts
+/// are normalised and its data specification is complete, see [LinearProcessSpecification].
 ///
 /// # Errors
 ///
-/// Fails when the stream is not a well-formed LPS, and for a stochastic LPS, which is not
-/// supported.
+/// Fails when the stream is not a well-formed LPS, when its data specification cannot be completed, see
+/// [complete_data_specification], and for a stochastic LPS, which is not supported.
 pub fn read_lps<R: Read>(reader: R) -> Result<LinearProcessSpecification, MercError> {
     let mut reader = BinaryATermReader::new(BufReader::new(reader))?;
     LinearProcessSpecification::read(&mut reader)
 }
 
-/// Writes a linear process specification in the binary `.lps` format of the mCRL2 toolset.
+/// Writes a linear process specification in the binary `.lps` format of the mCRL2 toolset, which stores
+/// only the user defined part of its data specification.
 pub fn write_lps<W: Write>(lps: &LinearProcessSpecification, writer: W) -> Result<(), MercError> {
     let mut writer = BinaryATermWriter::new(BufWriter::new(writer))?;
     lps.write(&mut writer)?;
@@ -61,6 +65,9 @@ pub fn write_lps<W: Write>(lps: &LinearProcessSpecification, writer: W) -> Resul
 /// summation variables, condition, multi-action (the actions and the time) and
 /// assignments, and a deadlock summand is its summation variables, condition
 /// and time.
+///
+/// The sorts are normalised when reading, so the aliases in a file that is read and written again are
+/// replaced by their definitions.
 impl ATermStreamable for LinearProcessSpecification {
     fn write<W: ATermWrite>(&self, writer: &mut W) -> Result<(), MercError> {
         // Write the LPS marker to indicate the start of a linear process specification.
@@ -183,7 +190,7 @@ impl ATermStreamable for LinearProcessSpecification {
             .into());
         }
 
-        Ok(LinearProcessSpecification {
+        let mut lps = normalise_sorts(&LinearProcessSpecification {
             data_specification,
             action_labels,
             global_variables,
@@ -191,7 +198,9 @@ impl ATermStreamable for LinearProcessSpecification {
             action_summands,
             deadlock_summands,
             initial_state,
-        })
+        });
+        lps.data_specification = complete_data_specification(&lps)?;
+        Ok(lps)
     }
 }
 

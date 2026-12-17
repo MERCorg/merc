@@ -28,7 +28,7 @@ use crate::lower_data_specification;
 use crate::number_encoding;
 use crate::raise_sort;
 
-/// Returns `data` extended with the system defined sorts, constructors, mappings and equations,
+/// Returns the user defined part of `data` extended with the system defined sorts, constructors, mappings and equations,
 /// from which a rewriter can be built. `expressions` are the data expressions of the specification
 /// outside `data`, such as the summands of an LPS, and `sorts` the other sorts it uses, such as the
 /// sorts of its action labels.
@@ -48,13 +48,15 @@ use crate::raise_sort;
 ///
 /// # Postconditions
 ///
-/// - The sorts are the user defined sorts and the structured sorts of `data`. The constructors,
-///   mappings and equations are those of `data`, unchanged, followed by the system defined ones of
-///   every context sort and the sorts these need (mCRL2 book, Appendix B), including the
+/// - The sorts and aliases are those of `data`. The constructors, mappings and equations are the
+///   user defined ones of `data`, unchanged, followed by the system defined ones of every context
+///   sort and the sorts these need (mCRL2 book, Appendix B), including the
 ///   constructors, recognisers, projections and equations of every structured sort. Duplicates are
 ///   removed, keeping the first occurrence, and a user defined declaration or equation that is also
 ///   system defined or occurs twice is reported with a warning, since a writer should not store it
 ///   in the user defined part.
+/// - The [user defined part](Mcrl2DataSpecification::user_defined) is that of `data` without
+///   duplicates, so completing the result again gives the same.
 ///
 /// # Errors
 ///
@@ -71,6 +73,7 @@ where
     E: IntoIterator<Item = DataExpression>,
     S: IntoIterator<Item = SortExpression>,
 {
+    let data = &data.user_defined();
     let mut declarations = UntypedDataSpecification::default();
     for sort in data.sorts() {
         declarations
@@ -104,13 +107,17 @@ where
         .map_err(|error| format!("The data specification cannot be completed: {error}"))?;
     let system = lower_data_specification(&typed);
 
+    let (user_constructors, constructors) = merge("constructors", data.constructors(), system.constructors());
+    let (user_mappings, mappings) = merge("mappings", data.mappings(), system.mappings());
+    let (user_equations, equations) = merge("equations", data.equations(), system.equations());
     Ok(Mcrl2DataSpecification::new(
-        system.sorts().to_vec(),
-        system.aliases().to_vec(),
-        merge("constructors", data.constructors(), system.constructors()),
-        merge("mappings", data.mappings(), system.mappings()),
-        merge("equations", data.equations(), system.equations()),
-    ))
+        data.sorts().to_vec(),
+        data.aliases().to_vec(),
+        user_constructors,
+        user_mappings,
+        user_equations,
+    )
+    .with_system_defined(constructors, mappings, equations))
 }
 
 /// Returns true when `sort` names a system internal sort, whose name starts with `@`.
@@ -122,28 +129,30 @@ fn mentions_system_internal_sort(sort: &SyntaxSortExpression) -> bool {
     .is_some()
 }
 
-/// Returns `user` followed by `system`, without duplicates. Warns about the elements of `user` that
+/// Returns `user` without duplicates, and the elements of `system` that are not in `user`, also
+/// without duplicates. Warns about the elements of `user` that
 /// occur twice in `user` or also in `system`.
-fn merge<T>(kind: &str, user: &[T], system: &[T]) -> Vec<T>
+fn merge<T>(kind: &str, user: &[T], system: &[T]) -> (Vec<T>, Vec<T>)
 where
     T: Clone + Eq + Hash + fmt::Display,
 {
     let mut seen: HashSet<&T> = HashSet::new();
-    let mut result = Vec::new();
+    let mut user_defined = Vec::new();
     let mut duplicates = Vec::new();
     for element in user {
         if seen.insert(element) {
-            result.push(element.clone());
+            user_defined.push(element.clone());
         } else {
             duplicates.push(element.to_string());
         }
     }
 
-    let user_defined = seen.clone();
+    let seen_by_user = seen.clone();
+    let mut system_defined = Vec::new();
     for element in system {
         if seen.insert(element) {
-            result.push(element.clone());
-        } else if user_defined.contains(element) {
+            system_defined.push(element.clone());
+        } else if seen_by_user.contains(element) {
             duplicates.push(element.to_string());
         }
     }
@@ -160,7 +169,7 @@ where
         debug!("All duplicate {kind}: {}", duplicates.join(", "));
     }
 
-    result
+    (user_defined, system_defined)
 }
 
 /// The data expressions of `data`: its function symbols and the variables and sides of its

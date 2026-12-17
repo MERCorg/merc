@@ -3,6 +3,7 @@ use std::fmt;
 
 use merc_explore::LPS;
 use merc_explore::Summand;
+use merc_rewriter::InnerDataRewriter;
 use merc_utilities::MercError;
 use merc_utilities::ShardedCounter;
 
@@ -13,7 +14,7 @@ use crate::explore_explicit::ExplicitLinearProcessSpecification;
 use crate::explore_explicit::ExplicitSummand;
 use crate::explore_explicit::LpsMultiActionLabel;
 use crate::linear_process::LinearProcessSpecification;
-use crate::transformations::PrepareOptions;
+use crate::transformations::LpsTransformation;
 
 /// An explicit-state LPS view that selectively enables summands based on a
 /// [`ControlFlowGraph`].
@@ -26,9 +27,9 @@ use crate::transformations::PrepareOptions;
 /// dropped in a state in which a conjunct `d == c` of its guard is false, since
 /// the analysis showed that the value of `d` is in another location than `c`,
 /// so it would have produced no transitions anyway.
-pub struct CfgLinearProcessSpecification {
+pub struct CfgLinearProcessSpecification<'r> {
     /// The underlying explicit LPS that performs the actual enumeration.
-    inner: ExplicitLinearProcessSpecification,
+    inner: ExplicitLinearProcessSpecification<'r>,
 
     /// The control flow graph driving the summand selection. Locations are
     /// interned as indices into `inner`'s value mapping, so an edge's
@@ -53,14 +54,19 @@ struct SummandCfgCounters {
     pruned: ShardedCounter,
 }
 
-impl CfgLinearProcessSpecification {
-    /// Builds the explicit LPS and runs the control flow graph analysis on top.
+impl<'r> CfgLinearProcessSpecification<'r> {
+    /// Builds the explicit LPS and runs the control flow graph analysis on top. The arguments are
+    /// those of [ExplicitLinearProcessSpecification::new].
     ///
     /// # Errors
     ///
     /// Fails when the explicit LPS cannot be built, see [ExplicitLinearProcessSpecification::new].
-    pub fn new(lps: &LinearProcessSpecification, prepare: &PrepareOptions) -> Result<Self, MercError> {
-        let inner = ExplicitLinearProcessSpecification::new(lps, prepare)?;
+    pub fn new(
+        lps: &LinearProcessSpecification,
+        rewriter: &'r InnerDataRewriter,
+        transformations: &[LpsTransformation],
+    ) -> Result<Self, MercError> {
+        let inner = ExplicitLinearProcessSpecification::new(lps, rewriter, transformations)?;
 
         let summands: Vec<CfgSummand<'_>> = inner
             .summands()
@@ -217,11 +223,11 @@ impl fmt::Display for CfgMetrics {
     }
 }
 
-impl LPS for CfgLinearProcessSpecification {
+impl<'r> LPS for CfgLinearProcessSpecification<'r> {
     type Value = usize;
     type Label = LpsMultiActionLabel;
     type StateInfo = ();
-    type Summand = ExplicitSummand;
+    type Summand = ExplicitSummand<'r>;
 
     fn initial_state(&self) -> Vec<usize> {
         self.inner.initial_state()

@@ -1,5 +1,4 @@
-//! Properties of [complete_data_specification], applied after [normalise_sorts] as
-//! [TransformedLps::new](merc_lps::TransformedLps::new) does: the user defined part of the file is
+//! Properties of [complete_data_specification], applied after [normalise_sorts] as [read_lps] does: the user defined part of the file is
 //! kept unchanged and never type checked, the system defined part covers every sort that occurs in the LPS, and every function
 //! symbol that occurs in the LPS is declared with exactly the term that occurs.
 //!
@@ -126,7 +125,7 @@ fn function_symbols(expressions: &[DataExpression]) -> HashSet<DataFunctionSymbo
 /// The data expressions of the process part of `lps` and of its user defined equations.
 fn data_expressions(lps: &LinearProcessSpecification) -> Vec<DataExpression> {
     let mut expressions = Vec::new();
-    for equation in lps.data_specification.equations() {
+    for equation in lps.data_specification.user_defined().equations() {
         expressions.extend(equation.condition().map(|condition| condition.protect()));
         expressions.push(equation.lhs().protect());
         expressions.push(equation.rhs().protect());
@@ -366,21 +365,19 @@ fn test_mcrl2_every_occurring_function_symbol_is_declared() {
     for path in paths {
         let name = path.file_name().unwrap().to_string_lossy().to_string();
         let lps = match read_lps(File::open(&path).unwrap()) {
-            Ok(lps) => normalise_sorts(&lps),
+            Ok(lps) => lps,
+            // A specification that cannot be completed is a failure, an unsupported LPS is not.
+            Err(error) if error.to_string().contains("cannot be completed") => {
+                failures.push(format!("{name}: {error}"));
+                continue;
+            }
             Err(error) => {
                 println!("{name}: skipped, cannot be read: {error}");
                 continue;
             }
         };
-        let completed = match complete_data_specification(&lps) {
-            Ok(completed) => completed,
-            Err(error) => {
-                failures.push(format!("{name}: cannot be completed: {error}"));
-                continue;
-            }
-        };
 
-        let declared = declarations(&completed);
+        let declared = declarations(&lps.data_specification);
         let mut missing: Vec<String> = function_symbols(&data_expressions(&lps))
             .into_iter()
             .filter(|symbol| !declared.contains(symbol))

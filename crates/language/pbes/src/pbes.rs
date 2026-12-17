@@ -28,6 +28,12 @@ pub struct PbesEquation {
 
 /// A parameterised boolean equation system, whose data is typed and lowered into the terms that a
 /// rewriter is built from.
+///
+/// # Invariant
+///
+/// The sorts are normalised, see [Pbes::normalise_sorts], and the data specification is complete, see
+/// [Pbes::complete_data_specification], so a rewriter can be built from it. This holds for every PBES
+/// that is read. It is assumed, and not checked, for a PBES that is built in memory.
 #[derive(Clone)]
 pub struct Pbes {
     pub data_specification: Mcrl2DataSpecification,
@@ -49,14 +55,16 @@ impl PbesEquation {
 
 impl Pbes {
     /// Returns the data specification of this PBES extended with the system defined part, from
-    /// which a rewriter can be built. This is [merc_lowering::complete_data_specification] with the
-    /// data expressions of the equations, the global variables and the initial state as its
-    /// context. A `.pbes` file of the toolset stores only the user defined part.
+    /// which a rewriter can be built. A PBES that is read has such a data specification already;
+    /// this is for making one for a PBES that is built in memory. This is
+    /// [merc_lowering::complete_data_specification] with the data expressions of the equations, the
+    /// global variables and the initial state as its context. A `.pbes` file stores only the user
+    /// defined part.
     ///
     /// # Preconditions
     ///
-    /// - The sorts of this PBES are normalised, see [Pbes::normalise_sorts]; otherwise the user
-    ///   defined part and the generated part use different symbols for the same operation.
+    /// - The sorts of this PBES are normalised; otherwise the user defined part and the generated
+    ///   part use different symbols for the same operation.
     ///
     /// # Errors
     ///
@@ -72,6 +80,9 @@ impl Pbes {
     /// Rewrites every sort of this PBES to its normal form with respect to its aliases: every
     /// reference to an alias of a non-structured sort is replaced by the normal form of its
     /// right-hand side, and a reference to an alias of a structured sort keeps its name.
+    ///
+    /// A PBES that is read is normalised already. Doing it again unfolds an alias that refers to
+    /// itself through an inline `struct` once more.
     ///
     /// # Postconditions
     ///
@@ -181,7 +192,7 @@ impl fmt::Display for PbesEquation {
 
 impl fmt::Display for Pbes {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        write!(f, "{:?}", self.data_specification)?;
+        write!(f, "{:?}", self.data_specification.user_defined())?;
         if !self.global_variables.is_empty() {
             write!(f, "glob ")?;
             fmt_variables(f, &self.global_variables)?;

@@ -29,6 +29,5 @@ pub use simplify::simplify;
 pub use transformed_lps::AppliedLpsTransformation;
 pub use transformed_lps::EXPLICIT_LPS_PREPROCESSING;
 pub use transformed_lps::LpsTransformation;
-pub use transformed_lps::PrepareOptions;
 pub use transformed_lps::SYMBOLIC_LPS_PREPROCESSING;
 pub use transformed_lps::TransformedLps;

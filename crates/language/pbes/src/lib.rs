@@ -57,7 +57,6 @@ pub use system::PbesSystem;
 pub use transformations::AppliedPbesTransformation;
 pub use transformations::EXPLICIT_PBES_PREPROCESSING;
 pub use transformations::PbesTransformation;
-pub use transformations::PrepareOptions;
 pub use transformations::SrfEquation;
 pub use transformations::SrfPbes;
 pub use transformations::SrfSummand;
