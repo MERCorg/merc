@@ -9,9 +9,9 @@ pub enum RewriterKind {
     /// A simple innermost rewriter, to compare the other rewriters with.
     Naive,
     /// An innermost rewriter that uses set automata for efficient matching.
-    #[default]
     Innermost,
     /// As innermost, but rewrites an argument only when a rule needs it.
+    #[default]
     Jitty,
     /// A variant of innermost that generates Rust code for the rewrite rules and compiles it to a
     /// dynamic library.
