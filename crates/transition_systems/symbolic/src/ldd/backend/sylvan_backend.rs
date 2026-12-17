@@ -183,6 +183,7 @@ impl LddOps for SylvanBackend {
         constraint: &Ldd,
         events: &[PredecessorEvent<Ldd>],
         epoch: SaturationEpoch,
+        progress: Option<&ProgressCallback<'_, Ldd>>,
     ) -> Result<Ldd, MercError> {
         let events: Vec<_> = events
             .iter()
@@ -197,6 +198,7 @@ impl LddOps for SylvanBackend {
             &events,
             u64::from(epoch.as_u32()),
             self.sylvan.workers() > 1,
+            progress,
         ))
     }
 
