@@ -397,6 +397,12 @@ struct SolveSymbolicArgs {
     #[arg(long, value_enum)]
     solve_strategy: Option<PartialSolver>,
 
+    /// Restart the exploration from the initial vertex whenever the `--solve-strategy` solver decides
+    /// new vertices, without expanding the decided vertices, so that nothing reachable only through
+    /// them is explored. Implies `--cached`.
+    #[arg(long, requires = "solve_strategy")]
+    prune_todo_set: bool,
+
     /// Restrict the cycle and fatal attractor detection of `--solve-strategy` to the safe vertices
     /// of each player up front, instead of accounting for the unexplored edges in every step.
     #[arg(long, requires = "solve_strategy")]
@@ -802,6 +808,7 @@ fn handle_solve_symbolic(
         Some(solver) => Some(OnTheFlyOptions {
             solver,
             within_safe_vertices: args.safe_vertices,
+            prune_todo_set: args.prune_todo_set,
             min_interval: Duration::try_from_secs_f64(args.solve_min_interval)
                 .map_err(|error| format!("invalid --solve-min-interval: {error}"))?,
             // Verifying and writing the game both need all of it.
@@ -893,7 +900,12 @@ impl WithBackend for SolveSymbolic<'_> {
         // disables the early termination plain solving relies on for speed. The vertices decided
         // during exploration seed the solver.
         let (winner, solution) = timing.measure("solve", || {
-            solve_symbolic_zielonka_from(&epg, None, symbolic.decided, !args.verify_solution)
+            solve_symbolic_zielonka_from(
+                &epg,
+                Some(&symbolic.unexpanded),
+                symbolic.decided,
+                !args.verify_solution,
+            )
         })?;
 
         if args.verify_solution {

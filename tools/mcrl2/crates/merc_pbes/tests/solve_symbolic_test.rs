@@ -82,15 +82,16 @@ fn assert_symbolic_matches_explicit(pbes: &Pbes) {
     };
 
     // Plain symbolic solving with every set of reachability options, and deciding vertices during
-    // exploration with every partial solver, running it after every iteration so that it is
-    // exercised on these tiny games.
+    // exploration with every partial solver, running it after every iteration so that it is exercised on these tiny games. Chaining only
+    // differs from breadth-first in how pruned states are kept out of a step.
     let mut configurations: Vec<(ReachabilityOptions, Option<OnTheFlyOptions>)> = reachability_options()
         .into_iter()
         .map(|options| (options, None))
         .collect();
-    for strategy in [
-        SymbolicExplorationStrategy::BreadthFirst,
-        SymbolicExplorationStrategy::Chaining,
+    for (strategy, prune_todo_set) in [
+        (SymbolicExplorationStrategy::BreadthFirst, false),
+        (SymbolicExplorationStrategy::BreadthFirst, true),
+        (SymbolicExplorationStrategy::Chaining, true),
     ] {
         for solver in [
             PartialSolver::SolitairCycles,
@@ -108,6 +109,7 @@ fn assert_symbolic_matches_explicit(pbes: &Pbes) {
                         Some(OnTheFlyOptions {
                             solver,
                             within_safe_vertices,
+                            prune_todo_set,
                             min_interval: Duration::ZERO,
                             complete_game,
                         }),
@@ -158,7 +160,8 @@ fn assert_symbolic_matches_explicit(pbes: &Pbes) {
 
         // Force a full solve (no early termination) when verifying.
         let (symbolic_winner, symbolic_solution) =
-            solve_symbolic_zielonka_from(&epg, None, symbolic.decided, !verify).expect("symbolic solve failed");
+            solve_symbolic_zielonka_from(&epg, Some(&symbolic.unexpanded), symbolic.decided, !verify)
+                .expect("symbolic solve failed");
 
         assert_eq!(
             explicit_winner, symbolic_winner,

@@ -14,7 +14,9 @@ use merc_utilities::random_test;
 use rand::RngExt;
 
 use crate::BackendRelationMeta;
+use crate::ExplorationSnapshot;
 use crate::ExplorationStrategy;
+use crate::IterationControl;
 use crate::LddBackend;
 use crate::ReachabilityOptions;
 use crate::ReachabilityResult;
@@ -32,7 +34,7 @@ use crate::from_iter;
 use crate::random_symbolic_lts;
 use crate::reachability_with_callback;
 use crate::reachability_with_options;
-use crate::reachability_with_snapshots;
+use crate::reachability_with_restarts;
 use crate::read_sylvan;
 use crate::read_sylvan_without_copy_nodes;
 use crate::testing::oxidd_backend;
@@ -177,7 +179,7 @@ fn assert_fixture_is_reachable_set<B: LddBackend>(manager: &B, name: &str, bytes
 
 backend_tests!(
     test_reachability_callback => check_reachability_callback,
-    test_reachability_snapshots => check_reachability_snapshots,
+    test_reachability_restarts => check_reachability_restarts,
     test_reachability_strategies_agree => check_reachability_strategies_agree,
     test_reachability_fixture_is_reachable_set => check_reachability_fixture_is_reachable_set,
     test_random_reachability_strategies_agree => check_random_reachability_strategies_agree,
@@ -272,10 +274,42 @@ fn check_reachability_callback<B: LddBackend>(manager: &B) {
     }
 }
 
-/// In every snapshot the states outside the frontier have all their successors in the states, under
-/// the relations of the snapshot, and the deadlocks are the ones among them. An error of the
-/// callback ends the exploration.
-fn check_reachability_snapshots<B: LddBackend>(manager: &B) {
+/// The successors of `states` under all groups of `lts`.
+fn successors<B: LddBackend, L: SymbolicLPS<Backend = B> + Sync>(manager: &B, lts: &L, states: &B::Ldd) -> B::Ldd {
+    let mut result = manager.empty_set();
+    for group in lts.transition_groups() {
+        let next = manager
+            .relational_successors(states, group.relation(), group.meta())
+            .expect("relational product works");
+        result = manager.union(&result, &next).expect("union works");
+    }
+    result
+}
+
+/// Checks that every state outside [ExplorationSnapshot::unexpanded] has all its successors in the
+/// states of the snapshot. Only meaningful for an LTS with fixed relations, where the relations do not
+/// depend on what was learned.
+fn assert_expanded_closed<B: LddBackend, L: SymbolicLPS<Backend = B> + Sync>(
+    manager: &B,
+    lts: &L,
+    snapshot: &ExplorationSnapshot<'_, B>,
+    strategy: ExplorationStrategy,
+) {
+    let unexpanded = snapshot.unexpanded().expect("union works");
+    let expanded = manager.difference(snapshot.states, &unexpanded).expect("diff works");
+    let missing = manager
+        .difference(&successors(manager, lts, &expanded), snapshot.states)
+        .expect("diff works");
+    assert!(
+        manager.is_empty(&missing),
+        "{strategy:?}: an expanded state has a successor outside the states"
+    );
+}
+
+/// A restart keeps exploring from the initial state; with an empty prune set it computes the
+/// ordinary reachable states, and with a prune set exactly the states reachable without expanding a
+/// pruned state.
+fn check_reachability_restarts<B: LddBackend>(manager: &B) {
     let bytes = include_bytes!("../../../../../../examples/ldd/anderson.4.ldd");
 
     for strategy in strategies(manager).filter(|strategy| !learns_in_rounds(*strategy)) {
@@ -287,49 +321,101 @@ fn check_reachability_snapshots<B: LddBackend>(manager: &B) {
         };
         let lts = read_sylvan(manager, &mut &bytes[..]).expect("Loading should work correctly");
         let full = reach(manager, &lts, &options);
+        let empty = manager.empty_set();
 
-        let mut iterations = 0;
-        let mut finished = false;
-        let result = reachability_with_snapshots(manager, &lts, &options, &Timing::new(), |snapshot| {
-            iterations += 1;
-            assert_eq!(snapshot.iteration, iterations, "{strategy:?}");
-            finished = manager.is_empty(snapshot.frontier);
-
-            let expanded = manager.difference(snapshot.states, snapshot.frontier)?;
-            let mut deadlocks = expanded.clone();
-            for group in snapshot.groups() {
-                let successors = manager.relational_successors(&expanded, group.relation(), group.meta())?;
-                let missing = manager.difference(&successors, snapshot.states)?;
-                assert!(
-                    manager.is_empty(&missing),
-                    "{strategy:?}: an expanded state has a successor outside the states"
-                );
-                let with_successor =
-                    manager.relational_predecessors(&successors, group.relation(), group.meta(), &expanded)?;
-                deadlocks = manager.difference(&deadlocks, &with_successor)?;
+        // Restarting once without a prune set gives the same result.
+        let mut restarted = false;
+        let result = reachability_with_restarts(manager, &lts, &options, &Timing::new(), |snapshot| {
+            assert_expanded_closed(manager, &lts, snapshot, strategy);
+            if !restarted && snapshot.iteration == 2 {
+                restarted = true;
+                return Ok(IterationControl::Restart(empty.clone()));
             }
-            assert!(snapshot.deadlocks == Some(&deadlocks), "{strategy:?}");
-            Ok(ControlFlow::Continue(()))
+            Ok(IterationControl::Continue)
         })
         .expect("Reachability should work correctly");
-        assert!(finished, "{strategy:?}: no snapshot of the fixpoint");
+        assert!(restarted, "{strategy:?}");
         assert!(result.complete, "{strategy:?}");
         assert!(result.states == full.states, "{strategy:?}");
+        assert!(manager.is_empty(&result.pruned), "{strategy:?}");
         assert!(result.deadlocks == full.deadlocks, "{strategy:?}");
 
-        let result = reachability_with_snapshots(manager, &lts, &options, &Timing::new(), |_| Err("stop".into()));
-        assert!(result.is_err(), "{strategy:?}");
+        // Prune the successors of the initial state.
+        let prune = manager
+            .difference(&successors(manager, &lts, lts.initial_state()), lts.initial_state())
+            .expect("diff works");
+        assert!(
+            !manager.is_empty(&prune),
+            "the fixture must have a transition from the initial state"
+        );
+
+        // The oracle: the least set containing the initial state that is closed under successors of
+        // its states outside the prune set.
+        let mut expected = lts.initial_state().clone();
+        loop {
+            let open = manager.difference(&expected, &prune).expect("diff works");
+            let next = manager
+                .union(&expected, &successors(manager, &lts, &open))
+                .expect("union works");
+            if next == expected {
+                break;
+            }
+            expected = next;
+        }
+
+        let mut restarts = 0;
+        let result = reachability_with_restarts(manager, &lts, &options, &Timing::new(), |snapshot| {
+            assert_expanded_closed(manager, &lts, snapshot, strategy);
+            assert_eq!(snapshot.restarts, restarts, "{strategy:?}");
+            if restarts == 0 && snapshot.iteration == 1 {
+                restarts += 1;
+                return Ok(IterationControl::Restart(prune.clone()));
+            }
+            Ok(IterationControl::Continue)
+        })
+        .expect("Reachability should work correctly");
+
+        assert!(result.complete, "{strategy:?}");
+        assert!(
+            result.states == expected,
+            "{strategy:?}: the pruned exploration differs from the oracle"
+        );
+        assert!(
+            result.pruned == manager.intersection(&expected, &prune).expect("intersection works"),
+            "{strategy:?}: the pruned states are not the reached states in the prune set"
+        );
+        assert!(
+            manager.is_empty(&manager.difference(&result.states, &full.states).expect("diff works")),
+            "{strategy:?}: the pruned exploration found unreachable states"
+        );
+
+        // Stopping in the first iteration after the restart gives an incomplete result.
+        let mut restarted = false;
+        let result = reachability_with_restarts(manager, &lts, &options, &Timing::new(), |_| {
+            if !restarted {
+                restarted = true;
+                return Ok(IterationControl::Restart(empty.clone()));
+            }
+            Ok(IterationControl::Stop)
+        })
+        .expect("Reachability should work correctly");
+        assert!(!result.complete || result.states == full.states, "{strategy:?}");
     }
 
+    // Saturation has no frontier to prune.
     let lts = read_sylvan(manager, &mut &bytes[..]).expect("Loading should work correctly");
     let options = ReachabilityOptions {
         strategy: ExplorationStrategy::Saturation,
-        ..ReachabilityOptions::default()
+        detect_deadlocks: false,
+        cached: true,
+        saturation_rounds: None,
     };
-    let result = reachability_with_snapshots(manager, &lts, &options, &Timing::new(), |_| {
-        Ok(ControlFlow::Continue(()))
-    });
-    assert!(result.is_err(), "saturation has no frontier");
+    assert!(
+        reachability_with_restarts(manager, &lts, &options, &Timing::new(), |_| Ok(
+            IterationControl::Continue
+        ))
+        .is_err()
+    );
 }
 
 fn check_reachability_strategies_agree<B: LddBackend>(manager: &B) {
