@@ -820,6 +820,9 @@ impl WithBackend for SolveSymbolic<'_> {
             )
         })?;
 
+        // Formatting counts the vertex sets, which is only done when the message is logged.
+        info!("{}", symbolic.game);
+
         if let Some(output) = &args.output {
             let (game, _) = convert_symbolic_parity_game(storage, &symbolic.game, &symbolic.vertices)?;
             let mut output_file = File::create(output)?;

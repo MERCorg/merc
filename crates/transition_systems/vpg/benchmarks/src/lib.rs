@@ -31,7 +31,7 @@ use merc_vpg::encode_parity_game;
 use merc_vpg::random_local_parity_game;
 use merc_vpg::random_parity_game;
 
-/// A synthetic symbolic parity game together with the seed (`alpha`, `u`) an attractor
+/// A synthetic symbolic parity game together with the target (`alpha`, `u`) an attractor
 /// benchmark runs against: the vertices at the game's own highest priority, so the attractor
 /// actually grows over several iterations instead of converging immediately.
 pub struct AttractorCase {
@@ -76,8 +76,8 @@ pub fn generate_attractor_case(
 }
 
 /// Builds a [`merc_vpg::random_local_parity_game`] of `width` positions with values below `domain`,
-/// seeded with the vertices whose last position is 0 for Even: only groups below position 0 can pull
-/// vertices into that seed.
+/// with as target the vertices whose last position is 0 for Even: only groups below position 0 can
+/// pull vertices into that target.
 pub fn generate_local_attractor_case(
     manager: &LDDManagerRef,
     rng: &mut StdRng,

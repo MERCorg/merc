@@ -93,7 +93,7 @@ fn check_random_symbolic_game_sinks_match_explicit_deadlocks<B: LddBackend>(mana
 /// [`merc_vpg::SymbolicParityGame::attractor_chaining`] chains the transition groups within an
 /// iteration, and [`merc_vpg::SymbolicParityGame::attractor_saturation`] saturates, but all four are
 /// meant to compute exactly the same least fixpoint — this checks that holds across random games,
-/// seeds and owning players, not just that they terminate. The variants with layers must return
+/// targets and owning players, not just that they terminate. The variants with layers must return
 /// layers that satisfy [`check_attractor_layers`]; the layers themselves do not have to be identical.
 fn check_attractor_variants_agree<B: LddBackend>(manager: &B) {
     random_test(100, |rng| {
@@ -123,7 +123,7 @@ fn check_attractor_variants_agree_on_local_groups<B: LddBackend>(manager: &B) {
     });
 }
 
-/// The assertions of [`check_attractor_variants_agree`] for one game, seeded with its highest priority
+/// The assertions of [`check_attractor_variants_agree`] for one game, with as target its highest priority
 /// block or a random set of vertices, for a random player and, half of the time, a random set of
 /// unexplored vertices.
 fn assert_attractor_variants_agree<B: LddBackend>(
@@ -151,9 +151,9 @@ fn assert_attractor_variants_agree<B: LddBackend>(
         .then(|| random_subset(manager, &singletons, rng, 0.3));
     let incomplete = incomplete.as_ref();
 
-    // Seed the attractor with an arbitrary priority block rather than all of one player's
+    // Target the attractor at an arbitrary priority block rather than all of one player's
     // vertices, so most runs actually grow the set over several iterations instead of
-    // converging in one step, or with a random set of vertices, which is not aligned with the
+    // converging in one step, or at a random set of vertices, which is not aligned with the
     // positions that decide owner and priority.
     let u = if rng.random_bool(0.5) {
         random_subset(manager, &singletons, rng, 0.3)
@@ -204,10 +204,10 @@ fn assert_attractor_variants_agree<B: LddBackend>(
     );
 
     if let Some(layers) = &incremental_strategy {
-        check_attractor_layers(manager, symbolic, alpha, &u, &incremental, layers.as_slice(), true);
+        check_attractor_layers(manager, symbolic, alpha, &u, &incremental, &flat_layers(layers), true);
     }
     if let Some(layers) = &naive_strategy {
-        check_attractor_layers(manager, symbolic, alpha, &u, &naive, layers.as_slice(), false);
+        check_attractor_layers(manager, symbolic, alpha, &u, &naive, &flat_layers(layers), false);
     }
     assert_eq!(
         chaining_strategy.is_some(),
@@ -215,7 +215,7 @@ fn assert_attractor_variants_agree<B: LddBackend>(
         "attractor_chaining must return layers exactly when compute_strategy is set"
     );
     if let Some(layers) = &chaining_strategy {
-        check_attractor_layers(manager, symbolic, alpha, &u, &chaining, layers.as_slice(), false);
+        check_attractor_layers(manager, symbolic, alpha, &u, &chaining, &flat_layers(layers), false);
     }
     assert_eq!(
         saturation_strategy.is_some(),
@@ -223,7 +223,7 @@ fn assert_attractor_variants_agree<B: LddBackend>(
         "attractor_saturation must return layers exactly when compute_strategy is set"
     );
     if let Some(layers) = &saturation_strategy {
-        check_attractor_layers(manager, symbolic, alpha, &u, &saturation, layers.as_slice(), false);
+        check_attractor_layers(manager, symbolic, alpha, &u, &saturation, &flat_layers(layers), false);
     }
 }
 
@@ -265,10 +265,10 @@ fn check_solve_agrees_across_attractor_algorithms<B: LddBackend>(manager: &B) {
 }
 
 /// Asserts the postconditions of the layers of [`SymbolicParityGame::attractor`] of `u` for
-/// `alpha`: `layers[0] = u`, the layers are pairwise disjoint and their union is `attractor`, every
-/// `alpha` vertex in layer `i ≥ 1` has an edge into the layers before it, into layer `i - 1` itself
-/// when `previous_layer_only`, and every opponent vertex in layer `i ≥ 1` has all its edges into the
-/// layers before it.
+/// `alpha`, given as `[L₀, L₁, …, L_k]` (see [`flat_layers`]): `L₀ = u`, the layers are pairwise
+/// disjoint and their union is `attractor`, every `alpha` vertex in layer `i ≥ 1` has an edge into
+/// the layers before it, into layer `i - 1` itself when `previous_layer_only`, and every opponent
+/// vertex in layer `i ≥ 1` has all its edges into the layers before it.
 fn check_attractor_layers<B: LddBackend>(
     manager: &B,
     game: &SymbolicParityGame<B>,
@@ -278,7 +278,10 @@ fn check_attractor_layers<B: LddBackend>(
     layers: &[B::Ldd],
     previous_layer_only: bool,
 ) {
-    assert!(layers[0] == *u, "the first layer must be the seed of the attractor");
+    assert!(
+        layers[0] == *u,
+        "the target of the layers must be the attractor's target"
+    );
 
     let mut below = layers[0].clone();
     for (i, layer) in layers.iter().enumerate().skip(1) {
@@ -325,7 +328,14 @@ fn expand_moves<B: LddBackend>(manager: &B, pieces: &[Vec<B::Ldd>], owned: &B::L
     moves
 }
 
-/// Builds an [`AttractorLayers`] from a non-empty slice of layers.
+/// Returns the target and the layers of `layers` as one list `[L₀, L₁, …, L_k]`.
+fn flat_layers<B: LddBackend>(layers: &AttractorLayers<B>) -> Vec<B::Ldd> {
+    let mut result = vec![layers.target().clone()];
+    result.extend(layers.layers().iter().cloned());
+    result
+}
+
+/// Builds an [`AttractorLayers`] from a non-empty slice `[L₀, L₁, …, L_k]`, with target `L₀`.
 fn attractor_layers_from_slice<B: LddBackend>(layers: &[B::Ldd]) -> AttractorLayers<B> {
     let mut result = AttractorLayers::new(layers[0].clone());
     for layer in &layers[1..] {
@@ -539,8 +549,11 @@ fn check_attractors_on_restricted_games_match_explicit_attractor<B: LddBackend>(
                 "{label}: layers iff compute_strategy"
             );
             if let Some(layers) = layers {
-                let layers = layers.as_slice();
-                assert!(layers[0] == u, "{label}: the first layer must be the seed");
+                let layers = flat_layers(&layers);
+                assert!(
+                    layers[0] == u,
+                    "{label}: the target of the layers must be the attractor's target"
+                );
                 let mut below = layers[0].clone();
                 for (i, layer) in layers.iter().enumerate().skip(1) {
                     assert!(

@@ -391,7 +391,7 @@ fn detect_fatal_attractors_impl<B: LddBackend>(
             SafetyMode::Restricted(safe) => &safe[i],
         };
 
-        // Restricting the seed to `search_space` up front saves a wasted
+        // Restricting the target to `search_space` up front saves a wasted
         // `monotone_attractor` fixpoint.
         let mut x = m.intersection(block, search_space)?;
         let mut y = m.empty_set();
