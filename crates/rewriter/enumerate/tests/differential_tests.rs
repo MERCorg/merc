@@ -19,6 +19,7 @@ use merc_enumerate::FreshVariableGenerator;
 use merc_enumerate::NaiveEnumerator;
 use merc_enumerate::Outcome;
 use merc_lowering::lower_data_specification;
+use merc_sabre::ContextRewriter;
 use merc_sabre::InnermostRewriter;
 use merc_sabre::RewriteSpecification;
 use merc_sabre::Rewriter;
@@ -170,9 +171,9 @@ fn conjunction(terms: &[DataExpression]) -> DataExpression {
 fn check_one_random_goal(
     rng: &mut StdRng,
     plans: &mut NoCloneArc<EnumerationPlans>,
-    enumerator_rewriter: &mut InnermostRewriter,
-    naive_rewriter: &mut InnermostRewriter,
-    checker: &mut InnermostRewriter,
+    enumerator_rewriter: &mut ContextRewriter<InnermostRewriter>,
+    naive_rewriter: &mut ContextRewriter<InnermostRewriter>,
+    checker: &mut ContextRewriter<InnermostRewriter>,
 ) {
     const MAX_BOUND: u32 = 8;
 
@@ -241,9 +242,9 @@ fn test_enumerator_agrees_with_naive_enumerator() {
     let spec = lower(PRELUDE);
     let rewrite_spec = RewriteSpecification::from_data_specification(&spec);
     let mut plans = NoCloneArc::new(EnumerationPlans::build(&spec));
-    let mut enumerator_rewriter = InnermostRewriter::new(&rewrite_spec);
-    let mut naive_rewriter = InnermostRewriter::new(&rewrite_spec);
-    let mut checker = InnermostRewriter::new(&rewrite_spec);
+    let mut enumerator_rewriter = ContextRewriter::new(InnermostRewriter::new(&rewrite_spec));
+    let mut naive_rewriter = ContextRewriter::new(InnermostRewriter::new(&rewrite_spec));
+    let mut checker = ContextRewriter::new(InnermostRewriter::new(&rewrite_spec));
 
     random_test(200, |rng| {
         check_one_random_goal(
@@ -283,7 +284,7 @@ fn test_enumerator_agrees_with_naive_enumerator_on_an_unsatisfiable_goal() {
         .to_term(),
     ]);
 
-    let mut enumerator_rewriter = InnermostRewriter::new(&rewrite_spec);
+    let mut enumerator_rewriter = ContextRewriter::new(InnermostRewriter::new(&rewrite_spec));
     let enumerator = Enumerator::new(
         plans.share(),
         FreshVariableGenerator::new("v", vars.iter().map(|v| v.name().to_string())),
@@ -303,7 +304,7 @@ fn test_enumerator_agrees_with_naive_enumerator_on_an_unsatisfiable_goal() {
     assert!(matches!(outcome, Outcome::Exhausted), "{outcome:?}");
     assert!(enumerator_results.is_empty(), "{enumerator_results:?}");
 
-    let mut naive_rewriter = InnermostRewriter::new(&rewrite_spec);
+    let mut naive_rewriter = ContextRewriter::new(InnermostRewriter::new(&rewrite_spec));
     let mut naive = NaiveEnumerator::new(&mut naive_rewriter, &plans, 3);
     assert_eq!(naive.enumerate_all(&vars, &body), enumerator_results);
 }

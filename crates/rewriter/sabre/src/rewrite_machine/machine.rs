@@ -30,6 +30,7 @@ use crate::matching::conditions::extend_conditions;
 use crate::matching::nonlinear::EquivalenceClass;
 use crate::matching::nonlinear::check_equivalence_classes;
 use crate::matching::nonlinear::derive_equivalence_classes;
+use crate::rewriter::RewriterId;
 use crate::set_automaton::MatchAnnouncement;
 use crate::set_automaton::MatchResult;
 use crate::set_automaton::SetAutomaton;
@@ -92,23 +93,33 @@ enum Then<K> {
     Resume(K),
 }
 
-/// The rewriting machine shared by the rewriters: the automaton of the rules, and the stacks and
-/// caches that rewriting reuses. The rewriters differ only in their [Scheduler].
+/// The rewriting machine shared by the rewriters, which differ only in their [Scheduler]. It
+/// holds what does not change while rewriting; the stacks and caches that rewriting reuses are in
+/// a [MachineContext].
 ///
 /// The right-hand sides of the rules are term stacks (see [TermStack]), which the machine
 /// evaluates in place.
 pub(crate) struct RewriteMachine<E: Enumerator, S: Scheduler> {
+    id: RewriterId,
     /// Matches the symbols that the scheduler leaves to the machine.
     automaton: SetAutomaton<Annotation>,
     term_stacks: TermStacks<S::Hook>,
     scheduler: S,
+    /// Decides `exists`/`forall` quantifiers the rewriter reaches; see [Enumerator].
+    enumerator: E,
+    /// The capacity of the condition cache of a context.
+    max_entries: Option<usize>,
+}
+
+/// What a [RewriteMachine] changes while rewriting.
+pub(crate) struct MachineContext<E: Enumerator, S: Scheduler> {
+    /// The machine that created this context.
+    machine: RewriterId,
     state: S::State,
     stack: InnermostStack<S>,
     builder: TermStackBuilder,
-    /// Caches condition-side normal forms across the whole computation.
+    /// Caches condition-side normal forms across all rewrites with this context.
     condition_cache: ConditionCache,
-    /// Decides `exists`/`forall` quantifiers the rewriter reaches; see [Enumerator].
-    enumerator: E,
     enumerator_context: E::Context,
     /// The state for rewriting binders, see [BinderState].
     binders: BinderState<E::Frame>,
@@ -124,50 +135,64 @@ impl<E: Enumerator, S: Scheduler> RewriteMachine<E, S> {
         max_entries: Option<usize>,
         enumerator: E,
     ) -> Self {
-        let enumerator_context = enumerator.create_context();
         RewriteMachine {
+            id: RewriterId::new(),
             automaton,
             term_stacks,
             scheduler,
+            enumerator,
+            max_entries,
+        }
+    }
+
+    /// Returns a new context for this machine.
+    pub fn create_context(&self) -> MachineContext<E, S> {
+        MachineContext {
+            machine: self.id,
             state: S::State::default(),
             stack: InnermostStack::default(),
             builder: TermStackBuilder::new(),
-            condition_cache: ConditionCache::new(max_entries),
-            enumerator,
-            enumerator_context,
+            condition_cache: ConditionCache::new(self.max_entries),
+            enumerator_context: self.enumerator.create_context(),
             binders: BinderState::default(),
             metrics: RewriteMetrics::default(),
         }
     }
 
-    pub fn metrics(&self) -> &RewriteMetrics {
-        &self.metrics
-    }
-
     /// Replaces the free variables of `t` according to `sigma` and rewrites the result to normal
-    /// form.
-    ///
-    /// `sigma` must map every variable to a term already in normal form: replacements are spliced
-    /// in without being rewritten again.
-    pub fn rewrite_under<Sigma: RewriteSubstitution>(&mut self, t: &DataExpression, sigma: &Sigma) -> DataExpression {
-        self.metrics.reset();
+    /// form, see [crate::InnerRewriter::rewrite_with].
+    pub fn rewrite_under<Sigma: RewriteSubstitution>(
+        &self,
+        context: &mut MachineContext<E, S>,
+        t: &DataExpression,
+        sigma: &Sigma,
+    ) -> DataExpression {
+        debug_assert_eq!(context.machine, self.id, "the context belongs to another rewriter");
+        context.metrics.reset();
 
         debug_trace!("input: {}", t);
 
         let mut context = RewriteContext {
-            stack: &mut self.stack,
-            builder: &mut self.builder,
-            metrics: &mut self.metrics,
+            stack: &mut context.stack,
+            builder: &mut context.builder,
+            metrics: &mut context.metrics,
             automaton: &self.automaton,
             term_stacks: &self.term_stacks,
-            state: &mut self.state,
+            state: &mut context.state,
             scheduler: &self.scheduler,
-            condition_cache: &mut self.condition_cache,
+            condition_cache: &mut context.condition_cache,
             enumerator: &self.enumerator,
-            enumerator_context: &self.enumerator_context,
-            binders: &mut self.binders,
+            enumerator_context: &context.enumerator_context,
+            binders: &mut context.binders,
         };
         rewrite_aux(&mut context, t, sigma)
+    }
+}
+
+impl<E: Enumerator, S: Scheduler> MachineContext<E, S> {
+    /// Returns the metrics of the last rewrite.
+    pub fn metrics(&self) -> &RewriteMetrics {
+        &self.metrics
     }
 }
 
@@ -254,9 +279,10 @@ impl<S: Scheduler> MachineView<'_, '_, '_, S> {
     }
 }
 
-/// The state that rewriting a term needs, borrowed from the [RewriteMachine].
+/// The state that rewriting a term needs, borrowed from the [RewriteMachine] and its
+/// [MachineContext].
 ///
-/// The fields are borrowed separately, rather than through `&mut RewriteMachine`, so that a nested
+/// The fields are borrowed separately, rather than through `&mut MachineContext`, so that a nested
 /// rewrite (a condition, or a quantifier's candidate body) can reuse the same stack while the
 /// automaton is borrowed. It is also the [Rewriter] through which a binder is rewritten
 /// (see [rewrite_binder]), with the same stack, automaton and enumerator.

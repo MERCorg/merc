@@ -7,6 +7,7 @@ use criterion::criterion_group;
 use criterion::criterion_main;
 use merc_data::DataExpression;
 use merc_lowering::lower_data_specification;
+use merc_sabre::ContextRewriter;
 use merc_sabre::InnermostRewriter;
 use merc_sabre::JittyRewriter;
 use merc_sabre::RewriteSpecification;
@@ -99,13 +100,13 @@ fn criterion_benchmark_number_encoding(c: &mut Criterion) {
             if innermost {
                 group.bench_function(format!("innermost {name} {encoding_name}"), |bencher| {
                     let (spec, b) = lower(goal, encoding);
-                    bench_rewriter(bencher, &b, || InnermostRewriter::new(&spec));
+                    bench_rewriter(bencher, &b, || ContextRewriter::new(InnermostRewriter::new(&spec)));
                 });
             }
 
             group.bench_function(format!("jitty {name} {encoding_name}"), |bencher| {
                 let (spec, b) = lower(goal, encoding);
-                bench_rewriter(bencher, &b, || JittyRewriter::new(&spec));
+                bench_rewriter(bencher, &b, || ContextRewriter::new(JittyRewriter::new(&spec)));
             });
         }
     }

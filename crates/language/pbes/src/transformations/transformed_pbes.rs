@@ -1,6 +1,7 @@
 use merc_data::Mcrl2DataSpecification;
 use merc_equations::replace_constants_by_variables;
 use merc_equations::restore_constants;
+use merc_sabre::ContextRewriter;
 use merc_sabre::InnermostRewriter;
 use merc_sabre::RewriteSpecification;
 use merc_sabre::utilities::VecSubstitution;
@@ -102,7 +103,7 @@ impl TransformedPbes {
         }
 
         let specification = RewriteSpecification::from_data_specification(&data_specification);
-        let mut rewriter = InnermostRewriter::new(&specification);
+        let mut rewriter = ContextRewriter::new(InnermostRewriter::new(&specification));
         pbes = simplify_pbes(&pbes);
         pbes = one_point_rule_rewrite(&pbes, &mut rewriter);
         pbes = order_quantified_variables(&pbes, &data_specification);

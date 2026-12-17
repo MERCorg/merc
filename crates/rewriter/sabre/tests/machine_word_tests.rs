@@ -14,6 +14,7 @@ use merc_data::DataExpression;
 use merc_data::MachineNumber;
 use merc_data::MachineWordOp;
 use merc_lowering::lower_data_specification;
+use merc_sabre::ContextRewriter;
 use merc_sabre::InnermostRewriter;
 use merc_sabre::RewriteSpecification;
 use merc_sabre::Rewriter;
@@ -47,7 +48,7 @@ fn apply(rules: &RewriteSpecification, op: MachineWordOp, args: &[DataExpression
 #[cfg_attr(miri, ignore)] // Test is too slow under miri
 fn test_word_valued_operations() {
     let rules = rules();
-    let mut rewriter = InnermostRewriter::new(&rules);
+    let mut rewriter = ContextRewriter::new(InnermostRewriter::new(&rules));
 
     assert_eq!(
         rewriter.rewrite(&apply(
@@ -110,7 +111,7 @@ fn test_word_valued_operations() {
 #[cfg_attr(miri, ignore)] // Miri is too slow to run this test.
 fn test_nested_operations_reduce_innermost_first() {
     let rules = rules();
-    let mut rewriter = InnermostRewriter::new(&rules);
+    let mut rewriter = ContextRewriter::new(InnermostRewriter::new(&rules));
 
     // (1 + 2) + (17 mod 5) == 3 + 2 == 5. Exercises the machine-number sub-term
     // short-circuit in the innermost rewriter as well as the native dispatch.
@@ -143,7 +144,7 @@ fn test_nested_operations_reduce_innermost_first() {
 #[cfg_attr(miri, ignore)] // Test is too slow under miri
 fn test_shift_right_with_bool_argument() {
     let rules = rules();
-    let mut rewriter = InnermostRewriter::new(&rules);
+    let mut rewriter = ContextRewriter::new(InnermostRewriter::new(&rules));
 
     // @shift_right(false, 0b100) == 0b10.
     assert_eq!(
@@ -175,7 +176,7 @@ fn test_shift_right_with_bool_argument() {
 #[cfg_attr(miri, ignore)] // Miri is too slow to run this test.
 fn test_bool_valued_operations() {
     let rules = rules();
-    let mut rewriter = InnermostRewriter::new(&rules);
+    let mut rewriter = ContextRewriter::new(InnermostRewriter::new(&rules));
 
     assert_eq!(
         rewriter.rewrite(&apply(
@@ -225,7 +226,7 @@ fn test_bool_valued_operations() {
 #[cfg_attr(miri, ignore)] // Miri is too slow to run this test.
 fn test_machine_number_is_normal_form() {
     let rules = rules();
-    let mut rewriter = InnermostRewriter::new(&rules);
+    let mut rewriter = ContextRewriter::new(InnermostRewriter::new(&rules));
     assert_eq!(
         rewriter.rewrite(&DataExpression::from(MachineNumber::new(42))),
         DataExpression::from(MachineNumber::new(42))

@@ -12,6 +12,7 @@
 //! `libraries/data/test/rewrite_large_numbers_test.cpp`.
 
 use merc_lowering::lower_data_specification;
+use merc_sabre::ContextRewriter;
 use merc_sabre::InnermostRewriter;
 use merc_sabre::RewriteSpecification;
 use merc_sabre::Rewriter;
@@ -46,7 +47,9 @@ fn rewrite(expr: &str, sort: &str, encoding: NumberEncoding) -> String {
         .protect();
 
     let rules = RewriteSpecification::from_data_specification(&lowered);
-    InnermostRewriter::new(&rules).rewrite(&query).to_string()
+    ContextRewriter::new(InnermostRewriter::new(&rules))
+        .rewrite(&query)
+        .to_string()
 }
 
 /// Asserts that the `Bool` expression `expr` rewrites to `true` under both

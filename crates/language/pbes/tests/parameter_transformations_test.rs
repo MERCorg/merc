@@ -65,6 +65,7 @@ use merc_pbes::read_pbes;
 use merc_pbes::simplify_pbes;
 use merc_pbes::simplify_srf_pbes;
 use merc_pbes::write_pbes;
+use merc_sabre::ContextRewriter;
 use merc_sabre::InnermostRewriter;
 use merc_sabre::RewriteSpecification;
 use merc_sabre::Rewriter;
@@ -334,15 +335,15 @@ fn bool_data_specification() -> Mcrl2DataSpecification {
 
 /// A rewriter for [bool_data_specification]. Completing the data specification and building the
 /// rewriter dominates the time of a test, so it is done once.
-fn bool_rewriter() -> InnermostRewriter {
-    InnermostRewriter::new(&RewriteSpecification::from_data_specification(
+fn bool_rewriter() -> ContextRewriter<InnermostRewriter> {
+    ContextRewriter::new(InnermostRewriter::new(&RewriteSpecification::from_data_specification(
         &bool_data_specification(),
-    ))
+    )))
 }
 
 /// The solution of the initial instantiation of `pbes`, which [random_pbes] generates or a
 /// transformation produces from one, with a [bool_rewriter].
-fn solution(pbes: &Pbes, rewriter: &mut InnermostRewriter) -> bool {
+fn solution(pbes: &Pbes, rewriter: &mut ContextRewriter<InnermostRewriter>) -> bool {
     let mut evaluate = |expression: &DataExpression, w: usize| -> bool {
         let sigma: VecSubstitution = (0..NAMES.len())
             .map(|index| (variable(index), DataExpression::bool_literal(w & (1 << index) != 0)))
@@ -443,7 +444,7 @@ fn solution(pbes: &Pbes, rewriter: &mut InnermostRewriter) -> bool {
 }
 
 /// Applies constant elimination to `pbes`, with a [bool_rewriter].
-fn eliminate_constants(pbes: Pbes, rewriter: &mut InnermostRewriter) -> (Pbes, usize) {
+fn eliminate_constants(pbes: Pbes, rewriter: &mut ContextRewriter<InnermostRewriter>) -> (Pbes, usize) {
     let mut system = IndexedPbes::new(pbes).expect("The PBES is well formed");
     let eliminated = eliminate_constant_parameters(&mut system, rewriter);
     (system.into_pbes(), eliminated.iter().map(VecSubstitution::len).sum())
@@ -1204,7 +1205,9 @@ fn compare(mcrl2: &Path, input: &Path, work: &Path, constants: bool) {
     let data = pbes
         .complete_data_specification()
         .unwrap_or_else(|error| panic!("Failed to complete the data specification: {error}"));
-    let mut rewriter = InnermostRewriter::new(&RewriteSpecification::from_data_specification(&data));
+    let mut rewriter = ContextRewriter::new(InnermostRewriter::new(&RewriteSpecification::from_data_specification(
+        &data,
+    )));
     let mut system = IndexedPbes::new(pbes).expect("The PBES is well formed");
     eliminate_constant_parameters(&mut system, &mut rewriter);
     let result = system.into_pbes();

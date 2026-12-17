@@ -23,6 +23,7 @@ use merc_explore::LPS;
 use merc_explore::StateEffect;
 use merc_explore::Summand;
 use merc_explore::explore;
+use merc_sabre::ContextRewriter;
 use merc_sabre::InnermostRewriter;
 use merc_sabre::RewriteSpecification;
 use merc_sabre::Rewriter;
@@ -359,7 +360,7 @@ impl States {
 /// The per-thread context of a [PbesExplorer].
 pub struct PbesContext {
     /// Rewrites the data expressions, and decides the quantifiers inside them.
-    rewriter: InnermostRewriter<Enumerator>,
+    rewriter: ContextRewriter<InnermostRewriter<Enumerator>>,
     /// Enumerates the solutions of the guards of PBES quantifiers, separately from the
     /// enumerator of the data quantifiers inside the rewriter.
     enumerator: Enumerator,
@@ -463,7 +464,7 @@ impl<'a> PbesExplorer<'a> {
             .collect();
 
         let rewrite_specification = RewriteSpecification::from_data_specification(transformed.data_specification());
-        let mut rewriter = InnermostRewriter::new(&rewrite_specification);
+        let mut rewriter = ContextRewriter::new(InnermostRewriter::new(&rewrite_specification));
         let arguments: Vec<DataExpression> = pbes
             .initial_state
             .arguments()
@@ -718,7 +719,10 @@ impl LPS for PbesExplorer<'_> {
         let quantifiers = Enumerator::new(plans.share(), FreshVariableGenerator::new("@d", names()));
         let enumerator = Enumerator::new(plans, FreshVariableGenerator::new("@p", names()));
         PbesContext {
-            rewriter: InnermostRewriter::with_enumerator(&self.rewrite_specification, quantifiers),
+            rewriter: ContextRewriter::new(InnermostRewriter::with_enumerator(
+                &self.rewrite_specification,
+                quantifiers,
+            )),
             enumerator_context: enumerator.create_context(),
             enumerator,
             frame: EnumeratorFrame::default(),

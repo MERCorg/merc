@@ -10,6 +10,7 @@ use merc_data::DataVariable;
 use merc_data::is_data_application;
 use merc_data::to_untyped_data_expression;
 use merc_rec_tests::load_rec_from_strings;
+use merc_sabre::ContextRewriter;
 use merc_sabre::InnermostRewriter;
 use merc_sabre::JittyRewriter;
 use merc_sabre::NaiveRewriter;
@@ -119,9 +120,24 @@ fn rec_test(rec_files: Vec<&str>, expected_result: &str) {
     let (spec, terms) = load_spec(&rec_files);
     let expected = parse_expected(&terms, expected_result);
 
-    check_rewriter(&mut InnermostRewriter::new(&spec), &terms, &expected, "inner");
-    check_rewriter(&mut JittyRewriter::new(&spec), &terms, &expected, "jitty");
-    check_rewriter(&mut SabreRewriter::new(&spec), &terms, &expected, "sabre");
+    check_rewriter(
+        &mut ContextRewriter::new(InnermostRewriter::new(&spec)),
+        &terms,
+        &expected,
+        "inner",
+    );
+    check_rewriter(
+        &mut ContextRewriter::new(JittyRewriter::new(&spec)),
+        &terms,
+        &expected,
+        "jitty",
+    );
+    check_rewriter(
+        &mut ContextRewriter::new(SabreRewriter::new(&spec)),
+        &terms,
+        &expected,
+        "sabre",
+    );
 }
 
 #[cfg_attr(miri, ignore)]
@@ -167,7 +183,12 @@ fn test_rec_specification_naive(rec_files: Vec<&str>, expected_result: &str) {
     let (spec, terms) = load_spec(&rec_files);
     let expected = parse_expected(&terms, expected_result);
 
-    check_rewriter(&mut NaiveRewriter::new(&spec), &terms, &expected, "naive");
+    check_rewriter(
+        &mut ContextRewriter::new(NaiveRewriter::new(&spec)),
+        &terms,
+        &expected,
+        "naive",
+    );
 }
 
 /// Pins the substitution-aware path of every engine to its plain one on specifications with
@@ -186,9 +207,24 @@ fn test_rec_specification_substitution(rec_files: Vec<&str>, expected_result: &s
     let (spec, terms) = load_spec(&rec_files);
     let expected = parse_expected(&terms, expected_result);
 
-    check_rewriter_with_substitution(&mut InnermostRewriter::new(&spec), &terms, &expected, "innermost");
-    check_rewriter_with_substitution(&mut SabreRewriter::new(&spec), &terms, &expected, "sabre");
-    check_rewriter_with_substitution(&mut NaiveRewriter::new(&spec), &terms, &expected, "naive");
+    check_rewriter_with_substitution(
+        &mut ContextRewriter::new(InnermostRewriter::new(&spec)),
+        &terms,
+        &expected,
+        "innermost",
+    );
+    check_rewriter_with_substitution(
+        &mut ContextRewriter::new(SabreRewriter::new(&spec)),
+        &terms,
+        &expected,
+        "sabre",
+    );
+    check_rewriter_with_substitution(
+        &mut ContextRewriter::new(NaiveRewriter::new(&spec)),
+        &terms,
+        &expected,
+        "naive",
+    );
 }
 
 // These tests are too slow without optimisations.

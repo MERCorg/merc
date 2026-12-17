@@ -7,8 +7,8 @@ use merc_data::DataExpressionRef;
 use merc_utilities::debug_trace;
 
 use crate::AnnouncementInnermost;
+use crate::InnerRewriter;
 use crate::RewriteSpecification;
-use crate::Rewriter;
 use crate::set_automaton::MatchResult;
 use crate::set_automaton::SetAutomaton;
 use crate::utilities::DataPositionIndexed;
@@ -19,8 +19,12 @@ pub struct NaiveRewriter {
     apma: SetAutomaton<AnnouncementInnermost>,
 }
 
-impl Rewriter for NaiveRewriter {
-    fn rewrite(&mut self, t: &DataExpression) -> DataExpression {
+impl InnerRewriter for NaiveRewriter {
+    type Context = ();
+
+    fn create_context(&self) {}
+
+    fn rewrite(&self, _context: &mut (), t: &DataExpression) -> DataExpression {
         NaiveRewriter::rewrite_aux(&self.apma, t.copy())
     }
 }

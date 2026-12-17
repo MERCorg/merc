@@ -15,6 +15,7 @@ use merc_enumerate::QuantifierKind;
 use merc_enumerate::WitnessOutcome;
 use merc_enumerate::simplify_one_point;
 use merc_lowering::lower_data_specification;
+use merc_sabre::ContextRewriter;
 use merc_sabre::InnermostRewriter;
 use merc_sabre::RewriteSpecification;
 use merc_sabre::Rewriter;
@@ -93,7 +94,7 @@ fn test_enumerate_finds_every_bounded_solution() {
          eqn goal(n) = lt(n, dsucc(dsucc(dsucc(dsucc(dsucc(dzero))))));", // n < 5
     );
     let rewrite_spec = RewriteSpecification::from_data_specification(&spec);
-    let mut rewriter = InnermostRewriter::new(&rewrite_spec);
+    let mut rewriter = ContextRewriter::new(InnermostRewriter::new(&rewrite_spec));
     let plans = NoCloneArc::new(EnumerationPlans::build(&spec));
 
     let (vars, body) = goal(&spec, "goal");
@@ -138,7 +139,7 @@ fn test_enumerate_never_truncates_past_the_default_limits() {
          eqn goal(n) = lt(n, {bound});"
     ));
     let rewrite_spec = RewriteSpecification::from_data_specification(&spec);
-    let mut rewriter = InnermostRewriter::new(&rewrite_spec);
+    let mut rewriter = ContextRewriter::new(InnermostRewriter::new(&rewrite_spec));
     let plans = NoCloneArc::new(EnumerationPlans::build(&spec));
 
     let (vars, body) = goal(&spec, "goal");
@@ -189,7 +190,7 @@ fn test_enumerate_is_fair_across_two_infinite_variables() {
          eqn goal(n, m) = lt(n, dsucc(dsucc(dsucc(dzero)))) && lt(m, dsucc(dsucc(dsucc(dzero))));", // n<3 && m<3
     );
     let rewrite_spec = RewriteSpecification::from_data_specification(&spec);
-    let mut rewriter = InnermostRewriter::new(&rewrite_spec);
+    let mut rewriter = ContextRewriter::new(InnermostRewriter::new(&rewrite_spec));
     let plans = NoCloneArc::new(EnumerationPlans::build(&spec));
 
     let (vars, body) = goal(&spec, "goal");
@@ -227,7 +228,7 @@ fn test_simplify_one_point_then_enumerate_normalized_matches_direct_enumeration(
          eqn goal(m, n) = (m == dsucc(dzero)) && lt(n, dsucc(dsucc(dsucc(dzero))));", // m == 1 && n < 3
     );
     let rewrite_spec = RewriteSpecification::from_data_specification(&spec);
-    let mut rewriter = InnermostRewriter::new(&rewrite_spec);
+    let mut rewriter = ContextRewriter::new(InnermostRewriter::new(&rewrite_spec));
     let plans = NoCloneArc::new(EnumerationPlans::build(&spec));
 
     let (vars, body) = goal(&spec, "goal");
@@ -278,7 +279,7 @@ fn test_find_witness_exists_finds_a_small_witness() {
         numeral_source(7)
     ));
     let rewrite_spec = RewriteSpecification::from_data_specification(&spec);
-    let mut rewriter = InnermostRewriter::new(&rewrite_spec);
+    let mut rewriter = ContextRewriter::new(InnermostRewriter::new(&rewrite_spec));
     let plans = NoCloneArc::new(EnumerationPlans::build(&spec));
 
     let (vars, body) = goal(&spec, "goal");
@@ -316,7 +317,7 @@ fn test_find_witness_gives_up_past_the_bound() {
         numeral_source(target)
     ));
     let rewrite_spec = RewriteSpecification::from_data_specification(&spec);
-    let mut rewriter = InnermostRewriter::new(&rewrite_spec);
+    let mut rewriter = ContextRewriter::new(InnermostRewriter::new(&rewrite_spec));
     let plans = NoCloneArc::new(EnumerationPlans::build(&spec));
 
     let (vars, body) = goal(&spec, "goal");
@@ -347,7 +348,7 @@ fn test_find_witness_forall_holds_over_a_finite_sort() {
          eqn goal(b) = b || !b;",
     );
     let rewrite_spec = RewriteSpecification::from_data_specification(&spec);
-    let mut rewriter = InnermostRewriter::new(&rewrite_spec);
+    let mut rewriter = ContextRewriter::new(InnermostRewriter::new(&rewrite_spec));
     let plans = NoCloneArc::new(EnumerationPlans::build(&spec));
 
     let (vars, body) = goal(&spec, "goal");
@@ -383,7 +384,7 @@ fn test_find_witness_forall_finds_a_counterexample_to_an_equation() {
              dsucc(i) == dsucc(j) = i == j;",
     );
     let rewrite_spec = RewriteSpecification::from_data_specification(&spec);
-    let mut rewriter = InnermostRewriter::new(&rewrite_spec);
+    let mut rewriter = ContextRewriter::new(InnermostRewriter::new(&rewrite_spec));
     let plans = NoCloneArc::new(EnumerationPlans::build(&spec));
 
     let (vars, body) = goal(&spec, "goal");
@@ -419,7 +420,7 @@ fn test_find_witness_forall_does_not_claim_an_undecided_body_holds() {
          eqn goal(b) = p(b);",
     );
     let rewrite_spec = RewriteSpecification::from_data_specification(&spec);
-    let mut rewriter = InnermostRewriter::new(&rewrite_spec);
+    let mut rewriter = ContextRewriter::new(InnermostRewriter::new(&rewrite_spec));
     let plans = NoCloneArc::new(EnumerationPlans::build(&spec));
 
     let (vars, body) = goal(&spec, "goal");
@@ -463,7 +464,7 @@ fn goal_on_lhs(spec: &Mcrl2DataSpecification, name: &str) -> (Vec<DataVariable>,
 /// Enumerates the solutions of goal `name` in `spec`, stopping after `max` of them.
 fn solutions(spec: &Mcrl2DataSpecification, name: &str, max: usize) -> (Outcome, Vec<Vec<DataExpression>>) {
     let rewrite_spec = RewriteSpecification::from_data_specification(spec);
-    let mut rewriter = InnermostRewriter::new(&rewrite_spec);
+    let mut rewriter = ContextRewriter::new(InnermostRewriter::new(&rewrite_spec));
     let (vars, body) = goal_on_lhs(spec, name);
 
     let enumerator = Enumerator::new(NoCloneArc::new(EnumerationPlans::build(spec)), generator_for(&vars));
@@ -489,7 +490,7 @@ fn solutions(spec: &Mcrl2DataSpecification, name: &str, max: usize) -> (Outcome,
 /// Searches for a witness of `kind` for goal `name` in `spec`.
 fn witness(spec: &Mcrl2DataSpecification, name: &str, kind: QuantifierKind) -> WitnessOutcome {
     let rewrite_spec = RewriteSpecification::from_data_specification(spec);
-    let mut rewriter = InnermostRewriter::new(&rewrite_spec);
+    let mut rewriter = ContextRewriter::new(InnermostRewriter::new(&rewrite_spec));
     let (vars, body) = goal_on_lhs(spec, name);
 
     let enumerator = Enumerator::new(NoCloneArc::new(EnumerationPlans::build(spec)), generator_for(&vars));
@@ -507,7 +508,7 @@ fn witness(spec: &Mcrl2DataSpecification, name: &str, kind: QuantifierKind) -> W
 fn value(spec: &Mcrl2DataSpecification, name: &str) -> DataExpression {
     let rewrite_spec = RewriteSpecification::from_data_specification(spec);
     let (_, body) = goal_on_lhs(spec, name);
-    InnermostRewriter::new(&rewrite_spec).rewrite(&body)
+    ContextRewriter::new(InnermostRewriter::new(&rewrite_spec)).rewrite(&body)
 }
 
 #[test]

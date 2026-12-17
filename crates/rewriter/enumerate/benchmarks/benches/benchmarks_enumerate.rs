@@ -22,6 +22,7 @@ use merc_enumerate::Enumerator;
 use merc_enumerate::EnumeratorFrame;
 use merc_enumerate::FreshVariableGenerator;
 use merc_lowering::lower_data_specification;
+use merc_sabre::ContextRewriter;
 use merc_sabre::InnermostRewriter;
 use merc_sabre::JittyRewriter;
 use merc_sabre::RewriteSpecification;
@@ -86,7 +87,7 @@ fn criterion_benchmark_bounded_enumeration(c: &mut Criterion) {
     let spec = lower(PRELUDE);
     let rewrite_spec = RewriteSpecification::from_data_specification(&spec);
     let plans = NoCloneArc::new(EnumerationPlans::build(&spec));
-    let mut rewriter = InnermostRewriter::new(&rewrite_spec);
+    let mut rewriter = ContextRewriter::new(InnermostRewriter::new(&rewrite_spec));
     let enumerator = Enumerator::new(plans, FreshVariableGenerator::new("v", std::iter::empty()));
     let context = enumerator.create_context();
     let mut frame = EnumeratorFrame::default();
@@ -203,13 +204,19 @@ fn criterion_benchmark_quantifier_goals(c: &mut Criterion) {
 
             group.bench_function(format!("innermost {name} {encoding_name}"), |bencher| {
                 let (body, rewrite_spec, mut plans) = setup();
-                let new_rewriter = || InnermostRewriter::with_enumerator(&rewrite_spec, enumerator(plans.share()));
+                let new_rewriter = || {
+                    ContextRewriter::new(InnermostRewriter::with_enumerator(
+                        &rewrite_spec,
+                        enumerator(plans.share()),
+                    ))
+                };
                 bench_goal(bencher, &body, expected, new_rewriter);
             });
 
             group.bench_function(format!("jitty {name} {encoding_name}"), |bencher| {
                 let (body, rewrite_spec, mut plans) = setup();
-                let new_rewriter = || JittyRewriter::with_enumerator(&rewrite_spec, enumerator(plans.share()));
+                let new_rewriter =
+                    || ContextRewriter::new(JittyRewriter::with_enumerator(&rewrite_spec, enumerator(plans.share())));
                 bench_goal(bencher, &body, expected, new_rewriter);
             });
         }

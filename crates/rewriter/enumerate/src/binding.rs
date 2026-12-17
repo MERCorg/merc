@@ -360,6 +360,7 @@ mod tests {
     use merc_data::DataFunctionSymbol;
     use merc_data::DataVariable;
     use merc_data::SortExpression;
+    use merc_sabre::ContextRewriter;
     use merc_sabre::InnermostRewriter;
     use merc_sabre::RewriteSpecification;
 
@@ -384,7 +385,7 @@ mod tests {
         .into();
 
         let mut arena = BindingArena::default();
-        let mut rewriter = InnermostRewriter::new(&RewriteSpecification::new(vec![]));
+        let mut rewriter = ContextRewriter::new(InnermostRewriter::new(&RewriteSpecification::new(vec![])));
         let mut resolved = Vec::new();
         arena.chain.write(|guard| {
             let chain = BindingChain::default();
@@ -415,7 +416,7 @@ mod tests {
         let v_value: DataExpression = DataApplication::with_args(&c, &[DataExpression::from(x)]).into();
 
         let mut arena = BindingArena::default();
-        let mut rewriter = InnermostRewriter::new(&RewriteSpecification::new(vec![]));
+        let mut rewriter = ContextRewriter::new(InnermostRewriter::new(&RewriteSpecification::new(vec![])));
         let mut resolved = Vec::new();
         arena.chain.write(|guard| {
             let chain = BindingArena::extend(guard, BindingChain::default(), &v.copy(), &v_value.copy());
@@ -474,7 +475,7 @@ mod tests {
         arena.chain.write(|guard| {
             BindingArena::resolve(
                 guard,
-                &mut InnermostRewriter::new(&RewriteSpecification::new(vec![])),
+                &mut ContextRewriter::new(InnermostRewriter::new(&RewriteSpecification::new(vec![]))),
                 &mut arena.arguments,
                 BindingChain::default(),
                 &[v],
