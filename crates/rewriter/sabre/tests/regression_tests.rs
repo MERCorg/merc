@@ -16,6 +16,7 @@ use merc_data::DataWhrDecl;
 use merc_data::to_untyped_data_expression;
 use merc_sabre::Condition;
 use merc_sabre::ContextRewriter;
+#[cfg(debug_assertions)]
 use merc_sabre::InnerRewriter;
 use merc_sabre::InnermostRewriter;
 use merc_sabre::JittyRewriter;

@@ -123,15 +123,16 @@ impl<R: InnerRewriter> Rewriter for ContextRewriter<R> {
     }
 }
 
-/// Identifies a rewriter, to check that a context is used with the rewriter that created it.
+/// Identifies a rewriter or an enumerator, to check that a context is used with the one that
+/// created it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) struct RewriterId(usize);
+pub struct OwnerId(usize);
 
-impl RewriterId {
-    /// Returns an id that no other rewriter has.
-    pub fn new() -> Self {
+impl OwnerId {
+    /// Returns an id that no other call returns.
+    pub fn unique() -> Self {
         static NEXT: AtomicUsize = AtomicUsize::new(0);
         // Only the uniqueness of the value matters, so it orders nothing.
-        RewriterId(NEXT.fetch_add(1, Ordering::Relaxed))
+        OwnerId(NEXT.fetch_add(1, Ordering::Relaxed))
     }
 }
