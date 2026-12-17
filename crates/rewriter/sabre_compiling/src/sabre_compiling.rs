@@ -153,10 +153,9 @@ mod tests {
     use merc_data::DataExpression;
     use merc_data::to_untyped_data_expression;
     use merc_rec_tests::load_rec_from_strings;
-    use merc_sabre::ContextRewriter;
+    use merc_sabre::InnerRewriter;
     use merc_sabre::InnermostRewriter;
     use merc_sabre::RewriteSpecification;
-    use merc_sabre::Rewriter;
     use merc_sabre::Rule;
     use merc_sabre::test_utility::assert_contexts_are_independent;
     use test_log::test;
@@ -174,14 +173,15 @@ mod tests {
         .unwrap();
 
         let spec = spec.to_rewrite_spec();
-        let mut rewriter = ContextRewriter::new(SabreCompilingRewriter::new(&spec, true, true).unwrap());
-        let mut oracle = ContextRewriter::new(InnermostRewriter::new(&spec));
+        let rewriter = SabreCompilingRewriter::new(&spec, true, true).unwrap();
+        let oracle = InnermostRewriter::new(&spec);
+        let mut oracle_context = oracle.create_context();
 
         for t in terms {
             let data_term = to_untyped_data_expression(t, None);
-            let rewritten_term = rewriter.rewrite(&data_term);
+            let rewritten_term = rewriter.rewrite(&mut rewriter.create_context(), &data_term);
 
-            assert_eq!(rewritten_term, oracle.rewrite(&data_term));
+            assert_eq!(rewritten_term, oracle.rewrite(&mut oracle_context, &data_term));
             assert_eq!(
                 rewritten_term.to_string().chars().filter(|c| *c == 's').count(),
                 120, // 5! = 120.
@@ -199,8 +199,9 @@ mod tests {
         let spec = fallback_spec();
         // Compile into a fresh temporary directory, so that it does not share `./tmp` with another
         // test running at the same time.
-        let mut rewriter = ContextRewriter::new(SabreCompilingRewriter::new(&spec, true, false).unwrap());
-        let mut oracle = ContextRewriter::new(InnermostRewriter::new(&spec));
+        let rewriter = SabreCompilingRewriter::new(&spec, true, false).unwrap();
+        let oracle = InnermostRewriter::new(&spec);
+        let mut oracle_context = oracle.create_context();
 
         let cases = [
             // Both rules match `f(a, b)` and the rewriters need not pick the same one, so the inputs
@@ -225,9 +226,13 @@ mod tests {
         for (input, expected) in cases {
             let input = term(input, &[]);
             let expected = term(expected, &[]);
-            assert_eq!(oracle.rewrite(&input), expected, "innermost on {input}");
+            assert_eq!(
+                oracle.rewrite(&mut oracle_context, &input),
+                expected,
+                "innermost on {input}"
+            );
 
-            let result = rewriter.rewrite(&input);
+            let result = rewriter.rewrite(&mut rewriter.create_context(), &input);
             if result != expected {
                 mismatches.push(format!("{input} gives {result}, expected {expected}"));
             }
@@ -243,8 +248,9 @@ mod tests {
         let spec = fallback_spec();
         // Compile into a fresh temporary directory, so that it does not share `./tmp` with another
         // test running at the same time.
-        let mut rewriter = ContextRewriter::new(SabreCompilingRewriter::new(&spec, true, false).unwrap());
-        let mut oracle = ContextRewriter::new(InnermostRewriter::new(&spec));
+        let rewriter = SabreCompilingRewriter::new(&spec, true, false).unwrap();
+        let oracle = InnermostRewriter::new(&spec);
+        let mut oracle_context = oracle.create_context();
 
         let cases = [
             ("f(y, b)", "c2"),
@@ -258,9 +264,13 @@ mod tests {
         for (input, expected) in cases {
             let input = term(input, &["y"]);
             let expected = term(expected, &["y"]);
-            assert_eq!(oracle.rewrite(&input), expected, "innermost on {input}");
+            assert_eq!(
+                oracle.rewrite(&mut oracle_context, &input),
+                expected,
+                "innermost on {input}"
+            );
 
-            let result = rewriter.rewrite(&input);
+            let result = rewriter.rewrite(&mut rewriter.create_context(), &input);
             if result != expected {
                 mismatches.push(format!("{input} gives {result}, expected {expected}"));
             }

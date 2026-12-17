@@ -360,7 +360,8 @@ mod tests {
     use merc_data::DataFunctionSymbol;
     use merc_data::DataVariable;
     use merc_data::SortExpression;
-    use merc_sabre::ContextRewriter;
+    use merc_sabre::BoundRewriter;
+    use merc_sabre::InnerRewriter;
     use merc_sabre::InnermostRewriter;
     use merc_sabre::RewriteSpecification;
 
@@ -385,7 +386,8 @@ mod tests {
         .into();
 
         let mut arena = BindingArena::default();
-        let mut rewriter = ContextRewriter::new(InnermostRewriter::new(&RewriteSpecification::new(vec![])));
+        let rewriter = InnermostRewriter::new(&RewriteSpecification::new(vec![]));
+        let mut context = rewriter.create_context();
         let mut resolved = Vec::new();
         arena.chain.write(|guard| {
             let chain = BindingChain::default();
@@ -395,7 +397,7 @@ mod tests {
 
             BindingArena::resolve(
                 guard,
-                &mut rewriter,
+                &mut BoundRewriter::new(&rewriter, &mut context),
                 &mut arena.arguments,
                 chain,
                 std::slice::from_ref(&v),
@@ -416,13 +418,14 @@ mod tests {
         let v_value: DataExpression = DataApplication::with_args(&c, &[DataExpression::from(x)]).into();
 
         let mut arena = BindingArena::default();
-        let mut rewriter = ContextRewriter::new(InnermostRewriter::new(&RewriteSpecification::new(vec![])));
+        let rewriter = InnermostRewriter::new(&RewriteSpecification::new(vec![]));
+        let mut context = rewriter.create_context();
         let mut resolved = Vec::new();
         arena.chain.write(|guard| {
             let chain = BindingArena::extend(guard, BindingChain::default(), &v.copy(), &v_value.copy());
             BindingArena::resolve(
                 guard,
-                &mut rewriter,
+                &mut BoundRewriter::new(&rewriter, &mut context),
                 &mut arena.arguments,
                 chain,
                 std::slice::from_ref(&v),
@@ -473,9 +476,10 @@ mod tests {
         let mut resolved = Vec::new();
         let mut arena = BindingArena::default();
         arena.chain.write(|guard| {
+            let rewriter = InnermostRewriter::new(&RewriteSpecification::new(vec![]));
             BindingArena::resolve(
                 guard,
-                &mut ContextRewriter::new(InnermostRewriter::new(&RewriteSpecification::new(vec![]))),
+                &mut BoundRewriter::new(&rewriter, &mut rewriter.create_context()),
                 &mut arena.arguments,
                 BindingChain::default(),
                 &[v],

@@ -9,7 +9,7 @@ use crate::utilities::apply_substitution;
 /// Rewrites terms to normal form.
 ///
 /// The rewriters of this crate are split into an [InnerRewriter], which threads can share, and its
-/// context. A [ContextRewriter] or a [BoundRewriter] combines both into a [Rewriter].
+/// context. A [BoundRewriter] combines both into a [Rewriter].
 pub trait Rewriter {
     /// Rewrites the given term into normal form.
     fn rewrite(&mut self, term: &DataExpression) -> DataExpression;
@@ -91,35 +91,6 @@ impl<R: InnerRewriter> Rewriter for BoundRewriter<'_, R> {
 
     fn rewrite_with<S: RewriteSubstitution>(&mut self, term: &DataExpression, sigma: &S) -> DataExpression {
         self.rewriter.rewrite_with(self.context, term, sigma)
-    }
-}
-
-/// A [Rewriter] that owns an [InnerRewriter] and one context of it, for use on a single thread.
-pub struct ContextRewriter<R: InnerRewriter> {
-    rewriter: R,
-    context: R::Context,
-}
-
-impl<R: InnerRewriter> ContextRewriter<R> {
-    /// Combines `rewriter` with a new context.
-    pub fn new(rewriter: R) -> Self {
-        let context = rewriter.create_context();
-        ContextRewriter { rewriter, context }
-    }
-
-    /// Returns the context, which for example holds the metrics of the last rewrite.
-    pub fn context(&self) -> &R::Context {
-        &self.context
-    }
-}
-
-impl<R: InnerRewriter> Rewriter for ContextRewriter<R> {
-    fn rewrite(&mut self, term: &DataExpression) -> DataExpression {
-        self.rewriter.rewrite(&mut self.context, term)
-    }
-
-    fn rewrite_with<S: RewriteSubstitution>(&mut self, term: &DataExpression, sigma: &S) -> DataExpression {
-        self.rewriter.rewrite_with(&mut self.context, term, sigma)
     }
 }
 

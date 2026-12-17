@@ -30,7 +30,6 @@ pub use rewrite_specification::Condition;
 pub use rewrite_specification::RewriteSpecification;
 pub use rewrite_specification::Rule;
 pub use rewriter::BoundRewriter;
-pub use rewriter::ContextRewriter;
 pub use rewriter::InnerRewriter;
 pub use rewriter::OwnerId;
 pub use rewriter::Rewriter;

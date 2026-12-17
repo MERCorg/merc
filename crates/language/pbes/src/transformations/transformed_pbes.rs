@@ -3,7 +3,9 @@ use merc_data::RepresentativeGenerator;
 use merc_equations::instantiate_global_variables;
 use merc_equations::replace_constants_by_variables;
 use merc_equations::restore_constants;
-use merc_sabre::ContextRewriter;
+use merc_sabre::BoundRewriter;
+use merc_sabre::InnerRewriter;
+use merc_sabre::InnermostContext;
 use merc_sabre::InnermostRewriter;
 use merc_sabre::RewriteSpecification;
 use merc_sabre::utilities::VecSubstitution;
@@ -183,7 +185,7 @@ impl TransformedPbes {
     fn transform(
         &mut self,
         transformation: PbesTransformation,
-        rewriter: &mut Option<ContextRewriter<InnermostRewriter>>,
+        rewriter: &mut Option<(InnermostRewriter, InnermostContext)>,
     ) -> Result<(), MercError> {
         if let Some(AppliedPbesTransformation::ReplaceConstantsByVariables) = self.transformations.last() {
             return Err(
@@ -209,7 +211,7 @@ impl TransformedPbes {
             PbesTransformation::OnePointRuleRewrite => {
                 self.pbes = IndexedPbes::new(one_point_rule_rewrite(
                     self.pbes.pbes(),
-                    cached(rewriter, data_specification),
+                    &mut cached(rewriter, data_specification),
                 ))?;
                 AppliedPbesTransformation::OnePointRuleRewrite
             }
@@ -220,7 +222,7 @@ impl TransformedPbes {
             PbesTransformation::ReplaceConstantsByVariables => {
                 let names = self.pbes.pbes().variable_names();
                 self.sigma =
-                    replace_constants_by_variables(&mut self.pbes, names, cached(rewriter, data_specification));
+                    replace_constants_by_variables(&mut self.pbes, names, &mut cached(rewriter, data_specification));
                 AppliedPbesTransformation::ReplaceConstantsByVariables
             }
         };
@@ -259,13 +261,16 @@ impl TransformedPbes {
     }
 }
 
-/// The rewriter in `cache`, which is built for `data_specification` when there is none yet.
+/// The rewriter in `cache` with its context, which are built for `data_specification` when there are none yet.
 fn cached<'a>(
-    cache: &'a mut Option<ContextRewriter<InnermostRewriter>>,
+    cache: &'a mut Option<(InnermostRewriter, InnermostContext)>,
     data_specification: &Mcrl2DataSpecification,
-) -> &'a mut ContextRewriter<InnermostRewriter> {
-    cache.get_or_insert_with(|| {
+) -> BoundRewriter<'a, InnermostRewriter> {
+    let (rewriter, context) = cache.get_or_insert_with(|| {
         let specification = RewriteSpecification::from_data_specification(data_specification);
-        ContextRewriter::new(InnermostRewriter::new(&specification))
-    })
+        let rewriter = InnermostRewriter::new(&specification);
+        let context = rewriter.create_context();
+        (rewriter, context)
+    });
+    BoundRewriter::new(rewriter, context)
 }

@@ -7,11 +7,10 @@ use criterion::criterion_group;
 use criterion::criterion_main;
 use merc_data::DataExpression;
 use merc_lowering::lower_data_specification;
-use merc_sabre::ContextRewriter;
+use merc_sabre::InnerRewriter;
 use merc_sabre::InnermostRewriter;
 use merc_sabre::JittyRewriter;
 use merc_sabre::RewriteSpecification;
-use merc_sabre::Rewriter;
 use merc_syntax::SourceMap;
 use merc_syntax::UntypedDataSpecification;
 use merc_typecheck::DataSpecification;
@@ -100,13 +99,13 @@ fn criterion_benchmark_number_encoding(c: &mut Criterion) {
             if innermost {
                 group.bench_function(format!("innermost {name} {encoding_name}"), |bencher| {
                     let (spec, b) = lower(goal, encoding);
-                    bench_rewriter(bencher, &b, || ContextRewriter::new(InnermostRewriter::new(&spec)));
+                    bench_rewriter(bencher, &b, || InnermostRewriter::new(&spec));
                 });
             }
 
             group.bench_function(format!("jitty {name} {encoding_name}"), |bencher| {
                 let (spec, b) = lower(goal, encoding);
-                bench_rewriter(bencher, &b, || ContextRewriter::new(JittyRewriter::new(&spec)));
+                bench_rewriter(bencher, &b, || JittyRewriter::new(&spec));
             });
         }
     }
@@ -114,14 +113,25 @@ fn criterion_benchmark_number_encoding(c: &mut Criterion) {
 }
 
 /// Times rewriting `b` to `true` with a fresh rewriter made by `new_rewriter` per iteration.
-fn bench_rewriter<R: Rewriter>(bencher: &mut Bencher<'_>, b: &DataExpression, new_rewriter: impl Fn() -> R) {
-    assert_eq!(new_rewriter().rewrite(b), DataExpression::bool_literal(true), "{b}");
+fn bench_rewriter<R: InnerRewriter>(bencher: &mut Bencher<'_>, b: &DataExpression, new_rewriter: impl Fn() -> R) {
+    let new_rewriter = || {
+        let rewriter = new_rewriter();
+        let context = rewriter.create_context();
+        (rewriter, context)
+    };
+
+    let (rewriter, mut context) = new_rewriter();
+    assert_eq!(
+        rewriter.rewrite(&mut context, b),
+        DataExpression::bool_literal(true),
+        "{b}"
+    );
     bencher.iter_batched(
         new_rewriter,
-        |mut rewriter| {
-            let result = rewriter.rewrite(b);
+        |(rewriter, mut context)| {
+            let result = rewriter.rewrite(&mut context, b);
             // Dropped after timing, like the rewriter.
-            (rewriter, result)
+            (rewriter, context, result)
         },
         BatchSize::LargeInput,
     );

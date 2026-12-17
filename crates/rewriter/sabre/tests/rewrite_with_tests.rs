@@ -8,11 +8,10 @@ use merc_data::DataExpression;
 use merc_data::DataVariable;
 use merc_data::collect_variables;
 use merc_sabre::Condition;
-use merc_sabre::ContextRewriter;
+use merc_sabre::InnerRewriter;
 use merc_sabre::InnermostRewriter;
 use merc_sabre::NaiveRewriter;
 use merc_sabre::RewriteSpecification;
-use merc_sabre::Rewriter;
 use merc_sabre::Rule;
 use merc_sabre::SabreRewriter;
 use merc_sabre::test_utility::create_rewrite_rule;
@@ -50,18 +49,21 @@ fn assert_all_engines(
     sigma: &HashMap<DataVariable, DataExpression>,
     expected: &DataExpression,
 ) {
+    let innermost = InnermostRewriter::new(spec);
     assert_eq!(
-        &ContextRewriter::new(InnermostRewriter::new(spec)).rewrite_with(input, sigma),
+        &innermost.rewrite_with(&mut innermost.create_context(), input, sigma),
         expected,
         "InnermostRewriter result mismatch"
     );
+    let sabre = SabreRewriter::new(spec);
     assert_eq!(
-        &ContextRewriter::new(SabreRewriter::new(spec)).rewrite_with(input, sigma),
+        &sabre.rewrite_with(&mut sabre.create_context(), input, sigma),
         expected,
         "SabreRewriter result mismatch"
     );
+    let naive = NaiveRewriter::new(spec);
     assert_eq!(
-        &ContextRewriter::new(NaiveRewriter::new(spec)).rewrite_with(input, sigma),
+        &naive.rewrite_with(&mut naive.create_context(), input, sigma),
         expected,
         "NaiveRewriter result mismatch"
     );
@@ -83,31 +85,25 @@ fn test_empty_substitution_reproduces_rewrite() {
     let spec = plus_spec();
     let input = term("plus(s(zero), s(s(zero)))", &[]);
     let expected = term("s(s(s(zero)))", &[]);
+    let innermost = InnermostRewriter::new(&spec);
 
+    assert_eq!(innermost.rewrite(&mut innermost.create_context(), &input), expected);
     assert_eq!(
-        ContextRewriter::new(InnermostRewriter::new(&spec)).rewrite(&input),
+        innermost.rewrite_with(&mut innermost.create_context(), &input, &EmptySubstitution),
         expected
     );
-    assert_eq!(
-        ContextRewriter::new(InnermostRewriter::new(&spec)).rewrite_with(&input, &EmptySubstitution),
-        expected
-    );
+    let sabre = SabreRewriter::new(&spec);
 
+    assert_eq!(sabre.rewrite(&mut sabre.create_context(), &input), expected);
     assert_eq!(
-        ContextRewriter::new(SabreRewriter::new(&spec)).rewrite(&input),
+        sabre.rewrite_with(&mut sabre.create_context(), &input, &EmptySubstitution),
         expected
     );
-    assert_eq!(
-        ContextRewriter::new(SabreRewriter::new(&spec)).rewrite_with(&input, &EmptySubstitution),
-        expected
-    );
+    let naive = NaiveRewriter::new(&spec);
 
+    assert_eq!(naive.rewrite(&mut naive.create_context(), &input), expected);
     assert_eq!(
-        ContextRewriter::new(NaiveRewriter::new(&spec)).rewrite(&input),
-        expected
-    );
-    assert_eq!(
-        ContextRewriter::new(NaiveRewriter::new(&spec)).rewrite_with(&input, &EmptySubstitution),
+        naive.rewrite_with(&mut naive.create_context(), &input, &EmptySubstitution),
         expected
     );
 }
@@ -178,13 +174,13 @@ fn test_variable_at_an_observed_position_blocks_the_match() {
 fn test_plain_rewrite_leaves_open_terms_alone() {
     let spec = plus_spec();
     let input = term("plus(zero, y)", &["y"]);
+    let innermost = InnermostRewriter::new(&spec);
 
-    assert_eq!(
-        ContextRewriter::new(InnermostRewriter::new(&spec)).rewrite(&input),
-        input
-    );
-    assert_eq!(ContextRewriter::new(SabreRewriter::new(&spec)).rewrite(&input), input);
-    assert_eq!(ContextRewriter::new(NaiveRewriter::new(&spec)).rewrite(&input), input);
+    assert_eq!(innermost.rewrite(&mut innermost.create_context(), &input), input);
+    let sabre = SabreRewriter::new(&spec);
+    assert_eq!(sabre.rewrite(&mut sabre.create_context(), &input), input);
+    let naive = NaiveRewriter::new(&spec);
+    assert_eq!(naive.rewrite(&mut naive.create_context(), &input), input);
 }
 
 /// The image of a variable is assumed to be in normal form and is spliced in without being
@@ -197,16 +193,17 @@ fn test_substituted_value_is_not_rewritten() {
         create_rewrite_rule("a", "b", &[]).unwrap(),
     ]);
 
-    let mut rewriter = ContextRewriter::new(InnermostRewriter::new(&spec));
-    let substituted = rewriter.rewrite_with(&term("f(x)", &["x"]), &substitution(&[("x", "a")]));
+    let rewriter = InnermostRewriter::new(&spec);
+    let mut context = rewriter.create_context();
+    let substituted = rewriter.rewrite_with(&mut context, &term("f(x)", &["x"]), &substitution(&[("x", "a")]));
     assert_eq!(substituted, term("g(a)", &[]));
-    assert_eq!(rewriter.context().metrics().rewrite_steps, 1);
+    assert_eq!(context.metrics().rewrite_steps, 1);
 
     // Rewriting the same term with `a` spelled out instead normalises it to `b` first, which
     // costs the extra rewrite step that the normal-form assumption saves.
-    let rewritten = rewriter.rewrite(&term("f(a)", &[]));
+    let rewritten = rewriter.rewrite(&mut context, &term("f(a)", &[]));
     assert_eq!(rewritten, term("g(b)", &[]));
-    assert_eq!(rewriter.context().metrics().rewrite_steps, 2);
+    assert_eq!(context.metrics().rewrite_steps, 2);
 }
 
 /// A non-linear pattern whose repeated variable is only equal after substituting.
@@ -369,16 +366,19 @@ fn test_rewrite_under_shadowed_substitution() {
     let expected = term("x", &["x"]);
 
     let sigma = Shadowed::new(&sigma, &shadowed);
+    let innermost = InnermostRewriter::new(&spec);
     assert_eq!(
-        ContextRewriter::new(InnermostRewriter::new(&spec)).rewrite_with(&input, &sigma),
+        innermost.rewrite_with(&mut innermost.create_context(), &input, &sigma),
         expected
     );
+    let sabre = SabreRewriter::new(&spec);
     assert_eq!(
-        ContextRewriter::new(SabreRewriter::new(&spec)).rewrite_with(&input, &sigma),
+        sabre.rewrite_with(&mut sabre.create_context(), &input, &sigma),
         expected
     );
+    let naive = NaiveRewriter::new(&spec);
     assert_eq!(
-        ContextRewriter::new(NaiveRewriter::new(&spec)).rewrite_with(&input, &sigma),
+        naive.rewrite_with(&mut naive.create_context(), &input, &sigma),
         expected
     );
 }

@@ -14,7 +14,7 @@ use merc_lowering::lower_data_specification;
 use merc_rewriter::DataRewriter;
 use merc_rewriter::InnerDataRewriter;
 use merc_rewriter::RewriterKind;
-use merc_sabre::ContextRewriter;
+use merc_sabre::BoundRewriter;
 #[cfg(debug_assertions)]
 use merc_sabre::InnerRewriter;
 use merc_sabre::InnermostRewriter;
@@ -112,11 +112,20 @@ fn test_random_rewriters_agree_with_their_engine() {
         let (data_spec, terms) = lower("Bool", &expressions);
         let spec = RewriteSpecification::from_data_specification(&data_spec);
 
-        let mut naive = ContextRewriter::new(NaiveRewriter::new(&spec));
-        assert_agrees(RewriterKind::Naive, &data_spec, &mut naive, &terms);
-        let mut innermost = ContextRewriter::new(InnermostRewriter::new(&spec));
+        let naive = NaiveRewriter::new(&spec);
+        assert_agrees(
+            RewriterKind::Naive,
+            &data_spec,
+            &mut BoundRewriter::new(&naive, &mut naive.create_context()),
+            &terms,
+        );
+        let innermost = InnermostRewriter::new(&spec);
+        let mut innermost_context = innermost.create_context();
+        let mut innermost = BoundRewriter::new(&innermost, &mut innermost_context);
         assert_agrees(RewriterKind::Innermost, &data_spec, &mut innermost, &terms);
-        let mut jitty = ContextRewriter::new(JittyRewriter::new(&spec));
+        let jitty = JittyRewriter::new(&spec);
+        let mut jitty_context = jitty.create_context();
+        let mut jitty = BoundRewriter::new(&jitty, &mut jitty_context);
         assert_agrees(RewriterKind::Jitty, &data_spec, &mut jitty, &terms);
         #[cfg(feature = "compiling")]
         assert_agrees(RewriterKind::InnermostCompiling, &data_spec, &mut innermost, &terms);

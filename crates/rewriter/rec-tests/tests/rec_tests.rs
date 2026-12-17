@@ -10,7 +10,8 @@ use merc_data::DataVariable;
 use merc_data::is_data_application;
 use merc_data::to_untyped_data_expression;
 use merc_rec_tests::load_rec_from_strings;
-use merc_sabre::ContextRewriter;
+use merc_sabre::BoundRewriter;
+use merc_sabre::InnerRewriter;
 use merc_sabre::InnermostRewriter;
 use merc_sabre::JittyRewriter;
 use merc_sabre::NaiveRewriter;
@@ -119,21 +120,24 @@ fn rec_test(rec_files: Vec<&str>, expected_result: &str) {
 
     let (spec, terms) = load_spec(&rec_files);
     let expected = parse_expected(&terms, expected_result);
+    let innermost = InnermostRewriter::new(&spec);
 
     check_rewriter(
-        &mut ContextRewriter::new(InnermostRewriter::new(&spec)),
+        &mut BoundRewriter::new(&innermost, &mut innermost.create_context()),
         &terms,
         &expected,
         "inner",
     );
+    let jitty = JittyRewriter::new(&spec);
     check_rewriter(
-        &mut ContextRewriter::new(JittyRewriter::new(&spec)),
+        &mut BoundRewriter::new(&jitty, &mut jitty.create_context()),
         &terms,
         &expected,
         "jitty",
     );
+    let sabre = SabreRewriter::new(&spec);
     check_rewriter(
-        &mut ContextRewriter::new(SabreRewriter::new(&spec)),
+        &mut BoundRewriter::new(&sabre, &mut sabre.create_context()),
         &terms,
         &expected,
         "sabre",
@@ -182,9 +186,10 @@ fn test_rec_specification_naive(rec_files: Vec<&str>, expected_result: &str) {
 
     let (spec, terms) = load_spec(&rec_files);
     let expected = parse_expected(&terms, expected_result);
+    let rewriter = NaiveRewriter::new(&spec);
 
     check_rewriter(
-        &mut ContextRewriter::new(NaiveRewriter::new(&spec)),
+        &mut BoundRewriter::new(&rewriter, &mut rewriter.create_context()),
         &terms,
         &expected,
         "naive",
@@ -206,21 +211,24 @@ fn test_rec_specification_substitution(rec_files: Vec<&str>, expected_result: &s
 
     let (spec, terms) = load_spec(&rec_files);
     let expected = parse_expected(&terms, expected_result);
+    let innermost = InnermostRewriter::new(&spec);
 
     check_rewriter_with_substitution(
-        &mut ContextRewriter::new(InnermostRewriter::new(&spec)),
+        &mut BoundRewriter::new(&innermost, &mut innermost.create_context()),
         &terms,
         &expected,
         "innermost",
     );
+    let sabre = SabreRewriter::new(&spec);
     check_rewriter_with_substitution(
-        &mut ContextRewriter::new(SabreRewriter::new(&spec)),
+        &mut BoundRewriter::new(&sabre, &mut sabre.create_context()),
         &terms,
         &expected,
         "sabre",
     );
+    let naive = NaiveRewriter::new(&spec);
     check_rewriter_with_substitution(
-        &mut ContextRewriter::new(NaiveRewriter::new(&spec)),
+        &mut BoundRewriter::new(&naive, &mut naive.create_context()),
         &terms,
         &expected,
         "naive",

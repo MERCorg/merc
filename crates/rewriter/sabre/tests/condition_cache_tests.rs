@@ -11,10 +11,9 @@ use merc_aterm::ATerm;
 use merc_data::DataExpression;
 use merc_data::to_untyped_data_expression;
 use merc_sabre::Condition;
-use merc_sabre::ContextRewriter;
+use merc_sabre::InnerRewriter;
 use merc_sabre::InnermostRewriter;
 use merc_sabre::RewriteSpecification;
-use merc_sabre::Rewriter;
 use merc_sabre::Rule;
 use merc_sabre::SabreRewriter;
 
@@ -64,14 +63,16 @@ fn test_condition_cache_reduces_steps_across_unrelated_rules() {
     let input = term(&format!("check({})", nat_literal(N)), &[]);
     let expected = term("ok", &[]);
 
-    let mut uncached = ContextRewriter::new(InnermostRewriter::with_condition_cache_capacity(&spec, None));
-    let result = uncached.rewrite(&input);
-    let uncached_stats = uncached.context().metrics().clone();
+    let uncached = InnermostRewriter::with_condition_cache_capacity(&spec, None);
+    let mut uncached_context = uncached.create_context();
+    let result = uncached.rewrite(&mut uncached_context, &input);
+    let uncached_stats = uncached_context.metrics().clone();
     assert_eq!(result, expected, "InnermostRewriter: uncached result mismatch");
 
-    let mut cached = ContextRewriter::new(InnermostRewriter::new(&spec));
-    let result = cached.rewrite(&input);
-    let cached_stats = cached.context().metrics().clone();
+    let cached = InnermostRewriter::new(&spec);
+    let mut cached_context = cached.create_context();
+    let result = cached.rewrite(&mut cached_context, &input);
+    let cached_stats = cached_context.metrics().clone();
     assert_eq!(result, expected, "InnermostRewriter: default-capacity result mismatch");
 
     assert!(
@@ -90,14 +91,16 @@ fn test_condition_cache_reduces_steps_across_unrelated_rules() {
         cached_stats.condition_cache_hits
     );
 
-    let mut uncached_sabre = ContextRewriter::new(SabreRewriter::with_condition_cache_capacity(&spec, None));
-    let result = uncached_sabre.rewrite(&input);
-    let uncached_stats = uncached_sabre.context().metrics().clone();
+    let uncached_sabre = SabreRewriter::with_condition_cache_capacity(&spec, None);
+    let mut uncached_sabre_context = uncached_sabre.create_context();
+    let result = uncached_sabre.rewrite(&mut uncached_sabre_context, &input);
+    let uncached_stats = uncached_sabre_context.metrics().clone();
     assert_eq!(result, expected, "SabreRewriter: uncached result mismatch");
 
-    let mut cached_sabre = ContextRewriter::new(SabreRewriter::new(&spec));
-    let result = cached_sabre.rewrite(&input);
-    let cached_stats = cached_sabre.context().metrics().clone();
+    let cached_sabre = SabreRewriter::new(&spec);
+    let mut cached_sabre_context = cached_sabre.create_context();
+    let result = cached_sabre.rewrite(&mut cached_sabre_context, &input);
+    let cached_stats = cached_sabre_context.metrics().clone();
     assert_eq!(result, expected, "SabreRewriter: default-capacity result mismatch");
 
     assert!(
@@ -117,17 +120,19 @@ fn test_condition_cache_correct_under_heavy_eviction() {
     let input = term(&format!("check({})", nat_literal(N)), &[]);
     let expected = term("ok", &[]);
 
-    let mut inner = ContextRewriter::new(InnermostRewriter::with_condition_cache_capacity(&spec, Some(1)));
-    let result = inner.rewrite(&input);
-    let _ = inner.context().metrics().clone();
+    let inner = InnermostRewriter::with_condition_cache_capacity(&spec, Some(1));
+    let mut inner_context = inner.create_context();
+    let result = inner.rewrite(&mut inner_context, &input);
+    let _ = inner_context.metrics().clone();
     assert_eq!(
         result, expected,
         "a 1-entry cache must still be correct, just ineffective"
     );
 
-    let mut sabre = ContextRewriter::new(SabreRewriter::with_condition_cache_capacity(&spec, Some(1)));
-    let result = sabre.rewrite(&input);
-    let _ = sabre.context().metrics().clone();
+    let sabre = SabreRewriter::with_condition_cache_capacity(&spec, Some(1));
+    let mut sabre_context = sabre.create_context();
+    let result = sabre.rewrite(&mut sabre_context, &input);
+    let _ = sabre_context.metrics().clone();
     assert_eq!(
         result, expected,
         "a 1-entry cache must still be correct, just ineffective"

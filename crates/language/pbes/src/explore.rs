@@ -23,10 +23,11 @@ use merc_explore::LPS;
 use merc_explore::StateEffect;
 use merc_explore::Summand;
 use merc_explore::explore;
-use merc_sabre::ContextRewriter;
+use merc_sabre::BoundRewriter;
+use merc_sabre::InnerRewriter;
+use merc_sabre::InnermostContext;
 use merc_sabre::InnermostRewriter;
 use merc_sabre::RewriteSpecification;
-use merc_sabre::Rewriter;
 use merc_sabre::utilities::RewriteSubstitution;
 use merc_sabre::utilities::VecSubstitution;
 use merc_syntax::Quantifier;
@@ -360,7 +361,9 @@ impl States {
 /// The per-thread context of a [PbesExplorer].
 pub struct PbesContext {
     /// Rewrites the data expressions, and decides the quantifiers inside them.
-    rewriter: ContextRewriter<InnermostRewriter<Enumerator>>,
+    rewriter: InnermostRewriter<Enumerator>,
+    /// The context of `rewriter`.
+    rewriter_context: InnermostContext<Enumerator>,
     /// Enumerates the solutions of the guards of PBES quantifiers, separately from the
     /// enumerator of the data quantifiers inside the rewriter.
     enumerator: Enumerator,
@@ -464,12 +467,13 @@ impl<'a> PbesExplorer<'a> {
             .collect();
 
         let rewrite_specification = RewriteSpecification::from_data_specification(transformed.data_specification());
-        let mut rewriter = ContextRewriter::new(InnermostRewriter::new(&rewrite_specification));
+        let rewriter = InnermostRewriter::new(&rewrite_specification);
+        let mut context = rewriter.create_context();
         let arguments: Vec<DataExpression> = pbes
             .initial_state
             .arguments()
             .iter()
-            .map(|argument| rewriter.rewrite(&argument))
+            .map(|argument| rewriter.rewrite(&mut context, &argument))
             .collect();
         let initial = PropositionalVariableInstantiation::new(pbes.initial_state.name().value(), &arguments);
         let mut initial_state = Vec::new();
@@ -576,7 +580,9 @@ fn constant(value: bool) -> PbesExpression {
 fn instantiate(rhs: &Rhs, context: &mut PbesContext) -> Result<PbesExpression, MercError> {
     match rhs {
         Rhs::Data(data) => {
-            let result = context.rewriter.rewrite_with(data, &context.environment);
+            let result = context
+                .rewriter
+                .rewrite_with(&mut context.rewriter_context, data, &context.environment);
             if result.is_true() || result.is_false() {
                 Ok(result.into())
             } else {
@@ -586,7 +592,11 @@ fn instantiate(rhs: &Rhs, context: &mut PbesContext) -> Result<PbesExpression, M
         Rhs::Instantiation(name, arguments) => {
             let arguments: Vec<DataExpression> = arguments
                 .iter()
-                .map(|argument| context.rewriter.rewrite_with(argument, &context.environment))
+                .map(|argument| {
+                    context
+                        .rewriter
+                        .rewrite_with(&mut context.rewriter_context, argument, &context.environment)
+                })
                 .collect();
             Ok(PropositionalVariableInstantiation::new(name, &arguments).into())
         }
@@ -663,14 +673,16 @@ fn solutions(
 ) -> Result<Vec<Vec<DataExpression>>, MercError> {
     let scope = context.environment.bindings.len();
     context.environment.bind_free(variables);
-    let guard = context.rewriter.rewrite_with(guard, &context.environment);
+    let guard = context
+        .rewriter
+        .rewrite_with(&mut context.rewriter_context, guard, &context.environment);
     context.environment.bindings.truncate(scope);
 
     let mut solutions = Vec::new();
     let outcome = context.enumerator.enumerate_normalized(
         &context.enumerator_context,
         &mut context.frame,
-        &mut context.rewriter,
+        &mut BoundRewriter::new(&context.rewriter, &mut context.rewriter_context),
         variables,
         guard,
         |_, solution| {
@@ -718,11 +730,10 @@ impl LPS for PbesExplorer<'_> {
         let mut plans = NoCloneArc::new(EnumerationPlans::build(self.transformed.data_specification()));
         let quantifiers = Enumerator::new(plans.share(), FreshVariableGenerator::new("@d", names()));
         let enumerator = Enumerator::new(plans, FreshVariableGenerator::new("@p", names()));
+        let rewriter = InnermostRewriter::with_enumerator(&self.rewrite_specification, quantifiers);
         PbesContext {
-            rewriter: ContextRewriter::new(InnermostRewriter::with_enumerator(
-                &self.rewrite_specification,
-                quantifiers,
-            )),
+            rewriter_context: rewriter.create_context(),
+            rewriter,
             enumerator_context: enumerator.create_context(),
             enumerator,
             frame: EnumeratorFrame::default(),

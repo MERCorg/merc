@@ -10,11 +10,10 @@ use merc_enumerate::EnumerationPlans;
 use merc_enumerate::Enumerator;
 use merc_enumerate::FreshVariableGenerator;
 use merc_lowering::lower_data_specification;
-use merc_sabre::ContextRewriter;
+use merc_sabre::InnerRewriter;
 use merc_sabre::InnermostRewriter;
 use merc_sabre::JittyRewriter;
 use merc_sabre::RewriteSpecification;
-use merc_sabre::Rewriter;
 use merc_sabre::test_utility::assert_contexts_are_independent;
 use merc_syntax::UntypedDataSpecification;
 use merc_typecheck::DataSpecification;
@@ -41,14 +40,11 @@ fn goal_body(spec: &Mcrl2DataSpecification) -> DataExpression {
         .protect()
 }
 
-fn rewriter_with_enumerator(data_spec: &Mcrl2DataSpecification) -> ContextRewriter<InnermostRewriter<Enumerator>> {
+fn rewriter_with_enumerator(data_spec: &Mcrl2DataSpecification) -> InnermostRewriter<Enumerator> {
     let spec = RewriteSpecification::from_data_specification(data_spec);
     let plans = NoCloneArc::new(EnumerationPlans::build(data_spec));
     let generator = FreshVariableGenerator::new("v", std::iter::empty());
-    ContextRewriter::new(InnermostRewriter::with_enumerator(
-        &spec,
-        Enumerator::new(plans, generator),
-    ))
+    InnermostRewriter::with_enumerator(&spec, Enumerator::new(plans, generator))
 }
 
 #[test]
@@ -57,7 +53,8 @@ fn test_exists_over_nat_is_decided_true() {
     let data_spec = lower("exists n: Nat . n == 5");
     let body = goal_body(&data_spec);
 
-    let result = rewriter_with_enumerator(&data_spec).rewrite(&body);
+    let rewriter = rewriter_with_enumerator(&data_spec);
+    let result = rewriter.rewrite(&mut rewriter.create_context(), &body);
     assert_eq!(result, DataExpression::bool_literal(true));
 }
 
@@ -67,7 +64,8 @@ fn test_forall_over_nat_is_decided_false() {
     let data_spec = lower("forall n: Nat . n == 5");
     let body = goal_body(&data_spec);
 
-    let result = rewriter_with_enumerator(&data_spec).rewrite(&body);
+    let rewriter = rewriter_with_enumerator(&data_spec);
+    let result = rewriter.rewrite(&mut rewriter.create_context(), &body);
     assert_eq!(result, DataExpression::bool_literal(false));
 }
 
@@ -78,7 +76,8 @@ fn test_a_directly_nested_quantifier_is_also_decided() {
     let data_spec = lower("exists n: Nat . n == 0 && forall m: Nat . m == m");
     let body = goal_body(&data_spec);
 
-    let result = rewriter_with_enumerator(&data_spec).rewrite(&body);
+    let rewriter = rewriter_with_enumerator(&data_spec);
+    let result = rewriter.rewrite(&mut rewriter.create_context(), &body);
     assert_eq!(result, DataExpression::bool_literal(true));
 }
 
@@ -95,7 +94,8 @@ fn test_a_dependent_nested_quantifier_is_decided() {
         let data_spec = lower(goal);
         let body = goal_body(&data_spec);
 
-        let result = rewriter_with_enumerator(&data_spec).rewrite(&body);
+        let rewriter = rewriter_with_enumerator(&data_spec);
+        let result = rewriter.rewrite(&mut rewriter.create_context(), &body);
         assert_eq!(result, DataExpression::bool_literal(expected), "{goal}");
     }
 }
@@ -108,7 +108,8 @@ fn test_an_undecided_quantifier_under_an_operator_is_matched_as_a_normal_form() 
     let data_spec = lower("forall x: Nat . x < 3 => exists y: Nat . y < 3 && x + y == 2");
     let body = goal_body(&data_spec);
 
-    let result = rewriter_with_enumerator(&data_spec).rewrite(&body);
+    let rewriter = rewriter_with_enumerator(&data_spec);
+    let result = rewriter.rewrite(&mut rewriter.create_context(), &body);
     assert_eq!(result, DataExpression::bool_literal(true));
 }
 
@@ -144,9 +145,10 @@ fn assert_rewrites_to(spec: &str, expr: &str, expected: &str) {
             .protect()
     };
 
-    let mut rewriter = rewriter_with_enumerator(&data_spec);
-    let result = rewriter.rewrite(&rhs("b"));
-    let expected_result = rewriter.rewrite(&rhs("e"));
+    let rewriter = rewriter_with_enumerator(&data_spec);
+    let mut context = rewriter.create_context();
+    let result = rewriter.rewrite(&mut context, &rhs("b"));
+    let expected_result = rewriter.rewrite(&mut context, &rhs("e"));
     assert_eq!(result, expected_result, "{expr} should rewrite to {expected}");
 }
 
@@ -354,16 +356,18 @@ fn test_random_search_leaves_no_fresh_variable_free() {
         let (data_spec, formulas) = random_formulas(rng, 60);
         let spec = RewriteSpecification::from_data_specification(&data_spec);
         let mut plans = NoCloneArc::new(EnumerationPlans::build(&data_spec));
-        let mut innermost = ContextRewriter::new(InnermostRewriter::with_enumerator(
-            &spec,
-            limited_enumerator(&mut plans),
-        ));
-        let mut jitty = ContextRewriter::new(JittyRewriter::with_enumerator(&spec, limited_enumerator(&mut plans)));
+        let innermost = InnermostRewriter::with_enumerator(&spec, limited_enumerator(&mut plans));
+        let mut innermost_context = innermost.create_context();
+        let jitty = JittyRewriter::with_enumerator(&spec, limited_enumerator(&mut plans));
+        let mut jitty_context = jitty.create_context();
 
         let mut undecided = 0;
         for formula in &formulas {
             let free = free_variables(formula);
-            for result in [innermost.rewrite(formula), jitty.rewrite(formula)] {
+            for result in [
+                innermost.rewrite(&mut innermost_context, formula),
+                jitty.rewrite(&mut jitty_context, formula),
+            ] {
                 for variable in free_variables(&result) {
                     assert!(
                         free.contains(&variable),

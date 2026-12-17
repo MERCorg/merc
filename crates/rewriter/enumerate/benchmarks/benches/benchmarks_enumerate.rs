@@ -22,11 +22,11 @@ use merc_enumerate::Enumerator;
 use merc_enumerate::EnumeratorFrame;
 use merc_enumerate::FreshVariableGenerator;
 use merc_lowering::lower_data_specification;
-use merc_sabre::ContextRewriter;
+use merc_sabre::BoundRewriter;
+use merc_sabre::InnerRewriter;
 use merc_sabre::InnermostRewriter;
 use merc_sabre::JittyRewriter;
 use merc_sabre::RewriteSpecification;
-use merc_sabre::Rewriter;
 use merc_syntax::SourceMap;
 use merc_syntax::UntypedDataSpecification;
 use merc_typecheck::DataSpecification;
@@ -87,7 +87,9 @@ fn criterion_benchmark_bounded_enumeration(c: &mut Criterion) {
     let spec = lower(PRELUDE);
     let rewrite_spec = RewriteSpecification::from_data_specification(&spec);
     let plans = NoCloneArc::new(EnumerationPlans::build(&spec));
-    let mut rewriter = ContextRewriter::new(InnermostRewriter::new(&rewrite_spec));
+    let rewriter = InnermostRewriter::new(&rewrite_spec);
+    let mut rewriter_context = rewriter.create_context();
+    let mut rewriter = BoundRewriter::new(&rewriter, &mut rewriter_context);
     let enumerator = Enumerator::new(plans, FreshVariableGenerator::new("v", std::iter::empty()));
     let context = enumerator.create_context();
     let mut frame = EnumeratorFrame::default();
@@ -204,19 +206,13 @@ fn criterion_benchmark_quantifier_goals(c: &mut Criterion) {
 
             group.bench_function(format!("innermost {name} {encoding_name}"), |bencher| {
                 let (body, rewrite_spec, mut plans) = setup();
-                let new_rewriter = || {
-                    ContextRewriter::new(InnermostRewriter::with_enumerator(
-                        &rewrite_spec,
-                        enumerator(plans.share()),
-                    ))
-                };
+                let new_rewriter = || InnermostRewriter::with_enumerator(&rewrite_spec, enumerator(plans.share()));
                 bench_goal(bencher, &body, expected, new_rewriter);
             });
 
             group.bench_function(format!("jitty {name} {encoding_name}"), |bencher| {
                 let (body, rewrite_spec, mut plans) = setup();
-                let new_rewriter =
-                    || ContextRewriter::new(JittyRewriter::with_enumerator(&rewrite_spec, enumerator(plans.share())));
+                let new_rewriter = || JittyRewriter::with_enumerator(&rewrite_spec, enumerator(plans.share()));
                 bench_goal(bencher, &body, expected, new_rewriter);
             });
         }
@@ -226,23 +222,30 @@ fn criterion_benchmark_quantifier_goals(c: &mut Criterion) {
 
 /// Times rewriting `body` to `expected`, with a fresh rewriter made by `new_rewriter` per
 /// iteration.
-fn bench_goal<R: Rewriter>(
+fn bench_goal<R: InnerRewriter>(
     bencher: &mut Bencher<'_>,
     body: &DataExpression,
     expected: bool,
     mut new_rewriter: impl FnMut() -> R,
 ) {
+    let mut new_rewriter = || {
+        let rewriter = new_rewriter();
+        let context = rewriter.create_context();
+        (rewriter, context)
+    };
+
+    let (rewriter, mut context) = new_rewriter();
     assert_eq!(
-        new_rewriter().rewrite(body),
+        rewriter.rewrite(&mut context, body),
         DataExpression::bool_literal(expected),
         "{body}"
     );
     bencher.iter_batched(
         new_rewriter,
-        |mut rewriter| {
-            let result = rewriter.rewrite(body);
+        |(rewriter, mut context)| {
+            let result = rewriter.rewrite(&mut context, body);
             // Dropped after timing, since dropping a rewriter takes about a millisecond.
-            (rewriter, result)
+            (rewriter, context, result)
         },
         BatchSize::LargeInput,
     );

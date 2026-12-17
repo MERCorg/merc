@@ -178,9 +178,9 @@ mod tests {
     use merc_data::DataVariable;
     use merc_data::SortExpression;
     use merc_data::is_bool_literal;
-    use merc_sabre::ContextRewriter;
+    use merc_sabre::BoundRewriter;
+    use merc_sabre::InnerRewriter;
     use merc_sabre::RewriteSpecification;
-    use merc_sabre::Rewriter;
     use merc_sabre::Rule;
     use merc_sabre::SabreRewriter;
     use merc_utilities::random_test;
@@ -216,7 +216,7 @@ mod tests {
     /// A small, hand-built rewrite system standing in for the `==`/`&&`
     /// fragment of the `Bool` prelude: `eq(x, x) = true`, `and(true, y) = y`,
     /// `and(false, y) = false`.
-    fn rewriter() -> ContextRewriter<SabreRewriter> {
+    fn rewriter() -> SabreRewriter {
         let x = variable("x");
         let y: DataExpression = DataVariable::with_sort("y", SortExpression::bool().copy()).into();
 
@@ -228,7 +228,7 @@ mod tests {
                 DataExpression::bool_literal(false),
             ),
         ]);
-        ContextRewriter::new(SabreRewriter::new(&spec))
+        SabreRewriter::new(&spec)
     }
 
     /// Applies [simplify_one_point], and returns the remaining variables, the residual condition, and the eliminated
@@ -238,7 +238,10 @@ mod tests {
         vars: &[DataVariable],
         mut condition: DataExpression,
     ) -> (Vec<DataVariable>, DataExpression, Vec<(DataVariable, DataExpression)>) {
-        let (remaining, eliminated) = simplify_one_point(&mut rewriter(), kind, vars, &mut condition);
+        let rewriter = rewriter();
+        let mut context = rewriter.create_context();
+        let mut rewriter = BoundRewriter::new(&rewriter, &mut context);
+        let (remaining, eliminated) = simplify_one_point(&mut rewriter, kind, vars, &mut condition);
         let values = eliminated
             .variables()
             .iter()
@@ -269,7 +272,9 @@ mod tests {
 
             assert!(remaining.is_empty(), "shape {index} must bind `n`");
             assert_eq!(eliminated, [(n.clone(), five.clone())]);
-            assert_eq!(residual, rewriter().rewrite(&shape(index, five.clone())));
+            let rewriter = rewriter();
+            let expected = rewriter.rewrite(&mut rewriter.create_context(), &shape(index, five.clone()));
+            assert_eq!(residual, expected);
         }
     }
 
@@ -442,7 +447,8 @@ mod tests {
                     }
                 };
             }
-            let condition = rewriter().rewrite(&condition);
+            let rewriter = rewriter();
+            let condition = rewriter.rewrite(&mut rewriter.create_context(), &condition);
             let vars = ["n", "m", "k"].map(variable);
 
             let (remaining, residual, eliminated) = simplify(kind, &vars, condition.clone());

@@ -16,10 +16,9 @@ programmatically for demonstration purposes, or for testing.
 use merc_aterm::ATerm;
 
 use merc_sabre::test_utility::create_rewrite_rule;
-use merc_sabre::ContextRewriter;
+use merc_sabre::InnerRewriter;
 use merc_sabre::RewriteSpecification;
 use merc_sabre::SabreRewriter;
-use merc_sabre::Rewriter;
 
 use merc_data::to_untyped_data_expression;
 
@@ -29,10 +28,11 @@ let rule_succ = create_rewrite_rule("plus(x, S(y))", "S(plus(x, y))", &["x", "y"
 
 let spec = RewriteSpecification::new(vec![rule_zero, rule_succ]);
 
-let mut rewriter = ContextRewriter::new(SabreRewriter::new(&spec));
+let rewriter = SabreRewriter::new(&spec);
+let mut context = rewriter.create_context();
 let term = to_untyped_data_expression(ATerm::from_string("plus(S(S(0)), S(0))").unwrap(), None);
 
-let rewritten_term = rewriter.rewrite(&term);
+let rewritten_term = rewriter.rewrite(&mut context, &term);
 assert_eq!(rewritten_term.to_string(), "S(S(S(0)))");
 ```
 
@@ -44,10 +44,10 @@ matching.
 
 Each of these implements `InnerRewriter`: the rewriter itself does not change
 while rewriting, so threads can share it by reference, and everything that does
-change is in a context, of which every thread creates its own. A
-`ContextRewriter` owns a rewriter and one context, and a `BoundRewriter` borrows
-them. Both implement `Rewriter`, which rewrites without naming the context. The
-`merc_rewriter` crate selects one of the rewriters at run time.
+change is in a context, of which every thread creates its own. A `BoundRewriter`
+borrows a rewriter and a context, and implements `Rewriter`, which rewrites
+without naming the context. The `merc_rewriter` crate selects one of the
+rewriters at run time.
 
 ## Changelog
 
@@ -60,8 +60,10 @@ branch of `if`.
 A rewriter is split into a part that threads can share and a context:
 
 - The trait `RewriteEngine` is renamed to `Rewriter`.
-- The rewriters implement the new trait `InnerRewriter` instead. Use
-  `ContextRewriter::new(rewriter)` where a `RewriteEngine` was used before.
+- The rewriters implement the new trait `InnerRewriter` instead, whose `rewrite`
+  takes a context made by `create_context`. Use
+  `BoundRewriter::new(&rewriter, &mut context)` where a `RewriteEngine` was used
+  before.
 - The trait `Enumerator` has an associated `Context`, and `decide` takes it.
 - `DataRewriter` and the enum `Rewriter`, now called `RewriterKind`, are moved to
   the `merc_rewriter` crate, together with the feature `clap`.

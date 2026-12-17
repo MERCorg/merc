@@ -67,7 +67,8 @@ use merc_pbes::read_pbes;
 use merc_pbes::simplify_pbes;
 use merc_pbes::simplify_srf_pbes;
 use merc_pbes::write_pbes;
-use merc_sabre::ContextRewriter;
+use merc_sabre::BoundRewriter;
+use merc_sabre::InnerRewriter;
 use merc_sabre::InnermostRewriter;
 use merc_sabre::RewriteSpecification;
 use merc_sabre::Rewriter;
@@ -337,15 +338,15 @@ fn bool_data_specification() -> Mcrl2DataSpecification {
 
 /// A rewriter for [bool_data_specification]. Completing the data specification and building the
 /// rewriter dominates the time of a test, so it is done once.
-fn bool_rewriter() -> ContextRewriter<InnermostRewriter> {
-    ContextRewriter::new(InnermostRewriter::new(&RewriteSpecification::from_data_specification(
+fn bool_rewriter() -> InnermostRewriter {
+    InnermostRewriter::new(&RewriteSpecification::from_data_specification(
         &bool_data_specification(),
-    )))
+    ))
 }
 
 /// The solution of the initial instantiation of `pbes`, which [random_pbes] generates or a
 /// transformation produces from one, with a [bool_rewriter].
-fn solution(pbes: &Pbes, rewriter: &mut ContextRewriter<InnermostRewriter>) -> bool {
+fn solution(pbes: &Pbes, rewriter: &mut BoundRewriter<'_, InnermostRewriter>) -> bool {
     let mut evaluate = |expression: &DataExpression, w: usize| -> bool {
         let sigma: VecSubstitution = (0..NAMES.len())
             .map(|index| (variable(index), DataExpression::bool_literal(w & (1 << index) != 0)))
@@ -446,7 +447,7 @@ fn solution(pbes: &Pbes, rewriter: &mut ContextRewriter<InnermostRewriter>) -> b
 }
 
 /// Applies constant elimination to `pbes`, with a [bool_rewriter].
-fn eliminate_constants(pbes: Pbes, rewriter: &mut ContextRewriter<InnermostRewriter>) -> (Pbes, usize) {
+fn eliminate_constants(pbes: Pbes, rewriter: &mut BoundRewriter<'_, InnermostRewriter>) -> (Pbes, usize) {
     let mut system = IndexedPbes::new(pbes).expect("The PBES is well formed");
     let eliminated = eliminate_constant_parameters(&mut system, rewriter);
     (system.into_pbes(), eliminated.iter().map(VecSubstitution::len).sum())
@@ -464,7 +465,9 @@ fn remove_unused(pbes: Pbes) -> (Pbes, usize) {
 #[test]
 #[cfg_attr(miri, ignore)] // Too slow under miri.
 fn test_random_parameter_transformations_keep_the_solution() {
-    let mut rewriter = bool_rewriter();
+    let inner = bool_rewriter();
+    let mut context = inner.create_context();
+    let mut rewriter = BoundRewriter::new(&inner, &mut context);
     random_test(300, |rng| {
         let input = random_pbes(rng, false);
         let expected = solution(&input, &mut rewriter);
@@ -512,7 +515,9 @@ fn quantified_variables(pbes: &Pbes) -> usize {
 #[test]
 #[cfg_attr(miri, ignore)] // Too slow under miri.
 fn test_random_one_point_rule_keeps_the_solution() {
-    let mut rewriter = bool_rewriter();
+    let inner = bool_rewriter();
+    let mut context = inner.create_context();
+    let mut rewriter = BoundRewriter::new(&inner, &mut context);
     random_test(1000, |rng| {
         let input = random_pbes(rng, false);
         let result = one_point_rule_rewrite(&input, &mut rewriter);
@@ -533,7 +538,9 @@ fn test_random_one_point_rule_keeps_the_solution() {
 #[test]
 #[cfg_attr(miri, ignore)] // Too slow under miri.
 fn test_random_quantifier_transformations_keep_the_solution() {
-    let mut rewriter = bool_rewriter();
+    let inner = bool_rewriter();
+    let mut context = inner.create_context();
+    let mut rewriter = BoundRewriter::new(&inner, &mut context);
     random_test(1000, |rng| {
         let input = random_pbes(rng, false);
         let expected = solution(&input, &mut rewriter);
@@ -571,7 +578,9 @@ fn test_random_quantifier_transformations_keep_the_solution() {
 #[test]
 #[cfg_attr(miri, ignore)] // Too slow under miri.
 fn test_random_exploration_agrees_with_the_solution() {
-    let mut rewriter = bool_rewriter();
+    let inner = bool_rewriter();
+    let mut context = inner.create_context();
+    let mut rewriter = BoundRewriter::new(&inner, &mut context);
 
     // Every exploration builds a rewriter for the completed data specification, which takes
     // seconds in a debug build.
@@ -625,7 +634,9 @@ fn test_random_exploration_agrees_with_the_solution() {
 #[test]
 #[cfg_attr(miri, ignore)] // Too slow under miri.
 fn test_one_point_rule_eliminates_variables() {
-    let mut rewriter = bool_rewriter();
+    let inner = bool_rewriter();
+    let mut context = inner.create_context();
+    let mut rewriter = BoundRewriter::new(&inner, &mut context);
     let bool_sort = SortExpression::bool();
     let (a, b, c, d) = (variable(0), variable(1), variable(2), variable(3));
     let data = |variable: &DataVariable| DataExpression::from(variable.clone());
@@ -669,7 +680,11 @@ fn test_one_point_rule_respects_shadowing() {
         )],
         &[DataExpression::bool_literal(true)],
     );
-    let result = one_point_rule_rewrite(&input, &mut bool_rewriter());
+    let rewriter = bool_rewriter();
+    let result = one_point_rule_rewrite(
+        &input,
+        &mut BoundRewriter::new(&rewriter, &mut rewriter.create_context()),
+    );
     assert_eq!(result.equations[0].formula, PbesExpression::and(&x(&b), &inner));
 }
 
@@ -687,7 +702,11 @@ fn test_one_point_rule_avoids_capture() {
         vec![equation(FixpointSymbol::Nu, "X0", &[b, c], formula.clone())],
         &[DataExpression::bool_literal(true), DataExpression::bool_literal(true)],
     );
-    let result = one_point_rule_rewrite(&input, &mut bool_rewriter());
+    let rewriter = bool_rewriter();
+    let result = one_point_rule_rewrite(
+        &input,
+        &mut BoundRewriter::new(&rewriter, &mut rewriter.create_context()),
+    );
     assert_eq!(result.equations[0].formula, formula);
 }
 
@@ -697,7 +716,9 @@ fn test_one_point_rule_avoids_capture() {
 #[test]
 #[cfg_attr(miri, ignore)] // Too slow under miri.
 fn test_random_srf_keeps_the_solution() {
-    let mut rewriter = bool_rewriter();
+    let inner = bool_rewriter();
+    let mut context = inner.create_context();
+    let mut rewriter = BoundRewriter::new(&inner, &mut context);
     random_test(300, |rng| {
         let input = random_pbes(rng, true);
         let expected = solution(&input, &mut rewriter);
@@ -788,7 +809,9 @@ fn test_parameter_reached_through_an_equation_without_parameters_is_not_constant
         &[],
     );
 
-    let mut rewriter = bool_rewriter();
+    let inner = bool_rewriter();
+    let mut context = inner.create_context();
+    let mut rewriter = BoundRewriter::new(&inner, &mut context);
     let (result, eliminated) = eliminate_constants(input.clone(), &mut rewriter);
     assert_eq!(eliminated, 0);
     assert!(!solution(&input, &mut rewriter));
@@ -863,7 +886,9 @@ fn test_instantiation_under_a_false_guard_is_ignored() {
         )
     };
 
-    let mut rewriter = bool_rewriter();
+    let inner = bool_rewriter();
+    let mut context = inner.create_context();
+    let mut rewriter = BoundRewriter::new(&inner, &mut context);
     let (result, eliminated) = eliminate_constants(system(false), &mut rewriter);
     assert_eq!(eliminated, 2);
     assert_eq!(result.initial_state, PropositionalVariableInstantiation::new("X0", &[]));
@@ -879,7 +904,9 @@ fn test_instantiation_under_a_false_guard_is_ignored() {
 #[test]
 #[cfg_attr(miri, ignore)] // Too slow under miri.
 fn test_random_instantiated_global_variable_keeps_the_solution() {
-    let mut rewriter = bool_rewriter();
+    let inner = bool_rewriter();
+    let mut context = inner.create_context();
+    let mut rewriter = BoundRewriter::new(&inner, &mut context);
     let g = DataVariable::with_sort("g", SortExpression::bool().copy());
     random_test(100, |rng| {
         let original = random_pbes(rng, false);
@@ -1215,11 +1242,12 @@ fn compare(mcrl2: &Path, input: &Path, work: &Path, constants: bool) {
     let data = pbes
         .complete_data_specification()
         .unwrap_or_else(|error| panic!("Failed to complete the data specification: {error}"));
-    let mut rewriter = ContextRewriter::new(InnermostRewriter::new(&RewriteSpecification::from_data_specification(
-        &data,
-    )));
+    let rewriter = InnermostRewriter::new(&RewriteSpecification::from_data_specification(&data));
     let mut system = IndexedPbes::new(pbes).expect("The PBES is well formed");
-    eliminate_constant_parameters(&mut system, &mut rewriter);
+    eliminate_constant_parameters(
+        &mut system,
+        &mut BoundRewriter::new(&rewriter, &mut rewriter.create_context()),
+    );
     let result = system.into_pbes();
     let reference = read(&reference_path);
     if constants {

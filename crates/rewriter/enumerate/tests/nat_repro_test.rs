@@ -9,7 +9,8 @@ use merc_enumerate::EnumeratorFrame;
 use merc_enumerate::FreshVariableGenerator;
 use merc_enumerate::NaiveEnumerator;
 use merc_lowering::lower_data_specification;
-use merc_sabre::ContextRewriter;
+use merc_sabre::BoundRewriter;
+use merc_sabre::InnerRewriter;
 use merc_sabre::InnermostRewriter;
 use merc_sabre::RewriteSpecification;
 use merc_sabre::Rewriter;
@@ -35,7 +36,9 @@ fn enumerate_finds_every_solution_for_real_machine_word_nat() {
     let spec = lower_data_specification(&typed);
 
     let rewrite_spec = RewriteSpecification::from_data_specification(&spec);
-    let mut rewriter = ContextRewriter::new(InnermostRewriter::new(&rewrite_spec));
+    let innermost = InnermostRewriter::new(&rewrite_spec);
+    let mut context = innermost.create_context();
+    let mut rewriter = BoundRewriter::new(&innermost, &mut context);
     let plans = NoCloneArc::new(EnumerationPlans::build(&spec));
 
     let goal_symbol = spec
@@ -115,7 +118,9 @@ fn naive_enumerator_finds_every_solution_for_real_machine_word_nat() {
     let spec = lower_data_specification(&typed);
 
     let rewrite_spec = RewriteSpecification::from_data_specification(&spec);
-    let mut rewriter = ContextRewriter::new(InnermostRewriter::new(&rewrite_spec));
+    let innermost = InnermostRewriter::new(&rewrite_spec);
+    let mut context = innermost.create_context();
+    let mut rewriter = BoundRewriter::new(&innermost, &mut context);
     let plans = EnumerationPlans::build(&spec);
 
     let equation = spec

@@ -15,14 +15,11 @@ use merc_data::DataWhereClause;
 use merc_data::DataWhrDecl;
 use merc_data::to_untyped_data_expression;
 use merc_sabre::Condition;
-use merc_sabre::ContextRewriter;
-#[cfg(debug_assertions)]
 use merc_sabre::InnerRewriter;
 use merc_sabre::InnermostRewriter;
 use merc_sabre::JittyRewriter;
 use merc_sabre::NaiveRewriter;
 use merc_sabre::RewriteSpecification;
-use merc_sabre::Rewriter;
 use merc_sabre::Rule;
 use merc_sabre::SabreRewriter;
 use merc_sabre::is_supported_rule;
@@ -41,17 +38,36 @@ fn assert_all_engines(spec: &RewriteSpecification, input: &str, expected: &str) 
     let input = term(input, &[]);
     let expected = term(expected, &[]);
 
-    let mut inner = ContextRewriter::new(InnermostRewriter::new(spec));
-    assert_eq!(inner.rewrite(&input), expected, "InnermostRewriter result mismatch");
+    let inner = InnermostRewriter::new(spec);
+    let mut inner_context = inner.create_context();
+    assert_eq!(
+        inner.rewrite(&mut inner_context, &input),
+        expected,
+        "InnermostRewriter result mismatch"
+    );
 
-    let mut jitty = ContextRewriter::new(JittyRewriter::new(spec));
-    assert_eq!(jitty.rewrite(&input), expected, "JittyRewriter result mismatch");
+    let jitty = JittyRewriter::new(spec);
+    let mut jitty_context = jitty.create_context();
+    assert_eq!(
+        jitty.rewrite(&mut jitty_context, &input),
+        expected,
+        "JittyRewriter result mismatch"
+    );
 
-    let mut naive = ContextRewriter::new(NaiveRewriter::new(spec));
-    assert_eq!(naive.rewrite(&input), expected, "NaiveRewriter result mismatch");
+    let naive = NaiveRewriter::new(spec);
+    assert_eq!(
+        naive.rewrite(&mut naive.create_context(), &input),
+        expected,
+        "NaiveRewriter result mismatch"
+    );
 
-    let mut sabre = ContextRewriter::new(SabreRewriter::new(spec));
-    assert_eq!(sabre.rewrite(&input), expected, "SabreRewriter result mismatch");
+    let sabre = SabreRewriter::new(spec);
+    let mut sabre_context = sabre.create_context();
+    assert_eq!(
+        sabre.rewrite(&mut sabre_context, &input),
+        expected,
+        "SabreRewriter result mismatch"
+    );
 }
 
 /// A non-linear rule `eq(x, x) -> t` whose equivalence-class check fails on
@@ -198,22 +214,17 @@ fn test_quantifier_in_right_hand_side_is_only_applied_by_innermost_and_jitty() {
 
     let spec = RewriteSpecification::new(vec![rule, create_rewrite_rule("h(x)", "x", &["x"]).unwrap()]);
     let input = term("f(h(a))", &[]);
+    let innermost = InnermostRewriter::new(&spec);
     assert_eq!(
-        ContextRewriter::new(InnermostRewriter::new(&spec)).rewrite(&input),
+        innermost.rewrite(&mut innermost.create_context(), &input),
         exists("p(a, y)")
     );
-    assert_eq!(
-        ContextRewriter::new(JittyRewriter::new(&spec)).rewrite(&input),
-        exists("p(a, y)")
-    );
-    assert_eq!(
-        ContextRewriter::new(SabreRewriter::new(&spec)).rewrite(&input),
-        term("f(a)", &[])
-    );
-    assert_eq!(
-        ContextRewriter::new(NaiveRewriter::new(&spec)).rewrite(&input),
-        term("f(a)", &[])
-    );
+    let jitty = JittyRewriter::new(&spec);
+    assert_eq!(jitty.rewrite(&mut jitty.create_context(), &input), exists("p(a, y)"));
+    let sabre = SabreRewriter::new(&spec);
+    assert_eq!(sabre.rewrite(&mut sabre.create_context(), &input), term("f(a)", &[]));
+    let naive = NaiveRewriter::new(&spec);
+    assert_eq!(naive.rewrite(&mut naive.create_context(), &input), term("f(a)", &[]));
 }
 
 /// Natural numbers with addition, multiplication and truncated subtraction, an if-then-else, the
@@ -332,18 +343,25 @@ fn test_engines_rewrite_arithmetic() {
 #[cfg_attr(miri, ignore)] // Test is too slow under miri
 fn test_random_engines_agree_with_innermost() {
     let spec = arithmetic_spec();
-    let mut inner = ContextRewriter::new(InnermostRewriter::new(&spec));
-    let mut jitty = ContextRewriter::new(JittyRewriter::new(&spec));
-    let mut sabre = ContextRewriter::new(SabreRewriter::new(&spec));
-    let mut naive = ContextRewriter::new(NaiveRewriter::new(&spec));
+    let inner = InnermostRewriter::new(&spec);
+    let mut inner_context = inner.create_context();
+    let jitty = JittyRewriter::new(&spec);
+    let mut jitty_context = jitty.create_context();
+    let sabre = SabreRewriter::new(&spec);
+    let mut sabre_context = sabre.create_context();
+    let naive = NaiveRewriter::new(&spec);
 
     random_test(300, |rng| {
         let input = term(&random_term(rng, 3), &[]);
-        let expected = inner.rewrite(&input);
+        let expected = inner.rewrite(&mut inner_context, &input);
 
-        assert_eq!(jitty.rewrite(&input), expected, "jitty on {input}");
-        assert_eq!(sabre.rewrite(&input), expected, "sabre on {input}");
-        assert_eq!(naive.rewrite(&input), expected, "naive on {input}");
+        assert_eq!(jitty.rewrite(&mut jitty_context, &input), expected, "jitty on {input}");
+        assert_eq!(sabre.rewrite(&mut sabre_context, &input), expected, "sabre on {input}");
+        assert_eq!(
+            naive.rewrite(&mut naive.create_context(), &input),
+            expected,
+            "naive on {input}"
+        );
     });
 }
 

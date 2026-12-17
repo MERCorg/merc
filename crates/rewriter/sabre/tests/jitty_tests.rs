@@ -5,11 +5,10 @@
 
 use merc_data::DataExpression;
 use merc_lowering::lower_data_specification;
-use merc_sabre::ContextRewriter;
+use merc_sabre::InnerRewriter;
 use merc_sabre::InnermostRewriter;
 use merc_sabre::JittyRewriter;
 use merc_sabre::RewriteSpecification;
-use merc_sabre::Rewriter;
 use merc_syntax::SourceMap;
 use merc_syntax::UntypedDataSpecification;
 use merc_typecheck::DataSpecification;
@@ -35,8 +34,9 @@ fn lower(spec: &str, goal: &str, encoding: NumberEncoding) -> (RewriteSpecificat
 #[track_caller]
 fn assert_jitty(spec: &str, goal: &str, encoding: NumberEncoding) {
     let (rules, b) = lower(spec, goal, encoding);
-    let mut rewriter = ContextRewriter::new(JittyRewriter::new(&rules));
-    let result = rewriter.rewrite(&b);
+    let rewriter = JittyRewriter::new(&rules);
+    let mut context = rewriter.create_context();
+    let result = rewriter.rewrite(&mut context, &b);
     assert_eq!(result, DataExpression::bool_literal(true), "{goal} under {encoding:?}");
 }
 
@@ -61,8 +61,10 @@ fn test_agrees_with_innermost() {
     for encoding in [NumberEncoding::Binary, NumberEncoding::MachineWord] {
         for goal in goals {
             let (rules, b) = lower("", goal, encoding);
-            let innermost = ContextRewriter::new(InnermostRewriter::new(&rules)).rewrite(&b);
-            let jitty = ContextRewriter::new(JittyRewriter::new(&rules)).rewrite(&b);
+            let innermost = InnermostRewriter::new(&rules);
+            let innermost = innermost.rewrite(&mut innermost.create_context(), &b);
+            let jitty = JittyRewriter::new(&rules);
+            let jitty = jitty.rewrite(&mut jitty.create_context(), &b);
 
             assert_eq!(
                 innermost,

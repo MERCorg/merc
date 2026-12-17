@@ -8,10 +8,9 @@ use criterion::criterion_main;
 
 use merc_data::to_untyped_data_expression;
 use merc_rec_tests::load_rec_from_strings;
-use merc_sabre::ContextRewriter;
+use merc_sabre::InnerRewriter;
 use merc_sabre::InnermostRewriter;
 use merc_sabre::JittyRewriter;
-use merc_sabre::Rewriter;
 use merc_sabre::SabreRewriter;
 use merc_sabre::SetAutomaton;
 
@@ -77,9 +76,10 @@ pub fn criterion_benchmark_innermost_rewriter(c: &mut Criterion) {
 
         c.bench_function(&format!("innermost rewriter {}", name), |bencher| {
             bencher.iter(|| {
-                let mut inner = ContextRewriter::new(InnermostRewriter::new(&spec));
+                let inner = InnermostRewriter::new(&spec);
+                let mut inner_context = inner.create_context();
                 for term in &terms {
-                    let _ = black_box(inner.rewrite(term));
+                    let _ = black_box(inner.rewrite(&mut inner_context, term));
                 }
             });
         });
@@ -97,9 +97,10 @@ pub fn criterion_benchmark_jitty_rewriter(c: &mut Criterion) {
 
         c.bench_function(&format!("jitty rewriter {}", name), |bencher| {
             bencher.iter(|| {
-                let mut jitty = ContextRewriter::new(JittyRewriter::new(&spec));
+                let jitty = JittyRewriter::new(&spec);
+                let mut jitty_context = jitty.create_context();
                 for term in &terms {
-                    let _ = black_box(jitty.rewrite(term));
+                    let _ = black_box(jitty.rewrite(&mut jitty_context, term));
                 }
             });
         });
@@ -117,9 +118,10 @@ pub fn criterion_benchmark_sabre_rewriter(c: &mut Criterion) {
 
         c.bench_function(&format!("sabre rewriter {}", name), |bencher| {
             bencher.iter(|| {
-                let mut sabre = ContextRewriter::new(SabreRewriter::new(&spec));
+                let sabre = SabreRewriter::new(&spec);
+                let mut sabre_context = sabre.create_context();
                 for term in &terms {
-                    let _ = black_box(sabre.rewrite(term));
+                    let _ = black_box(sabre.rewrite(&mut sabre_context, term));
                 }
             });
         });
@@ -160,36 +162,40 @@ pub fn criterion_benchmark_condition_cache(c: &mut Criterion) {
 
         c.bench_function(&format!("condition cache innermost uncached {name}"), |bencher| {
             bencher.iter(|| {
-                let mut inner = ContextRewriter::new(InnermostRewriter::with_condition_cache_capacity(&spec, None));
+                let inner = InnermostRewriter::with_condition_cache_capacity(&spec, None);
+                let mut inner_context = inner.create_context();
                 for term in &terms {
-                    let _ = black_box(inner.rewrite(term));
+                    let _ = black_box(inner.rewrite(&mut inner_context, term));
                 }
             });
         });
 
         c.bench_function(&format!("condition cache innermost default {name}"), |bencher| {
             bencher.iter(|| {
-                let mut inner = ContextRewriter::new(InnermostRewriter::new(&spec));
+                let inner = InnermostRewriter::new(&spec);
+                let mut inner_context = inner.create_context();
                 for term in &terms {
-                    let _ = black_box(inner.rewrite(term));
+                    let _ = black_box(inner.rewrite(&mut inner_context, term));
                 }
             });
         });
 
         c.bench_function(&format!("condition cache sabre uncached {name}"), |bencher| {
             bencher.iter(|| {
-                let mut sabre = ContextRewriter::new(SabreRewriter::with_condition_cache_capacity(&spec, None));
+                let sabre = SabreRewriter::with_condition_cache_capacity(&spec, None);
+                let mut sabre_context = sabre.create_context();
                 for term in &terms {
-                    let _ = black_box(sabre.rewrite(term));
+                    let _ = black_box(sabre.rewrite(&mut sabre_context, term));
                 }
             });
         });
 
         c.bench_function(&format!("condition cache sabre default {name}"), |bencher| {
             bencher.iter(|| {
-                let mut sabre = ContextRewriter::new(SabreRewriter::new(&spec));
+                let sabre = SabreRewriter::new(&spec);
+                let mut sabre_context = sabre.create_context();
                 for term in &terms {
-                    let _ = black_box(sabre.rewrite(term));
+                    let _ = black_box(sabre.rewrite(&mut sabre_context, term));
                 }
             });
         });

@@ -11,10 +11,9 @@ use merc_data::DataAbstraction;
 use merc_data::DataExpression;
 use merc_data::DataVariable;
 use merc_data::is_data_binder;
-use merc_sabre::ContextRewriter;
+use merc_sabre::InnerRewriter;
 use merc_sabre::InnermostRewriter;
 use merc_sabre::RewriteSpecification;
-use merc_sabre::Rewriter;
 use merc_sabre::test_utility::create_rewrite_rule;
 use merc_sabre::utilities::apply_substitution;
 
@@ -41,11 +40,9 @@ fn test_exists_without_an_enumerator_is_left_unevaluated_over_its_rewritten_body
     let input: DataExpression =
         DataAbstraction::new(BinderType::Exists, std::slice::from_ref(&n), term("f(n)", &["n"])).into();
     let expected: DataExpression = DataAbstraction::new(BinderType::Exists, &[n], term("n", &["n"])).into();
+    let rewriter = InnermostRewriter::new(&spec);
 
-    assert_eq!(
-        ContextRewriter::new(InnermostRewriter::new(&spec)).rewrite(&input),
-        expected
-    );
+    assert_eq!(rewriter.rewrite(&mut rewriter.create_context(), &input), expected);
 }
 
 /// A `lambda` (or `set`/`bag` comprehension) is reconstructed over its rewritten body rather
@@ -59,8 +56,9 @@ fn test_lambda_no_longer_panics_and_rewrites_its_body() {
     let input: DataExpression =
         DataAbstraction::new(BinderType::Lambda, std::slice::from_ref(&n), term("f(n)", &["n"])).into();
     let expected: DataExpression = DataAbstraction::new(BinderType::Lambda, &[n], term("n", &["n"])).into();
+    let rewriter = InnermostRewriter::new(&spec);
 
-    let result = ContextRewriter::new(InnermostRewriter::new(&spec)).rewrite(&input);
+    let result = rewriter.rewrite(&mut rewriter.create_context(), &input);
     assert!(is_data_binder(&result), "expected a binder, got {result}");
     assert_eq!(result, expected);
 }
@@ -79,8 +77,9 @@ fn test_bound_variable_shadows_an_enclosing_substitution_of_the_same_name() {
 
     let mut sigma = HashMap::new();
     sigma.insert(n, term("g", &[]));
+    let rewriter = InnermostRewriter::new(&spec);
 
-    let result = ContextRewriter::new(InnermostRewriter::new(&spec)).rewrite_with(&input, &sigma);
+    let result = rewriter.rewrite_with(&mut rewriter.create_context(), &input, &sigma);
     assert_eq!(
         result, expected,
         "the bound `n` must shadow the substitution, not be replaced by `g`"
@@ -97,11 +96,9 @@ fn test_nested_binder_of_the_same_variable_is_not_renamed() {
     let inner: DataExpression =
         DataAbstraction::new(BinderType::Exists, std::slice::from_ref(&x), term("g(x)", &["x"])).into();
     let input: DataExpression = DataAbstraction::new(BinderType::Forall, std::slice::from_ref(&x), inner).into();
+    let rewriter = InnermostRewriter::new(&spec);
 
-    assert_eq!(
-        ContextRewriter::new(InnermostRewriter::new(&spec)).rewrite(&input),
-        input
-    );
+    assert_eq!(rewriter.rewrite(&mut rewriter.create_context(), &input), input);
 }
 
 /// Returns the single bound variable and the body of `binder`.
@@ -136,8 +133,9 @@ fn test_bound_variable_is_renamed_apart_from_a_substituted_image() {
 
     let mut sigma = HashMap::new();
     sigma.insert(DataVariable::new("x"), DataExpression::from(y.clone()));
+    let rewriter = InnermostRewriter::new(&spec);
 
-    let result = ContextRewriter::new(InnermostRewriter::new(&spec)).rewrite_with(&input, &sigma);
+    let result = rewriter.rewrite_with(&mut rewriter.create_context(), &input, &sigma);
     let (renamed, body) = single_bound_variable(&result);
     assert_ne!(renamed, y, "the bound `y` must be renamed in {result}");
     assert_eq!(body, renamed_body(&renamed));
@@ -157,8 +155,9 @@ fn test_right_hand_side_binder_is_renamed_apart_from_a_matched_value() {
     )
     .into();
     let spec = RewriteSpecification::new(vec![rule]);
+    let rewriter = InnermostRewriter::new(&spec);
 
-    let result = ContextRewriter::new(InnermostRewriter::new(&spec)).rewrite(&term("h(y)", &["y"]));
+    let result = rewriter.rewrite(&mut rewriter.create_context(), &term("h(y)", &["y"]));
     let (renamed, body) = single_bound_variable(&result);
     assert_ne!(renamed, y, "the bound `y` must be renamed in {result}");
     assert_eq!(body, renamed_body(&renamed));

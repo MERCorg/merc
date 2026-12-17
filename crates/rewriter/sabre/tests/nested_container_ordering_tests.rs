@@ -3,10 +3,9 @@
 //! sorted (see `crates/syntax/spec/comparison.mcrl2`).
 //!
 use merc_lowering::lower_data_specification;
-use merc_sabre::ContextRewriter;
+use merc_sabre::InnerRewriter;
 use merc_sabre::InnermostRewriter;
 use merc_sabre::RewriteSpecification;
-use merc_sabre::Rewriter;
 use merc_syntax::UntypedDataSpecification;
 use merc_typecheck::DataSpecification;
 
@@ -33,9 +32,8 @@ fn rewrite(expr: &str, sort: &str) -> String {
         .protect();
 
     let rules = RewriteSpecification::from_data_specification(&lowered);
-    ContextRewriter::new(InnermostRewriter::new(&rules))
-        .rewrite(&query)
-        .to_string()
+    let rewriter = InnermostRewriter::new(&rules);
+    rewriter.rewrite(&mut rewriter.create_context(), &query).to_string()
 }
 
 #[track_caller]

@@ -14,10 +14,9 @@ use merc_data::DataExpression;
 use merc_data::MachineNumber;
 use merc_data::MachineWordOp;
 use merc_lowering::lower_data_specification;
-use merc_sabre::ContextRewriter;
+use merc_sabre::InnerRewriter;
 use merc_sabre::InnermostRewriter;
 use merc_sabre::RewriteSpecification;
-use merc_sabre::Rewriter;
 use merc_syntax::SourceMap;
 use merc_syntax::UntypedDataSpecification;
 use merc_typecheck::DataSpecification;
@@ -48,61 +47,77 @@ fn apply(rules: &RewriteSpecification, op: MachineWordOp, args: &[DataExpression
 #[cfg_attr(miri, ignore)] // Test is too slow under miri
 fn test_word_valued_operations() {
     let rules = rules();
-    let mut rewriter = ContextRewriter::new(InnermostRewriter::new(&rules));
+    let rewriter = InnermostRewriter::new(&rules);
+    let mut context = rewriter.create_context();
 
     assert_eq!(
-        rewriter.rewrite(&apply(
-            &rules,
-            MachineWordOp::AddWord,
-            &[
-                DataExpression::from(MachineNumber::new(3)),
-                DataExpression::from(MachineNumber::new(5))
-            ]
-        )),
+        rewriter.rewrite(
+            &mut context,
+            &apply(
+                &rules,
+                MachineWordOp::AddWord,
+                &[
+                    DataExpression::from(MachineNumber::new(3)),
+                    DataExpression::from(MachineNumber::new(5))
+                ]
+            )
+        ),
         DataExpression::from(MachineNumber::new(8))
     );
     assert_eq!(
-        rewriter.rewrite(&apply(
-            &rules,
-            MachineWordOp::SuccWord,
-            &[DataExpression::from(MachineNumber::new(41))]
-        )),
+        rewriter.rewrite(
+            &mut context,
+            &apply(
+                &rules,
+                MachineWordOp::SuccWord,
+                &[DataExpression::from(MachineNumber::new(41))]
+            )
+        ),
         DataExpression::from(MachineNumber::new(42))
     );
     assert_eq!(
-        rewriter.rewrite(&apply(
-            &rules,
-            MachineWordOp::DivWord,
-            &[
-                DataExpression::from(MachineNumber::new(17)),
-                DataExpression::from(MachineNumber::new(5))
-            ]
-        )),
+        rewriter.rewrite(
+            &mut context,
+            &apply(
+                &rules,
+                MachineWordOp::DivWord,
+                &[
+                    DataExpression::from(MachineNumber::new(17)),
+                    DataExpression::from(MachineNumber::new(5))
+                ]
+            )
+        ),
         DataExpression::from(MachineNumber::new(3))
     );
     // Wrapping semantics.
     assert_eq!(
-        rewriter.rewrite(&apply(
-            &rules,
-            MachineWordOp::AddWord,
-            &[
-                DataExpression::from(MachineNumber::new(u64::MAX)),
-                DataExpression::from(MachineNumber::new(1))
-            ]
-        )),
+        rewriter.rewrite(
+            &mut context,
+            &apply(
+                &rules,
+                MachineWordOp::AddWord,
+                &[
+                    DataExpression::from(MachineNumber::new(u64::MAX)),
+                    DataExpression::from(MachineNumber::new(1))
+                ]
+            )
+        ),
         DataExpression::from(MachineNumber::new(0))
     );
     // (2^64 * 1 + 0) div 2 == 2^63.
     assert_eq!(
-        rewriter.rewrite(&apply(
-            &rules,
-            MachineWordOp::DivDoubleword,
-            &[
-                DataExpression::from(MachineNumber::new(1)),
-                DataExpression::from(MachineNumber::new(0)),
-                DataExpression::from(MachineNumber::new(2))
-            ]
-        )),
+        rewriter.rewrite(
+            &mut context,
+            &apply(
+                &rules,
+                MachineWordOp::DivDoubleword,
+                &[
+                    DataExpression::from(MachineNumber::new(1)),
+                    DataExpression::from(MachineNumber::new(0)),
+                    DataExpression::from(MachineNumber::new(2))
+                ]
+            )
+        ),
         DataExpression::from(MachineNumber::new(1u64 << 63))
     );
 }
@@ -111,7 +126,8 @@ fn test_word_valued_operations() {
 #[cfg_attr(miri, ignore)] // Miri is too slow to run this test.
 fn test_nested_operations_reduce_innermost_first() {
     let rules = rules();
-    let mut rewriter = ContextRewriter::new(InnermostRewriter::new(&rules));
+    let rewriter = InnermostRewriter::new(&rules);
+    let mut context = rewriter.create_context();
 
     // (1 + 2) + (17 mod 5) == 3 + 2 == 5. Exercises the machine-number sub-term
     // short-circuit in the innermost rewriter as well as the native dispatch.
@@ -137,37 +153,47 @@ fn test_nested_operations_reduce_innermost_first() {
             ),
         ],
     );
-    assert_eq!(rewriter.rewrite(&nested), DataExpression::from(MachineNumber::new(5)));
+    assert_eq!(
+        rewriter.rewrite(&mut context, &nested),
+        DataExpression::from(MachineNumber::new(5))
+    );
 }
 
 #[test]
 #[cfg_attr(miri, ignore)] // Test is too slow under miri
 fn test_shift_right_with_bool_argument() {
     let rules = rules();
-    let mut rewriter = ContextRewriter::new(InnermostRewriter::new(&rules));
+    let rewriter = InnermostRewriter::new(&rules);
+    let mut context = rewriter.create_context();
 
     // @shift_right(false, 0b100) == 0b10.
     assert_eq!(
-        rewriter.rewrite(&apply(
-            &rules,
-            MachineWordOp::ShiftRight,
-            &[
-                DataExpression::bool_literal(false),
-                DataExpression::from(MachineNumber::new(0b100))
-            ]
-        )),
+        rewriter.rewrite(
+            &mut context,
+            &apply(
+                &rules,
+                MachineWordOp::ShiftRight,
+                &[
+                    DataExpression::bool_literal(false),
+                    DataExpression::from(MachineNumber::new(0b100))
+                ]
+            )
+        ),
         DataExpression::from(MachineNumber::new(0b10))
     );
     // @shift_right(true, 0) inserts a new most-significant bit.
     assert_eq!(
-        rewriter.rewrite(&apply(
-            &rules,
-            MachineWordOp::ShiftRight,
-            &[
-                DataExpression::bool_literal(true),
-                DataExpression::from(MachineNumber::new(0))
-            ]
-        )),
+        rewriter.rewrite(
+            &mut context,
+            &apply(
+                &rules,
+                MachineWordOp::ShiftRight,
+                &[
+                    DataExpression::bool_literal(true),
+                    DataExpression::from(MachineNumber::new(0))
+                ]
+            )
+        ),
         DataExpression::from(MachineNumber::new(1u64 << 63))
     );
 }
@@ -176,47 +202,60 @@ fn test_shift_right_with_bool_argument() {
 #[cfg_attr(miri, ignore)] // Miri is too slow to run this test.
 fn test_bool_valued_operations() {
     let rules = rules();
-    let mut rewriter = ContextRewriter::new(InnermostRewriter::new(&rules));
+    let rewriter = InnermostRewriter::new(&rules);
+    let mut context = rewriter.create_context();
 
     assert_eq!(
-        rewriter.rewrite(&apply(
-            &rules,
-            MachineWordOp::Less,
-            &[
-                DataExpression::from(MachineNumber::new(2)),
-                DataExpression::from(MachineNumber::new(5))
-            ]
-        )),
+        rewriter.rewrite(
+            &mut context,
+            &apply(
+                &rules,
+                MachineWordOp::Less,
+                &[
+                    DataExpression::from(MachineNumber::new(2)),
+                    DataExpression::from(MachineNumber::new(5))
+                ]
+            )
+        ),
         DataExpression::bool_literal(true)
     );
     assert_eq!(
-        rewriter.rewrite(&apply(
-            &rules,
-            MachineWordOp::Less,
-            &[
-                DataExpression::from(MachineNumber::new(5)),
-                DataExpression::from(MachineNumber::new(2))
-            ]
-        )),
+        rewriter.rewrite(
+            &mut context,
+            &apply(
+                &rules,
+                MachineWordOp::Less,
+                &[
+                    DataExpression::from(MachineNumber::new(5)),
+                    DataExpression::from(MachineNumber::new(2))
+                ]
+            )
+        ),
         DataExpression::bool_literal(false)
     );
     assert_eq!(
-        rewriter.rewrite(&apply(
-            &rules,
-            MachineWordOp::Equal,
-            &[
-                DataExpression::from(MachineNumber::new(7)),
-                DataExpression::from(MachineNumber::new(7))
-            ]
-        )),
+        rewriter.rewrite(
+            &mut context,
+            &apply(
+                &rules,
+                MachineWordOp::Equal,
+                &[
+                    DataExpression::from(MachineNumber::new(7)),
+                    DataExpression::from(MachineNumber::new(7))
+                ]
+            )
+        ),
         DataExpression::bool_literal(true)
     );
     assert_eq!(
-        rewriter.rewrite(&apply(
-            &rules,
-            MachineWordOp::EqualsZeroWord,
-            &[DataExpression::from(MachineNumber::new(0))]
-        )),
+        rewriter.rewrite(
+            &mut context,
+            &apply(
+                &rules,
+                MachineWordOp::EqualsZeroWord,
+                &[DataExpression::from(MachineNumber::new(0))]
+            )
+        ),
         DataExpression::bool_literal(true)
     );
 }
@@ -226,9 +265,10 @@ fn test_bool_valued_operations() {
 #[cfg_attr(miri, ignore)] // Miri is too slow to run this test.
 fn test_machine_number_is_normal_form() {
     let rules = rules();
-    let mut rewriter = ContextRewriter::new(InnermostRewriter::new(&rules));
+    let rewriter = InnermostRewriter::new(&rules);
+    let mut context = rewriter.create_context();
     assert_eq!(
-        rewriter.rewrite(&DataExpression::from(MachineNumber::new(42))),
+        rewriter.rewrite(&mut context, &DataExpression::from(MachineNumber::new(42))),
         DataExpression::from(MachineNumber::new(42))
     );
 }
