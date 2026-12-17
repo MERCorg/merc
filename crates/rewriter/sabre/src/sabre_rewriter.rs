@@ -13,7 +13,7 @@ use crate::RewriteSpecification;
 use crate::matching::condition_cache::ConditionCache;
 use crate::matching::condition_cache::DEFAULT_MAX_ENTRIES;
 use crate::matching::nonlinear::check_equivalence_classes;
-use crate::rewriter::RewriterId;
+use crate::rewriter::OwnerId;
 use crate::set_automaton::MatchAnnouncement;
 use crate::set_automaton::SetAutomaton;
 use crate::utilities::AnnouncementSabre;
@@ -27,7 +27,7 @@ use crate::utilities::data_substitute_with;
 
 /// The Set Automaton based Rewrite Engine implementation.
 pub struct SabreRewriter {
-    id: RewriterId,
+    id: OwnerId,
     automaton: SetAutomaton<AnnouncementSabre>,
     /// The capacity of the condition cache of a context.
     max_entries: Option<usize>,
@@ -36,7 +36,7 @@ pub struct SabreRewriter {
 /// The [InnerRewriter::Context] of a [SabreRewriter].
 pub struct SabreContext {
     /// The rewriter that created this context.
-    rewriter: RewriterId,
+    rewriter: OwnerId,
     /// A reusable builder for evaluating right-hand side term stacks, kept to
     /// avoid allocating a fresh one on every rewrite step.
     builder: TermStackBuilder,
@@ -101,7 +101,7 @@ impl SabreRewriter {
     /// `ConditionCache::new`).
     pub fn with_condition_cache_capacity(spec: &RewriteSpecification, max_entries: Option<usize>) -> Self {
         SabreRewriter {
-            id: RewriterId::new(),
+            id: OwnerId::unique(),
             automaton: SetAutomaton::new(spec, AnnouncementSabre::new, false),
             max_entries,
         }

@@ -30,7 +30,7 @@ use crate::matching::conditions::extend_conditions;
 use crate::matching::nonlinear::EquivalenceClass;
 use crate::matching::nonlinear::check_equivalence_classes;
 use crate::matching::nonlinear::derive_equivalence_classes;
-use crate::rewriter::RewriterId;
+use crate::rewriter::OwnerId;
 use crate::set_automaton::MatchAnnouncement;
 use crate::set_automaton::MatchResult;
 use crate::set_automaton::SetAutomaton;
@@ -100,7 +100,7 @@ enum Then<K> {
 /// The right-hand sides of the rules are term stacks (see [TermStack]), which the machine
 /// evaluates in place.
 pub(crate) struct RewriteMachine<E: Enumerator, S: Scheduler> {
-    id: RewriterId,
+    id: OwnerId,
     /// Matches the symbols that the scheduler leaves to the machine.
     automaton: SetAutomaton<Annotation>,
     term_stacks: TermStacks<S::Hook>,
@@ -114,7 +114,7 @@ pub(crate) struct RewriteMachine<E: Enumerator, S: Scheduler> {
 /// What a [RewriteMachine] changes while rewriting.
 pub(crate) struct MachineContext<E: Enumerator, S: Scheduler> {
     /// The machine that created this context.
-    machine: RewriterId,
+    machine: OwnerId,
     state: S::State,
     stack: InnermostStack<S>,
     builder: TermStackBuilder,
@@ -136,7 +136,7 @@ impl<E: Enumerator, S: Scheduler> RewriteMachine<E, S> {
         enumerator: E,
     ) -> Self {
         RewriteMachine {
-            id: RewriterId::new(),
+            id: OwnerId::unique(),
             automaton,
             term_stacks,
             scheduler,

@@ -16,7 +16,8 @@ use crate::WitnessOutcome;
 /// Decides quantifiers through [`Enumerator::find_witness`].
 ///
 /// A search for a nested quantifier must use the context of the outer one, since their fresh
-/// variables must differ.
+/// variables must differ. A search of another enumerator can also be running, such as one for the
+/// solutions of a condition, if the prefixes of their fresh variables differ.
 impl SabreEnumerator for Enumerator {
     type Context = EnumeratorContext;
     type Frame = EnumeratorFrame;

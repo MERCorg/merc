@@ -32,6 +32,7 @@ pub use rewrite_specification::Rule;
 pub use rewriter::BoundRewriter;
 pub use rewriter::ContextRewriter;
 pub use rewriter::InnerRewriter;
+pub use rewriter::OwnerId;
 pub use rewriter::Rewriter;
 pub use sabre_rewriter::SabreContext;
 pub use sabre_rewriter::SabreRewriter;

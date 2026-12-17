@@ -393,10 +393,3 @@ fn test_random_contexts_with_an_enumerator_are_independent() {
         assert_contexts_are_independent(&jitty, &formulas, 4);
     });
 }
-
-/// Threads can share an enumerator.
-#[test]
-fn test_enumerator_is_sync() {
-    fn assert_sync<T: Sync>() {}
-    assert_sync::<Enumerator>();
-}

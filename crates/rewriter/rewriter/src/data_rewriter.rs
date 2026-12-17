@@ -66,7 +66,8 @@ impl InnerDataRewriter {
     }
 
     /// Constructs a rewriter of the given `kind` for rules without a data specification, such as
-    /// those of a REC file. No sort can be enumerated, so it leaves all quantifiers undecided.
+    /// those of a REC file. No sort can be enumerated, so a quantifier is only decided when its
+    /// body does not depend on the bound variables.
     ///
     /// # Errors
     ///

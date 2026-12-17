@@ -1018,8 +1018,8 @@ fn test_constant_and_unused_parameters_are_removed() {
 }
 
 /// Explores a process that counts to `LAST` in steps of one, or of two from an even number, where a
-/// quantifier decides whether a number is even, and compares it with the transitions that this
-/// definition gives. All threads share the rewriter that decides the quantifier.
+/// quantifier decides whether a number is even, and compares it with the same process that uses the
+/// remainder instead. All threads share the rewriter that decides the quantifier.
 #[test_case(RewriterKind::Innermost ; "innermost")]
 #[test_case(RewriterKind::Jitty ; "jitty")]
 #[cfg_attr(miri, ignore)] // Too slow under miri.
@@ -1027,9 +1027,10 @@ fn test_quantifier_in_condition(kind: RewriterKind) {
     const LAST: usize = 12;
 
     let source = format!(
-        "map condition: Nat # Bool -> Bool; next: Nat # Bool -> Nat; start: Nat;
+        "map condition, remainder: Nat # Bool -> Bool; next: Nat # Bool -> Nat; start: Nat;
          var n: Nat; b: Bool;
          eqn condition(n, b) = n < {LAST} && (b || exists k: Nat . k <= n && n == 2 * k);
+             remainder(n, b) = n < {LAST} && (b || n mod 2 == 0);
              next(n, b) = if(b, n + 1, n + 2);
              start = 0;"
     );
@@ -1052,27 +1053,64 @@ fn test_quantifier_in_condition(kind: RewriterKind) {
     };
     let n = DataVariable::with_sort("n", SortExpression::nat().copy());
     let b = DataVariable::with_sort("b", SortExpression::bool().copy());
-    let lps = single_summand(
-        data_specification.clone(),
-        n,
-        (vec![b], right_hand_side("condition"), Some(right_hand_side("next"))),
-        right_hand_side("start"),
-    );
+    let process = |condition: &str| {
+        single_summand(
+            data_specification.clone(),
+            n.clone(),
+            (
+                vec![b.clone()],
+                right_hand_side(condition),
+                Some(right_hand_side("next")),
+            ),
+            right_hand_side("start"),
+        )
+    };
+    let options = PrepareOptions {
+        rewriter: kind,
+        ..PrepareOptions::default()
+    };
+    let explore_sequential = |lps: &LinearProcessSpecification| {
+        explore_lps_explicit(
+            &mut builder(),
+            lps,
+            &options,
+            CachingStrategy::None,
+            ExplorationStrategy::Dfs,
+            false,
+            &Timing::new(),
+        )
+        .unwrap()
+    };
 
     // The numbers 0 to LAST are reachable: the last one with a step is odd, so it steps to LAST.
     let states = LAST + 1;
     let transitions = LAST + LAST / 2;
 
-    let options = PrepareOptions {
-        rewriter: kind,
-        ..PrepareOptions::default()
+    let expected = explore_sequential(&process("remainder"));
+    assert_eq!(
+        (expected.num_of_states(), expected.num_of_transitions()),
+        (states, transitions)
+    );
+    let assert_expected = |lts| {
+        let (bisimilar, _) = compare_lts(
+            Equivalence::StrongBisim,
+            expected.clone(),
+            lts,
+            false,
+            false,
+            &Timing::new(),
+        );
+        assert!(bisimilar, "the quantifier and the remainder give different processes");
     };
-    assert_eq!(explore(&lps, &options, false).unwrap(), (states, transitions));
+
+    let lts = explore_sequential(&process("condition"));
+    assert_eq!((lts.num_of_states(), lts.num_of_transitions()), (states, transitions));
+    assert_expected(lts);
     for threads in [1, 4] {
         // The state indices of a parallel exploration are sparse, so only the transitions are counted.
         let lts = explore_lps_explicit_parallel(
             &mut MutexLtsBuilder::new(builder()),
-            &lps,
+            &process("condition"),
             &options,
             CachingStrategy::None,
             threads,
@@ -1082,5 +1120,6 @@ fn test_quantifier_in_condition(kind: RewriterKind) {
         )
         .unwrap();
         assert_eq!(lts.num_of_transitions(), transitions, "{threads} thread(s)");
+        assert_expected(lts);
     }
 }

@@ -12,6 +12,7 @@ use merc_data::DataExpression;
 use merc_data::DataExpressionRef;
 use merc_data::DataVariable;
 use merc_data::DataVariableRef;
+use merc_sabre::OwnerId;
 use merc_sabre::Rewriter;
 use merc_unsafety::NoCloneArc;
 
@@ -138,7 +139,11 @@ struct WorkItem {
 ///
 /// An enumerator does not change while searching, so threads can share it. What a search does
 /// change is in the [`EnumeratorContext`], of which every thread needs its own.
+///
+/// A context must only be used with the enumerator that created it, which is checked in debug
+/// builds, and always with the same rewrite rules.
 pub struct Enumerator {
+    id: OwnerId,
     plans: NoCloneArc<EnumerationPlans>,
     limits: EnumerationLimits,
     /// The generator that every context starts with.
@@ -154,6 +159,8 @@ pub struct Enumerator {
 /// It is used through a shared reference, since the search of a nested quantifier uses the same
 /// context while the outer search is still running.
 pub struct EnumeratorContext {
+    /// The enumerator that created this context, whose plans `finite_elements` refers to.
+    enumerator: OwnerId,
     /// Finite sorts' materialised element list, in the normal forms of the rewriter that
     /// computed them, so a context must always be used with the same rewrite rules.
     finite_elements: RefCell<HashMap<EnumerationPlanId, Rc<[DataExpression]>>>,
@@ -206,6 +213,7 @@ impl Enumerator {
     /// use them. The rewriter is borrowed per call instead.
     pub fn new(plans: NoCloneArc<EnumerationPlans>, generator: FreshVariableGenerator) -> Self {
         Enumerator {
+            id: OwnerId::unique(),
             plans,
             limits: EnumerationLimits::default(),
             generator,
@@ -220,6 +228,7 @@ impl Enumerator {
     /// the results of searches with different contexts can be combined.
     pub fn create_context(&self) -> EnumeratorContext {
         EnumeratorContext {
+            enumerator: self.id,
             finite_elements: RefCell::new(HashMap::new()),
             generator: RefCell::new(self.generator.clone()),
         }
@@ -459,6 +468,8 @@ impl Enumerator {
     where
         F: FnMut(&mut R, &Solution<'_>) -> ControlFlow<B>,
     {
+        debug_assert_eq!(context.enumerator, self.id, "the context belongs to another enumerator");
+
         let limits = self.limits;
         let mut processed: usize = 0;
         let mut truncated = false;
