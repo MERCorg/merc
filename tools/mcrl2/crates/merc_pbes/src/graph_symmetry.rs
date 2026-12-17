@@ -1173,6 +1173,9 @@ pub fn graph_symmetries(pbes: &Pbes, config: &GapConfig) -> Result<GraphSymmetry
     // Unify a copy, so the caller's PBES is unchanged.
     let mut pbes = pbes.clone();
     pbes.unify_parameters(UNIFY_IGNORE_CE_EQUATIONS, UNIFY_RESET_PARAMETERS)?;
+    // Quantifiers that only differ in the order of their variables should be the same term, as in
+    // the explorer, since the detection graph distinguishes them otherwise.
+    pbes.order_quantified_variables()?;
     let sdg = build_sdg(&pbes)?;
     info!(
         "SDG: {} vertices, {} edges, {} parameters",

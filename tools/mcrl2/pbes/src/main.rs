@@ -12,8 +12,11 @@ use log::info;
 use log::warn;
 
 use mcrl2::DataRewriter;
+use mcrl2::EXPLICIT_PBES_PREPROCESSING;
 use mcrl2::Pbes;
+use mcrl2::PbesTransformation;
 use mcrl2::RewriteStrategy;
+use mcrl2::SYMBOLIC_PBES_PREPROCESSING;
 use mcrl2::SrfPbes;
 use mcrl2::set_reporting_level;
 use mcrl2::verbosity_to_log_level;
@@ -97,7 +100,7 @@ struct Cli {
     #[arg(long, global = true)]
     timings: bool,
 
-    /// Skip the default preprocessing that is applied to a PBES before instantiating.
+    /// Skip the optional preprocessing of a PBES before instantiating it.
     #[arg(long, global = true, default_value_t = false)]
     no_preprocess: bool,
 
@@ -485,29 +488,33 @@ impl InputArgs {
         Ok(pbes)
     }
 
-    /// Reads the PBES, then, unless `preprocess` is false, puts it through the
-    /// lazy/explicit-instantiation preprocessing.
+    /// Reads the PBES, then applies [`EXPLICIT_PBES_PREPROCESSING`], or only
+    /// instantiates the global variables when `preprocess` is false.
     fn read(&self, timing: &Timing, preprocess: bool) -> Result<Pbes, MercError> {
-        let mut pbes = self.load(timing)?;
-
-        if preprocess {
-            pbes.preprocess(timing)?;
-        } else {
-            info!("Skipping PBES preprocessing (--no-preprocess)");
-        }
-
-        Ok(pbes)
+        self.read_with(timing, preprocess, EXPLICIT_PBES_PREPROCESSING)
     }
 
-    /// Like [`InputArgs::read`], but puts the PBES through the symbolic
-    /// preprocessing pipeline.
+    /// Like [`InputArgs::read`], but applies [`SYMBOLIC_PBES_PREPROCESSING`].
     fn read_symbolic(&self, timing: &Timing, preprocess: bool) -> Result<Pbes, MercError> {
+        self.read_with(timing, preprocess, SYMBOLIC_PBES_PREPROCESSING)
+    }
+
+    /// Reads the PBES, then applies `transformations`, or only instantiates the
+    /// global variables when `preprocess` is false, since a PBES cannot be
+    /// explored with them.
+    fn read_with(
+        &self,
+        timing: &Timing,
+        preprocess: bool,
+        transformations: &[PbesTransformation],
+    ) -> Result<Pbes, MercError> {
         let mut pbes = self.load(timing)?;
 
         if preprocess {
-            pbes.preprocess_symbolic(timing)?;
+            pbes.preprocess(transformations, timing)?;
         } else {
-            info!("Skipping PBES preprocessing (--no-preprocess)");
+            info!("Only instantiating the global variables (--no-preprocess)");
+            pbes.preprocess(&[PbesTransformation::InstantiateGlobalVariables], timing)?;
         }
 
         Ok(pbes)
@@ -684,7 +691,7 @@ fn handle_explore_explicit(
 ///
 /// Like every other subcommand this prints the PBES *after* preprocessing, so
 /// that what is shown is what the explorers actually see; `--no-preprocess`
-/// prints the PBES as it was read.
+/// only instantiates the global variables.
 fn handle_print(args: &PrintArgs, timing: &Timing, preprocess: bool) -> Result<(), MercError> {
     let pbes = args.input.read(timing, preprocess)?;
 

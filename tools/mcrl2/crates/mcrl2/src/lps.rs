@@ -205,68 +205,129 @@ pub fn read_lps_text(filename: &str) -> Result<LinearProcessSpecification, MercE
     })
 }
 
-/// Toggles for the individual preprocessing steps applied by [`preprocess`].
-#[derive(Debug, Clone, Copy)]
-pub struct PreprocessOptions {
-    /// Replace global variables by concrete values.
-    pub instantiate_global_variables: bool,
+/// A transformation that [`preprocess`] can apply.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum LpsTransformation {
+    /// Replace global variables by concrete values. The behaviour of the LPS
+    /// must not depend on these values.
+    InstantiateGlobalVariables,
 
-    /// Order the summation variables of every summand.
-    pub order_summand_variables: bool,
+    /// Apply the one-point rule rewriter, after renaming the summation
+    /// variables that have the name of a process parameter.
+    OnePointRuleRewrite,
 
-    /// Resolve name clashes between summation variables. Required by the enumerator.
-    pub resolve_name_clashes: bool,
-
-    /// Apply the one-point rule rewriter.
-    pub one_point_rule_rewrite: bool,
-
-    /// Replace constant subexpressions by fresh variables and record them in the
-    /// enumeration substitution.
-    pub replace_constants_by_variables: bool,
+    /// Replace constant subexpressions by fresh variables and record their
+    /// values, which the explorers add to the enumeration substitution. This
+    /// can be applied only once.
+    ReplaceConstantsByVariables,
 }
 
-impl Default for PreprocessOptions {
-    fn default() -> Self {
-        Self {
-            instantiate_global_variables: true,
-            order_summand_variables: true,
-            resolve_name_clashes: true,
-            one_point_rule_rewrite: true,
-            replace_constants_by_variables: true,
-        }
-    }
+/// The usual transformations before exploring an LPS explicitly, in the order
+/// in which they are applied. These are the ones of mCRL2's `lps2lts`, except
+/// for the ones that [`LinearProcessSpecification::prepare_enumeration`] applies.
+pub const EXPLICIT_LPS_PREPROCESSING: &[LpsTransformation] = &[
+    LpsTransformation::InstantiateGlobalVariables,
+    LpsTransformation::OnePointRuleRewrite,
+    LpsTransformation::ReplaceConstantsByVariables,
+];
+
+/// The usual transformations before exploring an LPS symbolically, in the order
+/// in which they are applied. Unlike mCRL2's `lpsreach` this replaces constants
+/// by variables, which our explorer supports.
+pub const SYMBOLIC_LPS_PREPROCESSING: &[LpsTransformation] = &[
+    LpsTransformation::InstantiateGlobalVariables,
+    LpsTransformation::OnePointRuleRewrite,
+    LpsTransformation::ReplaceConstantsByVariables,
+];
+
+/// The steps of mCRL2's explorers on an LPS, in the order in which they are applied.
+#[derive(Default)]
+struct PreprocessSteps {
+    instantiate_global_variables: bool,
+    order_summand_variables: bool,
+    resolve_name_clashes: bool,
+    one_point_rule_rewrite: bool,
+    replace_constants_by_variables: bool,
 }
 
-/// Preprocess the LPS to make it suitable for symbolic exploration.
+/// Applies the given `transformations` to the LPS one by one, see
+/// [`EXPLICIT_LPS_PREPROCESSING`] and [`SYMBOLIC_LPS_PREPROCESSING`] for the
+/// usual ones.
 ///
-/// The individual preprocessing steps are enabled according to `options`; see
-/// [`PreprocessOptions`]. This mirrors the preprocessing performed by the mCRL2
-/// explorer used by `lps2lts`.
+/// # Errors
+///
+/// Fails when a global variable cannot be instantiated, or when constants are
+/// replaced by variables more than once.
 pub fn preprocess(
     lps: &LinearProcessSpecification,
-    options: &PreprocessOptions,
+    transformations: &[LpsTransformation],
 ) -> Result<LinearProcessSpecification, MercError> {
-    let preprocessed = mcrl2_lps_preprocess_symbolic_exploration(
-        lps.lps.as_ref().expect("The lps is always defined"),
-        options.instantiate_global_variables,
-        options.order_summand_variables,
-        options.resolve_name_clashes,
-        options.one_point_rule_rewrite,
-        options.replace_constants_by_variables,
-    )?;
-    let preprocessed = preprocessed
-        .as_ref()
-        .expect("The preprocessed specification is always defined");
+    let mut result = lps.apply(&PreprocessSteps::default())?;
+    for transformation in transformations {
+        result = result.apply(&match transformation {
+            LpsTransformation::InstantiateGlobalVariables => PreprocessSteps {
+                instantiate_global_variables: true,
+                ..Default::default()
+            },
+            LpsTransformation::OnePointRuleRewrite => PreprocessSteps {
+                resolve_name_clashes: true,
+                one_point_rule_rewrite: true,
+                ..Default::default()
+            },
+            LpsTransformation::ReplaceConstantsByVariables => PreprocessSteps {
+                replace_constants_by_variables: true,
+                ..Default::default()
+            },
+        })?;
+    }
+    Ok(result)
+}
 
-    // SAFETY: the FFI returns the live constant-assignments term of the preprocessed spec.
-    let constant_assignments =
-        unsafe { ATerm::from_ptr(mcrl2_preprocessed_specification_constant_assignments(preprocessed)) };
+impl LinearProcessSpecification {
+    /// Renames the summation variables that have the name of a process
+    /// parameter, which the enumerator would otherwise confuse with it, and
+    /// orders the summation variables of every summand to make the enumeration
+    /// efficient. The explorers do this themselves.
+    pub fn prepare_enumeration(&self) -> Result<Self, MercError> {
+        self.apply(&PreprocessSteps {
+            order_summand_variables: true,
+            resolve_name_clashes: true,
+            ..Default::default()
+        })
+    }
 
-    Ok(LinearProcessSpecification {
-        lps: mcrl2_preprocessed_specification_spec(preprocessed),
-        constant_assignments: Some(constant_assignments),
-        _marker: PhantomUnsend::default(),
-    })
+    /// Returns a copy of this LPS to which the given steps are applied.
+    fn apply(&self, steps: &PreprocessSteps) -> Result<Self, MercError> {
+        if steps.replace_constants_by_variables && self.constant_assignments.is_some() {
+            // mCRL2 would use the names of the existing variables again.
+            return Err("The constants of the LPS have already been replaced by variables".into());
+        }
+
+        let preprocessed = mcrl2_lps_preprocess_symbolic_exploration(
+            self.lps.as_ref().expect("The lps is always defined"),
+            steps.instantiate_global_variables,
+            steps.order_summand_variables,
+            steps.resolve_name_clashes,
+            steps.one_point_rule_rewrite,
+            steps.replace_constants_by_variables,
+        )?;
+        let preprocessed = preprocessed
+            .as_ref()
+            .expect("The preprocessed specification is always defined");
+
+        let constant_assignments = if steps.replace_constants_by_variables {
+            // SAFETY: the FFI returns the live constant-assignments term of the preprocessed spec.
+            Some(unsafe { ATerm::from_ptr(mcrl2_preprocessed_specification_constant_assignments(preprocessed)) })
+        } else {
+            self.constant_assignments.clone()
+        };
+
+        Ok(LinearProcessSpecification {
+            lps: mcrl2_preprocessed_specification_spec(preprocessed),
+            constant_assignments,
+            _marker: PhantomUnsend::default(),
+        })
+    }
 }
 
 /// Context for learning successors during symbolic exploration.

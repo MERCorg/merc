@@ -432,7 +432,16 @@ pub struct ExplicitLinearProcessSpecification {
 type ValueMapping = ConcurrentIndexedSet<DataExpressionRef<'static>>;
 
 impl ExplicitLinearProcessSpecification {
+    /// Prepares `lps` for explicit exploration. Name clashes are resolved and
+    /// the summation variables are ordered, see
+    /// [`LinearProcessSpecification::prepare_enumeration`]. The LPS is otherwise
+    /// explored as it is given, see [`mcrl2::preprocess`] for the
+    /// transformations that the caller can apply.
+    ///
+    /// The global variables must be instantiated. This is not checked, since the
+    /// bindings do not expose them.
     pub fn new(lps: LinearProcessSpecification, rewriter: DataRewriter) -> Result<Self, MercError> {
+        let lps = lps.prepare_enumeration()?;
         let parameters = lps.parameters();
         let process_parameters: Vec<DataVariable> = parameters.to_vec();
         let num_parameters = parameters.len();

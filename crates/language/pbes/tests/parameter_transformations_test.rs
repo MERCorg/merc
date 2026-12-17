@@ -24,7 +24,6 @@ use std::process::Command;
 use std::rc::Rc;
 
 use merc_data::DataApplication;
-use merc_data::DataEquation;
 use merc_data::DataExpression;
 use merc_data::DataFunctionSymbol;
 use merc_data::DataVariable;
@@ -50,14 +49,15 @@ use merc_pbes::PbesExpression;
 use merc_pbes::PbesFold;
 use merc_pbes::PbesKind;
 use merc_pbes::PbesWellTypedError;
+use merc_pbes::PrepareOptions;
 use merc_pbes::PropositionalVariable;
 use merc_pbes::PropositionalVariableInstantiation;
+use merc_pbes::TransformedPbes;
 use merc_pbes::explore_pbes;
 use merc_pbes::fold_pbes_expr;
 use merc_pbes::is_simple_expression;
 use merc_pbes::is_srf;
 use merc_pbes::one_point_rule_rewrite;
-use merc_pbes::order_quantified_variables;
 use merc_pbes::pbes_to_pre_srf;
 use merc_pbes::pbes_to_srf;
 use merc_pbes::quantifiers_inside;
@@ -525,8 +525,8 @@ fn test_random_one_point_rule_keeps_the_solution() {
     });
 }
 
-/// Simplifying, moving quantifiers inwards and ordering the quantified variables keep the solution
-/// of the initial instantiation. Nothing is left to simplify or to move afterwards.
+/// Simplifying and moving quantifiers inwards keep the solution of the initial instantiation.
+/// Nothing is left to simplify or to move afterwards.
 #[test]
 #[cfg_attr(miri, ignore)] // Too slow under miri.
 fn test_random_quantifier_transformations_keep_the_solution() {
@@ -543,7 +543,6 @@ fn test_random_quantifier_transformations_keep_the_solution() {
                 "moving quantifiers inwards without simplifying",
                 &quantifiers_inside(&input),
             ),
-            ("ordering the quantified variables", &order_quantified_variables(&input)),
         ] {
             assert_eq!(
                 solution(result, &mut rewriter),
@@ -563,49 +562,47 @@ fn test_random_quantifier_transformations_keep_the_solution() {
     });
 }
 
-/// The winner of the parity game of a PBES is its solution, with and without the transformations
-/// that [preprocess](merc_pbes::preprocess) applies to the quantifiers.
+/// The winner of the parity game of a PBES is its solution, whether or not the explorer prepares the
+/// PBES, also after transforming its quantifiers. Putting the constants of the prepared PBES back
+/// gives a PBES with the same solution.
 #[test]
 #[cfg_attr(miri, ignore)] // Too slow under miri.
 fn test_random_exploration_agrees_with_the_solution() {
     let mut rewriter = bool_rewriter();
 
-    // The explorer builds its own rewriter, so only keep the equations over Booleans.
-    let complete = bool_data_specification();
-    let bool_sort = SortExpression::bool();
-    let is_bool = |equation: &DataEquation| {
-        equation
-            .variables()
-            .iter()
-            .all(|variable| variable.sort() == bool_sort.copy())
-    };
-    let data_specification = Mcrl2DataSpecification::new(
-        Vec::new(),
-        Vec::new(),
-        complete.constructors().to_vec(),
-        complete.mappings().to_vec(),
-        complete
-            .equations()
-            .iter()
-            .filter(|equation| is_bool(equation))
-            .cloned()
-            .collect(),
-    );
-
-    random_test(200, |rng| {
-        let mut input = random_pbes(rng, false);
-        input.data_specification = data_specification.clone();
+    // Every exploration builds a rewriter for the completed data specification, which takes
+    // seconds in a debug build.
+    let iterations = if cfg!(debug_assertions) { 5 } else { 200 };
+    random_test(iterations, |rng| {
+        let input = random_pbes(rng, false);
         let expected = solution(&input, &mut rewriter);
-        let inside = quantifiers_inside(&simplify_pbes(&input));
-        let transformed = order_quantified_variables(&one_point_rule_rewrite(&inside, &mut rewriter));
-        for pbes in [&input, &transformed] {
-            let game = explore_pbes(pbes, None, ExplorationStrategy::Bfs, &Timing::new())
-                .unwrap_or_else(|error| panic!("{error}, for\n{pbes}"));
+        let (name, pbes) = match rng.random_range(0..4) {
+            0 => ("nothing", input.clone()),
+            1 => ("simplify", simplify_pbes(&input)),
+            2 => ("quantifiers_inside", quantifiers_inside(&input)),
+            _ => ("one_point_rule", one_point_rule_rewrite(&input, &mut rewriter)),
+        };
+        let prepared = TransformedPbes::new(&pbes, &PrepareOptions::default()).expect("the PBES is well formed");
+        assert_eq!(
+            solution(&prepared.to_pbes(), &mut rewriter),
+            expected,
+            "preparing changes the solution of\n{pbes}"
+        );
+
+        for prepare in [false, true] {
+            let game = explore_pbes(
+                &pbes,
+                &PrepareOptions { prepare },
+                None,
+                ExplorationStrategy::Bfs,
+                &Timing::new(),
+            )
+            .unwrap_or_else(|error| panic!("{error}, for\n{pbes}"));
             let (winning, _) = solve_zielonka(&game, false);
             assert_eq!(
                 winning[Player::Even.to_index()][*game.initial_vertex()],
                 expected,
-                "the game of\n{pbes}\nhas another solution than\n{input}"
+                "with {name} and prepare {prepare}, the game of\n{pbes}\nhas another solution than\n{input}"
             );
         }
     });

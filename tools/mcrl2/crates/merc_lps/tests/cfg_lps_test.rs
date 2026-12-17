@@ -2,8 +2,8 @@ use std::fs::File;
 use std::path::Path;
 use std::process::Command;
 
+use mcrl2::EXPLICIT_LPS_PREPROCESSING;
 use mcrl2::LinearProcessSpecification;
-use mcrl2::PreprocessOptions;
 use mcrl2::preprocess;
 use mcrl2::read_lps;
 use merc_explore::CachingStrategy;
@@ -29,7 +29,7 @@ use merc_lps::explore_lps_explicit;
 /// exploration consumes its own LPS, so this is called once per exploration.
 fn read_preprocessed_lps(lps_path: &Path) -> LinearProcessSpecification {
     let lps = read_lps(lps_path.to_str().unwrap()).expect("Failed to read LPS");
-    preprocess(&lps, &PreprocessOptions::default()).expect("Failed to preprocess LPS")
+    preprocess(&lps, EXPLICIT_LPS_PREPROCESSING).expect("Failed to preprocess LPS")
 }
 
 /// Explores `lps_path` both with the plain explicit explorer and with the

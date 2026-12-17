@@ -4,11 +4,13 @@ use std::path::Path;
 use std::process::Command;
 
 use mcrl2::DataRewriter;
+use mcrl2::EXPLICIT_LPS_PREPROCESSING;
 use mcrl2::LinearProcessSpecification;
-use mcrl2::PreprocessOptions;
+use mcrl2::LpsTransformation;
 use mcrl2::RewriteStrategy;
 use mcrl2::preprocess;
 use mcrl2::read_lps;
+use mcrl2::read_lps_text;
 use merc_explore::CachingStrategy;
 use merc_explore::ExplorationStrategy;
 use merc_io::temp_dir;
@@ -40,7 +42,7 @@ use merc_lps::explore_lps_explicit_parallel;
 /// exploration consumes its own LPS, so this is called once per exploration.
 fn read_preprocessed_lps(lps_path: &Path) -> LinearProcessSpecification {
     let lps = read_lps(lps_path.to_str().unwrap()).expect("Failed to read LPS");
-    preprocess(&lps, &PreprocessOptions::default()).expect("Failed to preprocess LPS")
+    preprocess(&lps, EXPLICIT_LPS_PREPROCESSING).expect("Failed to preprocess LPS")
 }
 
 /// Runs `mcrl22lps` and `lps2lts` on a `.mcrl2` specification, explores the
@@ -501,4 +503,66 @@ fn test_mcrl2_random_lps() {
 #[cfg_attr(miri, ignore)]
 fn test_mcrl2_random_lps_local_cache() {
     compare_random_lps_with_lps2lts(CachingStrategy::Local);
+}
+
+/// In `P(d: Bool) = sum d: Bool . d -> a(d) . P(!d)` the summation variable shadows the parameter,
+/// so from `P(false)` there is one step, back to `P(false)`. The explorer resolves the clash itself,
+/// whatever the caller applies.
+#[test]
+fn test_summation_variable_shadows_parameter() {
+    let directory = temp_dir("test_shadowing").unwrap();
+    let path = directory.path().join("shadow.txt");
+    std::fs::write(
+        &path,
+        "act a: Bool;\nproc P(d: Bool) = sum d: Bool . d -> a(d) . P(!d);\ninit P(false);\n",
+    )
+    .unwrap();
+
+    for transformations in [
+        &[][..],
+        &[LpsTransformation::OnePointRuleRewrite],
+        EXPLICIT_LPS_PREPROCESSING,
+    ] {
+        let lps = read_lps_text(path.to_str().unwrap()).expect("Failed to read LPS");
+        let lps = preprocess(&lps, transformations).expect("Failed to preprocess LPS");
+        let rewriter = DataRewriter::new(&lps.data_specification(), RewriteStrategy::default())
+            .expect("the rewriter should be built");
+        let mut builder: LtsBuilderMem<Mcrl2MultiActionLabel> = LtsBuilderMem::new(Vec::new(), Vec::new());
+        explore_lps_explicit(
+            &mut builder,
+            lps,
+            rewriter,
+            CachingStrategy::None,
+            ExplorationStrategy::Dfs,
+            false,
+            &Timing::new(),
+        )
+        .expect("Failed to explore LPS");
+        let lts = builder.finish(StateIndex::new(0), false);
+        assert_eq!(
+            (lts.num_of_states(), lts.num_of_transitions()),
+            (1, 1),
+            "for {transformations:?}"
+        );
+    }
+}
+
+/// Replacing the constants a second time would use the names of the first time again.
+#[test]
+fn test_constants_are_replaced_once() {
+    let directory = temp_dir("test_constants").unwrap();
+    let path = directory.path().join("constants.txt");
+    std::fs::write(
+        &path,
+        "act a;\nproc P(n: Nat) = (n < 1 + 1) -> a . P(n + 1);\ninit P(0);\n",
+    )
+    .unwrap();
+
+    let lps = read_lps_text(path.to_str().unwrap()).expect("Failed to read LPS");
+    let lps = preprocess(&lps, EXPLICIT_LPS_PREPROCESSING).expect("Failed to preprocess LPS");
+    let error = preprocess(&lps, &[LpsTransformation::ReplaceConstantsByVariables])
+        .err()
+        .map(|error| error.to_string())
+        .unwrap_or_default();
+    assert!(error.contains("already been replaced"), "{error:?}");
 }

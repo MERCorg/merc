@@ -37,9 +37,11 @@ use merc_utilities::MercError;
 use merc_utilities::Timing;
 
 use mcrl2::DataRewriter;
+use mcrl2::EXPLICIT_LPS_PREPROCESSING;
 use mcrl2::LinearProcessSpecification;
-use mcrl2::PreprocessOptions;
+use mcrl2::LpsTransformation;
 use mcrl2::RewriteStrategy;
+use mcrl2::SYMBOLIC_LPS_PREPROCESSING;
 use mcrl2::preprocess;
 use mcrl2::read_lps;
 use mcrl2::read_lps_text;
@@ -66,7 +68,7 @@ struct Cli {
     #[arg(long, global = true)]
     timings: bool,
 
-    /// Skip the preprocessing that mCRL2 applies to an LPS before exploring it.
+    /// Skip the optional preprocessing of an LPS before exploring it.
     #[arg(long, global = true, default_value_t = false)]
     no_preprocess: bool,
 
@@ -104,19 +106,25 @@ impl InputArgs {
     /// Reads the LPS in the explicitly chosen format, or the binary LPS format
     /// when no format is given.
     ///
-    /// If `preprocess_lps` is true, the LPS is preprocessed using the default
-    /// preprocessing options.
-    fn read(&self, timing: &Timing, preprocess_lps: bool) -> Result<LinearProcessSpecification, MercError> {
+    /// If `preprocess_lps` is true, the given `transformations` are applied to the
+    /// LPS, and otherwise only its global variables are instantiated, since it
+    /// cannot be explored with them.
+    fn read(
+        &self,
+        timing: &Timing,
+        preprocess_lps: bool,
+        transformations: &[LpsTransformation],
+    ) -> Result<LinearProcessSpecification, MercError> {
         let lps = timing.measure("load LPS", || match self.format.unwrap_or(LpsFormat::Lps) {
             LpsFormat::Lps => read_lps(&self.filename),
             LpsFormat::Text => read_lps_text(&self.filename),
         })?;
 
         if preprocess_lps {
-            timing.measure("preprocess LPS", || preprocess(&lps, &PreprocessOptions::default()))
+            timing.measure("preprocess LPS", || preprocess(&lps, transformations))
         } else {
-            info!("Skipping LPS preprocessing (--no-preprocess)");
-            Ok(lps)
+            info!("Only instantiating the global variables (--no-preprocess)");
+            preprocess(&lps, &[LpsTransformation::InstantiateGlobalVariables])
         }
     }
 }
@@ -247,7 +255,7 @@ fn handle_explore_symbolic(
     timing: &Timing,
     preprocess_lps: bool,
 ) -> Result<(), MercError> {
-    let lps = args.input.read(timing, preprocess_lps)?;
+    let lps = args.input.read(timing, preprocess_lps, SYMBOLIC_LPS_PREPROCESSING)?;
     let rewriter = DataRewriter::new(&lps.data_specification(), cli.rewriter)?;
 
     let options = ReachabilityOptions {
@@ -337,7 +345,7 @@ fn handle_explore_explicit(
     timing: &Timing,
     preprocess_lps: bool,
 ) -> Result<(), MercError> {
-    let lps = args.input.read(timing, preprocess_lps)?;
+    let lps = args.input.read(timing, preprocess_lps, EXPLICIT_LPS_PREPROCESSING)?;
     let rewriter = DataRewriter::new(&lps.data_specification(), rewrite_strategy)?;
 
     let output_format = guess_lts_output_format(args.output.as_deref(), args.out_format, LtsFormat::Aut);
