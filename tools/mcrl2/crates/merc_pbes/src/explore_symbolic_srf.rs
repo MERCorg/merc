@@ -68,11 +68,6 @@ pub fn explore_pbes_symbolic_game<B: LddBackend>(
     compute_strategy: bool,
     timing: &Timing,
 ) -> Result<SymbolicPbes<B>, MercError> {
-    debug_assert!(
-        srf_pbes.is_unified(),
-        "explore_pbes_symbolic requires a PBES whose equations share one parameter vector; \
-         call `SrfPbes::unify_parameters` on it first"
-    );
     let lps = PbesSrfLps::new(srf_pbes, rewriter)?;
     let encoding = srf_encoding(&lps, encoding);
     let symbolic = SymbolicLps::with_options(storage, lps, &encoding)?;
@@ -131,11 +126,6 @@ pub fn explore_pbes_symbolic<B: LddBackend>(
     options: &ReachabilityOptions,
     timing: &Timing,
 ) -> Result<B::Ldd, MercError> {
-    debug_assert!(
-        srf_pbes.is_unified(),
-        "explore_pbes_symbolic requires a PBES whose equations share one parameter vector; \
-         call `SrfPbes::unify_parameters` on it first"
-    );
     let lps = PbesSrfLps::new(srf_pbes, rewriter)?;
     let encoding = srf_encoding(&lps, encoding);
     let symbolic = SymbolicLps::with_options(storage, lps, &encoding)?;

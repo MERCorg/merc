@@ -78,8 +78,53 @@ use crate::PbesPropositionalVariableInstantiation;
 use crate::data_expression::to_assignment_pairs;
 use crate::lock_global;
 
-/// A named preprocessing step of [Pbes::preprocess] and [Pbes::preprocess_symbolic].
-type PreprocessStep = (&'static str, fn(&mut Pbes) -> Result<(), MercError>);
+/// A transformation that [`Pbes::preprocess`] can apply.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PbesTransformation {
+    /// See [`Pbes::instantiate_global_variables`]. The solution of the PBES must
+    /// not depend on the values of its global variables.
+    InstantiateGlobalVariables,
+
+    /// See [`Pbes::simplify_quantifiers`].
+    SimplifyQuantifiers,
+
+    /// See [`Pbes::normalize`].
+    Normalize,
+
+    /// See [`Pbes::one_point_rule`].
+    OnePointRuleRewrite,
+}
+
+impl PbesTransformation {
+    /// The name under which the transformation is timed.
+    fn name(self) -> &'static str {
+        match self {
+            PbesTransformation::InstantiateGlobalVariables => "instantiate global variables",
+            PbesTransformation::SimplifyQuantifiers => "simplify quantifiers",
+            PbesTransformation::Normalize => "normalize",
+            PbesTransformation::OnePointRuleRewrite => "one point rule",
+        }
+    }
+}
+
+/// The usual transformations before instantiating a PBES explicitly, in the
+/// order in which they are applied. These are the ones of mCRL2's
+/// `pbesinst_lazy`, except for ordering the quantified variables, which the
+/// explorers do themselves.
+pub const EXPLICIT_PBES_PREPROCESSING: &[PbesTransformation] = &[
+    PbesTransformation::InstantiateGlobalVariables,
+    PbesTransformation::SimplifyQuantifiers,
+    PbesTransformation::OnePointRuleRewrite,
+];
+
+/// The usual transformations before converting a PBES to SRF and exploring it
+/// symbolically, in the order in which they are applied, as in mCRL2's
+/// `pbessolvesymbolic`.
+pub const SYMBOLIC_PBES_PREPROCESSING: &[PbesTransformation] = &[
+    PbesTransformation::InstantiateGlobalVariables,
+    PbesTransformation::Normalize,
+    PbesTransformation::OnePointRuleRewrite,
+];
 
 /// mcrl2::pbes_system::pbes
 pub struct Pbes {
@@ -199,53 +244,32 @@ impl Pbes {
         Ok(())
     }
 
-    /// Applies the preprocessing before instantiating a PBES, in-place,
-    /// reporting every step it runs.
+    /// Applies the given `transformations` one by one, in-place, see
+    /// [`EXPLICIT_PBES_PREPROCESSING`] and [`SYMBOLIC_PBES_PREPROCESSING`] for
+    /// the usual ones.
     ///
     /// Only the equation bodies change, so the parameter vector that
     /// [`Pbes::unify_parameters`] produces is unaffected and the symmetry
     /// generators keep indexing into the same vector.
     ///
-    /// Every step is registered on `timing`, so a tool that prints its timings
-    /// reports them alongside the rest of its phases.
+    /// Every transformation is registered on `timing`, so a tool that prints its
+    /// timings reports them alongside the rest of its phases.
     ///
     /// Returns an error when a global variable cannot be instantiated.
-    pub fn preprocess(&mut self, timing: &Timing) -> Result<(), MercError> {
-        // Named steps rather than four inlined calls so that the reporting
-        // cannot drift out of sync with what is actually run.
-        let steps: [PreprocessStep; 4] = [
-            ("instantiate global variables", Pbes::instantiate_global_variables),
-            ("simplify quantifiers", Pbes::simplify_quantifiers),
-            ("one point rule", Pbes::one_point_rule),
-            ("order quantified variables", Pbes::order_quantified_variables),
-        ];
-
-        for (name, step) in steps {
-            timing.measure(&format!("preprocess: {name}"), || step(self))?;
-        }
-
-        Ok(())
-    }
-
-    /// Applies the preprocessing for symbolic instantiation, in-place,
-    /// reporting every step it runs.
-    ///
-    /// Every step is registered on `timing`, so a tool that prints its timings
-    /// reports them alongside the rest of its phases.
-    ///
-    /// Returns an error when a global variable cannot be instantiated.
-    pub fn preprocess_symbolic(&mut self, timing: &Timing) -> Result<(), MercError> {
-        let steps: [PreprocessStep; 3] = [
-            ("instantiate global variables", Pbes::instantiate_global_variables),
-            ("normalize", |p| {
-                p.normalize();
-                Ok(())
-            }),
-            ("one point rule", Pbes::one_point_rule),
-        ];
-
-        for (name, step) in steps {
-            timing.measure(&format!("preprocess: {name}"), || step(self))?;
+    pub fn preprocess(&mut self, transformations: &[PbesTransformation], timing: &Timing) -> Result<(), MercError> {
+        for &transformation in transformations {
+            timing.measure(
+                &format!("preprocess: {}", transformation.name()),
+                || match transformation {
+                    PbesTransformation::InstantiateGlobalVariables => self.instantiate_global_variables(),
+                    PbesTransformation::SimplifyQuantifiers => self.simplify_quantifiers(),
+                    PbesTransformation::Normalize => {
+                        self.normalize();
+                        Ok(())
+                    }
+                    PbesTransformation::OnePointRuleRewrite => self.one_point_rule(),
+                },
+            )?;
         }
 
         Ok(())
@@ -685,8 +709,12 @@ pub struct SrfPbes {
 }
 
 impl SrfPbes {
-    /// Convert a PBES to an SRF PBES.
+    /// Convert a PBES to an SRF PBES, in which the summation variables of every
+    /// summand are in an order that makes the enumeration efficient, see
+    /// [`Pbes::order_quantified_variables`].
     pub fn from(pbes: &Pbes) -> Result<Self, MercError> {
+        let mut pbes = pbes.clone();
+        pbes.order_quantified_variables()?;
         let srf_pbes = mcrl2_pbes_to_srf_pbes(&pbes.pbes)?;
 
         let mut ffi_equations = CxxVector::new();

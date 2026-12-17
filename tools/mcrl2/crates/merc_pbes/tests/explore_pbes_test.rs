@@ -2,6 +2,7 @@ use std::path::Path;
 use std::process::Command;
 
 use mcrl2::Pbes;
+use mcrl2::PbesTransformation;
 use mcrl2::SrfPbes;
 use merc_explore::CachingStrategy;
 use merc_explore::ExplorationStrategy;
@@ -402,7 +403,9 @@ fn test_preprocess_instantiates_global_variables() {
     );
 
     let mut preprocessed = Pbes::from_text(text).expect("parse failed");
-    preprocessed.preprocess(&Timing::new()).expect("preprocessing failed");
+    preprocessed
+        .preprocess(&[PbesTransformation::InstantiateGlobalVariables], &Timing::new())
+        .expect("preprocessing failed");
     let rewriter = DataRewriter::new(&preprocessed.data_specification(), RewriteStrategy::default())
         .expect("the rewriter should be built");
     explore_pbes(

@@ -15,6 +15,7 @@ use merc_vpg::solve_zielonka;
 
 use mcrl2::DataRewriter;
 use mcrl2::RewriteStrategy;
+use merc_pbes::PbesSrfLps;
 use merc_pbes::explore_srf_pbes;
 use merc_pbes::explore_srf_pbes_parallel;
 
@@ -358,4 +359,43 @@ fn test_mcrl2_dining3_nodeadlock() {
         "../../../../examples/mCRL2/academic/dining/dining3.mcrl2",
         "../../../../examples/mCRL2/academic/dining/nodeadlock.mcf",
     );
+}
+
+/// The order in which a quantifier lists its variables does not influence the order in which the
+/// summands of the SRF PBES enumerate them.
+#[test]
+fn test_order_of_quantified_variables_does_not_matter() {
+    let variables = |list: &str| -> Vec<String> {
+        let pbes = Pbes::from_text(&format!(
+            "sort D = struct d1 | d2 | d3;
+             pbes nu X = exists {list} . Y(x, b);
+                  nu Y(x: D, b: Bool) = true;
+             init X;"
+        ))
+        .expect("parse failed");
+        let srf = SrfPbes::from(&pbes).expect("Failed to convert to SRF");
+        srf.equations()[0].summands()[0]
+            .parameters()
+            .iter()
+            .map(|variable| variable.name().to_string())
+            .collect()
+    };
+
+    let listed = variables("x: D, b: Bool");
+    assert_eq!(listed.len(), 2);
+    assert_eq!(listed, variables("b: Bool, x: D"));
+}
+
+/// The equations of an SRF PBES must have the same parameters.
+#[test]
+fn test_srf_that_is_not_unified_is_rejected() {
+    let pbes = Pbes::from_text("pbes nu X(n: Nat) = Y; nu Y = X(0); init Y;").expect("parse failed");
+    let rewriter = DataRewriter::new(&pbes.data_specification(), RewriteStrategy::default())
+        .expect("the rewriter should be built");
+    let srf = SrfPbes::from(&pbes).expect("Failed to convert to SRF");
+    let error = PbesSrfLps::new(srf, rewriter)
+        .err()
+        .map(|error| error.to_string())
+        .unwrap_or_default();
+    assert!(error.contains("unify_parameters"), "{error:?}");
 }

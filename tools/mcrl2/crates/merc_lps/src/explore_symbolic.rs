@@ -193,8 +193,8 @@ mod tests {
     use std::process::Command;
 
     use mcrl2::DataRewriter;
-    use mcrl2::PreprocessOptions;
     use mcrl2::RewriteStrategy;
+    use mcrl2::SYMBOLIC_LPS_PREPROCESSING;
     use mcrl2::preprocess;
     use mcrl2::read_lps;
     use merc_io::traced_command;
@@ -345,7 +345,7 @@ mod tests {
 
         // The explorer takes the LPS as given, so preprocess it here exactly as
         // the `merc-lps` tool does.
-        let lps = preprocess(&lps, &PreprocessOptions::default()).expect("Failed to preprocess LPS");
+        let lps = preprocess(&lps, SYMBOLIC_LPS_PREPROCESSING).expect("Failed to preprocess LPS");
 
         let storage = oxidd::ldd::new_manager(LDD_NODE_CAPACITY, LDD_CACHE_CAPACITY, 1);
         let timing = Timing::new();
@@ -414,7 +414,7 @@ mod tests {
 
             // 1. merc-lps LDD path: explore the .lps directly via merc's symbolic engine.
             let lps = read_lps(lps_path.to_str().unwrap()).expect("Failed to read LPS");
-            let lps = preprocess(&lps, &PreprocessOptions::default()).expect("Failed to preprocess LPS");
+            let lps = preprocess(&lps, SYMBOLIC_LPS_PREPROCESSING).expect("Failed to preprocess LPS");
             let rewriter = DataRewriter::new(&lps.data_specification(), RewriteStrategy::default())
                 .expect("the rewriter should be built");
             let lps_ldd_count = count(
@@ -463,7 +463,7 @@ mod tests {
             //    `.sym` file and read the state count back, to check the assembled `.sym` file is
             //    valid and round-trips to the same reachable set.
             let lps = read_lps(lps_path.to_str().unwrap()).expect("Failed to read LPS");
-            let lps = preprocess(&lps, &PreprocessOptions::default()).expect("Failed to preprocess LPS");
+            let lps = preprocess(&lps, SYMBOLIC_LPS_PREPROCESSING).expect("Failed to preprocess LPS");
             let rewriter = DataRewriter::new(&lps.data_specification(), RewriteStrategy::default())
                 .expect("the rewriter should be built");
             let written_lts = explore_lps_symbolic_to_sym(

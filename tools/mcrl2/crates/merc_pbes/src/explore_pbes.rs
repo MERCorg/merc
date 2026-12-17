@@ -273,6 +273,14 @@ pub struct PbesContext {
 }
 
 impl PbesLps {
+    /// Prepares `pbes` for exploration. The parameters are unified, which
+    /// determines the layout of the state vectors, and the quantified variables
+    /// are ordered to make the enumeration efficient. The PBES is otherwise
+    /// explored as it is given, see [`Pbes::preprocess`] for the transformations
+    /// that the caller can apply.
+    ///
+    /// The global variables must be instantiated. This is not checked, since the
+    /// bindings do not expose them.
     pub fn new(mut pbes: Pbes, data_rewriter: DataRewriter) -> Result<Self, MercError> {
         // `unify_parameters` keeps the original parameters of counter-example
         // equations, which breaks the assumption below that every equation
@@ -282,6 +290,7 @@ impl PbesLps {
         }
 
         pbes.unify_parameters(UNIFY_IGNORE_CE_EQUATIONS, UNIFY_RESET_PARAMETERS)?;
+        pbes.order_quantified_variables()?;
 
         let equations = pbes.equations();
         let num_equations = equations.len();

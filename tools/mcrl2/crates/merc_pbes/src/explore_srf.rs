@@ -271,19 +271,24 @@ pub struct PbesSrfSummand {
 }
 
 impl PbesSrfLps {
-    /// Constructs a new [`PbesSrfLps`] from a PBES. Requires that the PBES has
-    /// been converted to SRF and that all equations share the same parameter
-    /// vector.
+    /// Constructs a new [`PbesSrfLps`] from a PBES in SRF. It is explored as it
+    /// is given, see [`mcrl2::Pbes::preprocess`] for the transformations that the
+    /// caller can apply before the conversion.
+    ///
+    /// # Errors
+    ///
+    /// Fails when the equations do not share one parameter vector, see
+    /// [`SrfPbes::unify_parameters`].
     pub fn new(srf_pbes: SrfPbes, rewriter: DataRewriter) -> Result<Self, MercError> {
         if srf_pbes.equations().is_empty() {
             return Err("PBES has no equations".into());
         }
 
-        debug_assert!(
-            srf_pbes.is_unified(),
-            "PbesSrfLps::new requires a PBES whose equations share one parameter vector; \
-             call `SrfPbes::unify_parameters` on it first"
-        );
+        if !srf_pbes.is_unified() {
+            return Err("The equations of the SRF PBES must share one parameter vector, \
+                 call `SrfPbes::unify_parameters` on it first"
+                .into());
+        }
 
         let num_params = srf_pbes
             .equations()
