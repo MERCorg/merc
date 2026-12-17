@@ -10,10 +10,12 @@ use merc_enumerate::EnumerationPlans;
 use merc_enumerate::Enumerator;
 use merc_enumerate::FreshVariableGenerator;
 use merc_lowering::lower_data_specification;
+use merc_sabre::ContextRewriter;
 use merc_sabre::InnermostRewriter;
 use merc_sabre::JittyRewriter;
 use merc_sabre::RewriteSpecification;
 use merc_sabre::Rewriter;
+use merc_sabre::test_utility::assert_contexts_are_independent;
 use merc_syntax::UntypedDataSpecification;
 use merc_typecheck::DataSpecification;
 use merc_unsafety::NoCloneArc;
@@ -39,11 +41,14 @@ fn goal_body(spec: &Mcrl2DataSpecification) -> DataExpression {
         .protect()
 }
 
-fn rewriter_with_enumerator(data_spec: &Mcrl2DataSpecification) -> InnermostRewriter<Enumerator> {
+fn rewriter_with_enumerator(data_spec: &Mcrl2DataSpecification) -> ContextRewriter<InnermostRewriter<Enumerator>> {
     let spec = RewriteSpecification::from_data_specification(data_spec);
     let plans = NoCloneArc::new(EnumerationPlans::build(data_spec));
     let generator = FreshVariableGenerator::new("v", std::iter::empty());
-    InnermostRewriter::with_enumerator(&spec, Enumerator::new(plans, generator))
+    ContextRewriter::new(InnermostRewriter::with_enumerator(
+        &spec,
+        Enumerator::new(plans, generator),
+    ))
 }
 
 #[test]
@@ -300,54 +305,65 @@ fn random_formula(rng: &mut StdRng, depth: usize, scope: &mut Vec<(String, &'sta
     }
 }
 
+/// Returns a specification of `count` random formulas over `p: Bool` and `k: Nat`, and the formulas.
+/// One specification holds all of them, since building a rewriter takes the most time.
+fn random_formulas(rng: &mut StdRng, count: usize) -> (Mcrl2DataSpecification, Vec<DataExpression>) {
+    let mut source = String::new();
+    for index in 0..count {
+        let mut scope = vec![("p".to_string(), "Bool"), ("k".to_string(), "Nat")];
+        let formula = random_formula(rng, 4, &mut scope);
+        writeln!(
+            source,
+            "map b{index}: Bool # Nat -> Bool; var p: Bool; k: Nat; eqn b{index}(p, k) = {formula};"
+        )
+        .unwrap();
+    }
+    let untyped = UntypedDataSpecification::parse(&source).unwrap();
+    let data_spec = lower_data_specification(&DataSpecification::from_untyped(untyped).unwrap());
+
+    let formulas: Vec<DataExpression> = data_spec
+        .equations()
+        .iter()
+        .filter(|equation| {
+            // The equations for function updates apply a term that is not a symbol.
+            let lhs = equation.lhs().protect();
+            lhs.try_data_function_symbol()
+                .is_some_and(|symbol| symbol.name().value().starts_with('b'))
+        })
+        .map(|equation| equation.rhs().protect())
+        .collect();
+    assert_eq!(formulas.len(), count);
+    (data_spec, formulas)
+}
+
+/// Returns an enumerator that gives up early, so that some random formulas stay undecided.
+fn limited_enumerator(plans: &mut NoCloneArc<EnumerationPlans>) -> Enumerator {
+    let limits = EnumerationLimits {
+        max_items: 20,
+        max_depth: 3,
+    };
+    Enumerator::new(plans.share(), FreshVariableGenerator::new("v", std::iter::empty())).with_limits(limits)
+}
+
 /// Rewriting introduces no free variables, so the fresh variables of a search do not escape from
 /// it, also when it reaches a limit or leaves a quantifier over `Real` undecided.
 #[test]
 #[cfg_attr(miri, ignore)]
 fn test_random_search_leaves_no_fresh_variable_free() {
-    const FORMULAS: usize = 60;
-
     random_test(1, |rng| {
-        // One specification holds all formulas, since building a rewriter takes the most time.
-        let mut source = String::new();
-        for index in 0..FORMULAS {
-            let mut scope = vec![("p".to_string(), "Bool"), ("k".to_string(), "Nat")];
-            let formula = random_formula(rng, 4, &mut scope);
-            writeln!(
-                source,
-                "map b{index}: Bool # Nat -> Bool; var p: Bool; k: Nat; eqn b{index}(p, k) = {formula};"
-            )
-            .unwrap();
-        }
-        let untyped = UntypedDataSpecification::parse(&source).unwrap();
-        let data_spec = lower_data_specification(&DataSpecification::from_untyped(untyped).unwrap());
-
+        let (data_spec, formulas) = random_formulas(rng, 60);
         let spec = RewriteSpecification::from_data_specification(&data_spec);
         let mut plans = NoCloneArc::new(EnumerationPlans::build(&data_spec));
-        let mut enumerator = || {
-            let limits = EnumerationLimits {
-                max_items: 20,
-                max_depth: 3,
-            };
-            Enumerator::new(plans.share(), FreshVariableGenerator::new("v", std::iter::empty())).with_limits(limits)
-        };
-        let mut innermost = InnermostRewriter::with_enumerator(&spec, enumerator());
-        let mut jitty = JittyRewriter::with_enumerator(&spec, enumerator());
+        let mut innermost = ContextRewriter::new(InnermostRewriter::with_enumerator(
+            &spec,
+            limited_enumerator(&mut plans),
+        ));
+        let mut jitty = ContextRewriter::new(JittyRewriter::with_enumerator(&spec, limited_enumerator(&mut plans)));
 
         let mut undecided = 0;
-        for equation in data_spec.equations() {
-            // The equations for function updates apply a term that is not a symbol.
-            let lhs = equation.lhs().protect();
-            if !lhs
-                .try_data_function_symbol()
-                .is_some_and(|symbol| symbol.name().value().starts_with('b'))
-            {
-                continue;
-            }
-
-            let formula = equation.rhs().protect();
-            let free = free_variables(&formula);
-            for result in [innermost.rewrite(&formula), jitty.rewrite(&formula)] {
+        for formula in &formulas {
+            let free = free_variables(formula);
+            for result in [innermost.rewrite(formula), jitty.rewrite(formula)] {
                 for variable in free_variables(&result) {
                     assert!(
                         free.contains(&variable),
@@ -358,6 +374,23 @@ fn test_random_search_leaves_no_fresh_variable_free() {
             }
         }
         assert!(undecided > 0, "no search was given up");
+    });
+}
+
+/// Threads that share a rewriter with an enumerator find the normal forms that a new context gives.
+/// No variable is substituted by a term with a variable that the formula binds, so none is renamed.
+#[test]
+#[cfg_attr(miri, ignore)]
+fn test_random_contexts_with_an_enumerator_are_independent() {
+    random_test(1, |rng| {
+        let (data_spec, formulas) = random_formulas(rng, 20);
+        let spec = RewriteSpecification::from_data_specification(&data_spec);
+        let mut plans = NoCloneArc::new(EnumerationPlans::build(&data_spec));
+
+        let innermost = InnermostRewriter::with_enumerator(&spec, limited_enumerator(&mut plans));
+        assert_contexts_are_independent(&innermost, &formulas, 4);
+        let jitty = JittyRewriter::with_enumerator(&spec, limited_enumerator(&mut plans));
+        assert_contexts_are_independent(&jitty, &formulas, 4);
     });
 }
 

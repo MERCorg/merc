@@ -10,8 +10,8 @@ use tempfile::tempdir;
 use toml::Table;
 
 use merc_data::DataExpression;
+use merc_sabre::InnerRewriter;
 use merc_sabre::RewriteSpecification;
-use merc_sabre::Rewriter;
 use merc_sabre_ffi::DataExpressionFFI;
 use merc_sabre_ffi::DataExpressionRefFFI;
 use merc_sabre_ffi::SabreRewriteVTable;
@@ -38,8 +38,12 @@ pub struct SabreCompilingRewriter {
     _temp_dir: Option<TempDir>,
 }
 
-impl Rewriter for SabreCompilingRewriter {
-    fn rewrite(&mut self, term: &DataExpression) -> DataExpression {
+impl InnerRewriter for SabreCompilingRewriter {
+    type Context = ();
+
+    fn create_context(&self) {}
+
+    fn rewrite(&self, _context: &mut (), term: &DataExpression) -> DataExpression {
         let result = (self.rewrite_fn)(&data_expression_ref_from_term(term));
 
         // SAFETY: `result` is an owned handle produced by the generated
@@ -149,10 +153,12 @@ mod tests {
     use merc_data::DataExpression;
     use merc_data::to_untyped_data_expression;
     use merc_rec_tests::load_rec_from_strings;
+    use merc_sabre::ContextRewriter;
     use merc_sabre::InnermostRewriter;
     use merc_sabre::RewriteSpecification;
     use merc_sabre::Rewriter;
     use merc_sabre::Rule;
+    use merc_sabre::test_utility::assert_contexts_are_independent;
     use test_log::test;
 
     use super::SabreCompilingRewriter;
@@ -168,8 +174,8 @@ mod tests {
         .unwrap();
 
         let spec = spec.to_rewrite_spec();
-        let mut rewriter = SabreCompilingRewriter::new(&spec, true, true).unwrap();
-        let mut oracle = InnermostRewriter::new(&spec);
+        let mut rewriter = ContextRewriter::new(SabreCompilingRewriter::new(&spec, true, true).unwrap());
+        let mut oracle = ContextRewriter::new(InnermostRewriter::new(&spec));
 
         for t in terms {
             let data_term = to_untyped_data_expression(t, None);
@@ -193,8 +199,8 @@ mod tests {
         let spec = fallback_spec();
         // Compile into a fresh temporary directory, so that it does not share `./tmp` with another
         // test running at the same time.
-        let mut rewriter = SabreCompilingRewriter::new(&spec, true, false).unwrap();
-        let mut oracle = InnermostRewriter::new(&spec);
+        let mut rewriter = ContextRewriter::new(SabreCompilingRewriter::new(&spec, true, false).unwrap());
+        let mut oracle = ContextRewriter::new(InnermostRewriter::new(&spec));
 
         let cases = [
             // Both rules match `f(a, b)` and the rewriters need not pick the same one, so the inputs
@@ -237,8 +243,8 @@ mod tests {
         let spec = fallback_spec();
         // Compile into a fresh temporary directory, so that it does not share `./tmp` with another
         // test running at the same time.
-        let mut rewriter = SabreCompilingRewriter::new(&spec, true, false).unwrap();
-        let mut oracle = InnermostRewriter::new(&spec);
+        let mut rewriter = ContextRewriter::new(SabreCompilingRewriter::new(&spec, true, false).unwrap());
+        let mut oracle = ContextRewriter::new(InnermostRewriter::new(&spec));
 
         let cases = [
             ("f(y, b)", "c2"),
@@ -260,6 +266,17 @@ mod tests {
             }
         }
         assert_eq!(mismatches, Vec::<String>::new());
+    }
+
+    /// Threads can share the compiled library.
+    #[test]
+    #[cfg_attr(miri, ignore)] // Miri does not support FFI.
+    fn test_sabre_compiling_is_shared_between_threads() {
+        let rewriter = SabreCompilingRewriter::new(&fallback_spec(), true, false).unwrap();
+        // Every thread rewrites each of the terms many times.
+        let inputs = ["f(g(p(a)), p(a))", "q(c, h(a))", "g(k, g(p(a)))", "f(g(k), b)"].repeat(50);
+        let terms: Vec<DataExpression> = inputs.into_iter().map(|input| term(input, &[])).collect();
+        assert_contexts_are_independent(&rewriter, &terms, 4);
     }
 
     fn term(input: &str, variables: &[&str]) -> DataExpression {

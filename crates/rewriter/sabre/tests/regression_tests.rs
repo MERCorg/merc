@@ -15,6 +15,8 @@ use merc_data::DataWhereClause;
 use merc_data::DataWhrDecl;
 use merc_data::to_untyped_data_expression;
 use merc_sabre::Condition;
+use merc_sabre::ContextRewriter;
+use merc_sabre::InnerRewriter;
 use merc_sabre::InnermostRewriter;
 use merc_sabre::JittyRewriter;
 use merc_sabre::NaiveRewriter;
@@ -23,6 +25,7 @@ use merc_sabre::Rewriter;
 use merc_sabre::Rule;
 use merc_sabre::SabreRewriter;
 use merc_sabre::is_supported_rule;
+use merc_sabre::test_utility::assert_contexts_are_independent;
 use merc_sabre::test_utility::create_rewrite_rule;
 use merc_utilities::random_test;
 
@@ -37,16 +40,16 @@ fn assert_all_engines(spec: &RewriteSpecification, input: &str, expected: &str) 
     let input = term(input, &[]);
     let expected = term(expected, &[]);
 
-    let mut inner = InnermostRewriter::new(spec);
+    let mut inner = ContextRewriter::new(InnermostRewriter::new(spec));
     assert_eq!(inner.rewrite(&input), expected, "InnermostRewriter result mismatch");
 
-    let mut jitty = JittyRewriter::new(spec);
+    let mut jitty = ContextRewriter::new(JittyRewriter::new(spec));
     assert_eq!(jitty.rewrite(&input), expected, "JittyRewriter result mismatch");
 
-    let mut naive = NaiveRewriter::new(spec);
+    let mut naive = ContextRewriter::new(NaiveRewriter::new(spec));
     assert_eq!(naive.rewrite(&input), expected, "NaiveRewriter result mismatch");
 
-    let mut sabre = SabreRewriter::new(spec);
+    let mut sabre = ContextRewriter::new(SabreRewriter::new(spec));
     assert_eq!(sabre.rewrite(&input), expected, "SabreRewriter result mismatch");
 }
 
@@ -194,10 +197,22 @@ fn test_quantifier_in_right_hand_side_is_only_applied_by_innermost_and_jitty() {
 
     let spec = RewriteSpecification::new(vec![rule, create_rewrite_rule("h(x)", "x", &["x"]).unwrap()]);
     let input = term("f(h(a))", &[]);
-    assert_eq!(InnermostRewriter::new(&spec).rewrite(&input), exists("p(a, y)"));
-    assert_eq!(JittyRewriter::new(&spec).rewrite(&input), exists("p(a, y)"));
-    assert_eq!(SabreRewriter::new(&spec).rewrite(&input), term("f(a)", &[]));
-    assert_eq!(NaiveRewriter::new(&spec).rewrite(&input), term("f(a)", &[]));
+    assert_eq!(
+        ContextRewriter::new(InnermostRewriter::new(&spec)).rewrite(&input),
+        exists("p(a, y)")
+    );
+    assert_eq!(
+        ContextRewriter::new(JittyRewriter::new(&spec)).rewrite(&input),
+        exists("p(a, y)")
+    );
+    assert_eq!(
+        ContextRewriter::new(SabreRewriter::new(&spec)).rewrite(&input),
+        term("f(a)", &[])
+    );
+    assert_eq!(
+        ContextRewriter::new(NaiveRewriter::new(&spec)).rewrite(&input),
+        term("f(a)", &[])
+    );
 }
 
 /// Natural numbers with addition, multiplication and truncated subtraction, an if-then-else, the
@@ -316,10 +331,10 @@ fn test_engines_rewrite_arithmetic() {
 #[cfg_attr(miri, ignore)] // Test is too slow under miri
 fn test_random_engines_agree_with_innermost() {
     let spec = arithmetic_spec();
-    let mut inner = InnermostRewriter::new(&spec);
-    let mut jitty = JittyRewriter::new(&spec);
-    let mut sabre = SabreRewriter::new(&spec);
-    let mut naive = NaiveRewriter::new(&spec);
+    let mut inner = ContextRewriter::new(InnermostRewriter::new(&spec));
+    let mut jitty = ContextRewriter::new(JittyRewriter::new(&spec));
+    let mut sabre = ContextRewriter::new(SabreRewriter::new(&spec));
+    let mut naive = ContextRewriter::new(NaiveRewriter::new(&spec));
 
     random_test(300, |rng| {
         let input = term(&random_term(rng, 3), &[]);
@@ -329,4 +344,59 @@ fn test_random_engines_agree_with_innermost() {
         assert_eq!(sabre.rewrite(&input), expected, "sabre on {input}");
         assert_eq!(naive.rewrite(&input), expected, "naive on {input}");
     });
+}
+
+/// Asserts [assert_contexts_are_independent] for all rewrite engines.
+fn assert_contexts_of_all_engines_are_independent(
+    spec: &RewriteSpecification,
+    terms: &[DataExpression],
+    threads: usize,
+) {
+    assert_contexts_are_independent(&InnermostRewriter::new(spec), terms, threads);
+    if !cfg!(miri) {
+        // Building its strategies uses bitvec, which violates Stacked Borrows.
+        assert_contexts_are_independent(&JittyRewriter::new(spec), terms, threads);
+    }
+    assert_contexts_are_independent(&SabreRewriter::new(spec), terms, threads);
+    assert_contexts_are_independent(&NaiveRewriter::new(spec), terms, threads);
+}
+
+/// Threads can share every engine, and a context can be reused, on random terms.
+#[test]
+#[cfg_attr(miri, ignore)] // Test is too slow under miri
+fn test_random_contexts_are_independent() {
+    let spec = arithmetic_spec();
+
+    random_test(4, |rng| {
+        let terms: Vec<DataExpression> = (0..12).map(|_| term(&random_term(rng, 3), &[])).collect();
+        assert_contexts_of_all_engines_are_independent(&spec, &terms, 4);
+    });
+}
+
+/// As [test_random_contexts_are_independent], but small enough for miri. The condition of `f` and
+/// the non-linear `eq` use the condition caches.
+#[test]
+fn test_contexts_are_independent() {
+    let spec = RewriteSpecification::new(vec![
+        Rule::with_condition(
+            vec![Condition::new(term("g(x)", &["x"]), term("a", &[]), true)],
+            term("f(x)", &["x"]),
+            term("h(x)", &["x"]),
+        ),
+        create_rewrite_rule("g(b)", "a", &[]).unwrap(),
+        create_rewrite_rule("eq(x, x)", "t", &["x"]).unwrap(),
+    ]);
+    let terms = ["f(b)", "eq(f(b), h(b))", "f(a)"].map(|input| term(input, &[]));
+
+    assert_contexts_of_all_engines_are_independent(&spec, &terms, 2);
+}
+
+/// The caches of a context hold normal forms for the rules of its own rewriter.
+#[test]
+#[cfg(debug_assertions)]
+#[should_panic(expected = "the context belongs to another rewriter")]
+fn test_context_of_another_rewriter_is_rejected() {
+    let spec = RewriteSpecification::new(vec![create_rewrite_rule("a", "b", &[]).unwrap()]);
+    let mut context = JittyRewriter::new(&spec).create_context();
+    JittyRewriter::new(&spec).rewrite(&mut context, &term("a", &[]));
 }

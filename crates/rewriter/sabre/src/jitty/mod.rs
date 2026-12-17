@@ -3,11 +3,12 @@ use std::cell::RefCell;
 use merc_data::DataExpression;
 
 use crate::Enumerator;
+use crate::InnerRewriter;
 use crate::NoQuantifierEnumerator;
 use crate::RewriteMetrics;
 use crate::RewriteSpecification;
-use crate::Rewriter;
 use crate::matching::condition_cache::DEFAULT_MAX_ENTRIES;
+use crate::rewrite_machine::MachineContext;
 use crate::rewrite_machine::RewriteMachine;
 use crate::rewrite_machine::TermStacks;
 use crate::utilities::EmptySubstitution;
@@ -31,13 +32,38 @@ pub struct JittyRewriter<E: Enumerator = NoQuantifierEnumerator> {
     machine: RewriteMachine<E, Strategies>,
 }
 
-impl<E: Enumerator> Rewriter for JittyRewriter<E> {
-    fn rewrite(&mut self, t: &DataExpression) -> DataExpression {
-        self.machine.rewrite_under(t, &EmptySubstitution)
+/// The [InnerRewriter::Context] of a [JittyRewriter].
+pub struct JittyContext<E: Enumerator = NoQuantifierEnumerator> {
+    machine: MachineContext<E, Strategies>,
+}
+
+impl<E: Enumerator> JittyContext<E> {
+    /// Returns the metrics of the last rewrite, see [RewriteMetrics].
+    pub fn metrics(&self) -> &RewriteMetrics {
+        self.machine.metrics()
+    }
+}
+
+impl<E: Enumerator> InnerRewriter for JittyRewriter<E> {
+    type Context = JittyContext<E>;
+
+    fn create_context(&self) -> Self::Context {
+        JittyContext {
+            machine: self.machine.create_context(),
+        }
     }
 
-    fn rewrite_with<S: RewriteSubstitution>(&mut self, t: &DataExpression, sigma: &S) -> DataExpression {
-        self.machine.rewrite_under(t, sigma)
+    fn rewrite(&self, context: &mut Self::Context, t: &DataExpression) -> DataExpression {
+        self.machine.rewrite_under(&mut context.machine, t, &EmptySubstitution)
+    }
+
+    fn rewrite_with<S: RewriteSubstitution>(
+        &self,
+        context: &mut Self::Context,
+        t: &DataExpression,
+        sigma: &S,
+    ) -> DataExpression {
+        self.machine.rewrite_under(&mut context.machine, t, sigma)
     }
 }
 
@@ -75,10 +101,5 @@ impl<E: Enumerator> JittyRewriter<E> {
         JittyRewriter {
             machine: RewriteMachine::new(automaton, term_stacks.into_inner(), strategies, max_entries, enumerator),
         }
-    }
-
-    /// Returns the metrics of the last rewrite, see [RewriteMetrics].
-    pub fn metrics(&self) -> &RewriteMetrics {
-        self.machine.metrics()
     }
 }

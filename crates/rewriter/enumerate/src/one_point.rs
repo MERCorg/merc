@@ -178,6 +178,7 @@ mod tests {
     use merc_data::DataVariable;
     use merc_data::SortExpression;
     use merc_data::is_bool_literal;
+    use merc_sabre::ContextRewriter;
     use merc_sabre::RewriteSpecification;
     use merc_sabre::Rewriter;
     use merc_sabre::Rule;
@@ -215,7 +216,7 @@ mod tests {
     /// A small, hand-built rewrite system standing in for the `==`/`&&`
     /// fragment of the `Bool` prelude: `eq(x, x) = true`, `and(true, y) = y`,
     /// `and(false, y) = false`.
-    fn rewriter() -> SabreRewriter {
+    fn rewriter() -> ContextRewriter<SabreRewriter> {
         let x = variable("x");
         let y: DataExpression = DataVariable::with_sort("y", SortExpression::bool().copy()).into();
 
@@ -227,7 +228,7 @@ mod tests {
                 DataExpression::bool_literal(false),
             ),
         ]);
-        SabreRewriter::new(&spec)
+        ContextRewriter::new(SabreRewriter::new(&spec))
     }
 
     /// Applies [simplify_one_point], and returns the remaining variables, the residual condition, and the eliminated

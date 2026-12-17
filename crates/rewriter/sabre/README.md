@@ -16,6 +16,7 @@ programmatically for demonstration purposes, or for testing.
 use merc_aterm::ATerm;
 
 use merc_sabre::test_utility::create_rewrite_rule;
+use merc_sabre::ContextRewriter;
 use merc_sabre::RewriteSpecification;
 use merc_sabre::SabreRewriter;
 use merc_sabre::Rewriter;
@@ -28,7 +29,7 @@ let rule_succ = create_rewrite_rule("plus(x, S(y))", "S(plus(x, y))", &["x", "y"
 
 let spec = RewriteSpecification::new(vec![rule_zero, rule_succ]);
 
-let mut rewriter = SabreRewriter::new(&spec);
+let mut rewriter = ContextRewriter::new(SabreRewriter::new(&spec));
 let term = to_untyped_data_expression(ATerm::from_string("plus(S(S(0)), S(0))").unwrap(), None);
 
 let rewritten_term = rewriter.rewrite(&term);

@@ -7,49 +7,36 @@ use merc_data::DataExpressionKind;
 use merc_data::DataExpressionRef;
 use merc_utilities::debug_trace;
 
+use crate::InnerRewriter;
 use crate::RewriteMetrics;
 use crate::RewriteSpecification;
 use crate::matching::condition_cache::ConditionCache;
+use crate::matching::condition_cache::DEFAULT_MAX_ENTRIES;
 use crate::matching::nonlinear::check_equivalence_classes;
+use crate::rewriter::RewriterId;
 use crate::set_automaton::MatchAnnouncement;
 use crate::set_automaton::SetAutomaton;
 use crate::utilities::AnnouncementSabre;
 use crate::utilities::ConfigurationStack;
 use crate::utilities::DataPositionIndexed;
-use crate::utilities::RewriteSubstitution;
 use crate::utilities::SharedTermStack;
 use crate::utilities::SideInfo;
 use crate::utilities::SideInfoType;
 use crate::utilities::TermStackBuilder;
-use crate::utilities::apply_substitution;
 use crate::utilities::data_substitute_with;
-
-/// A shared trait for all the rewriters
-pub trait Rewriter {
-    /// Rewrites the given term into normal form.
-    fn rewrite(&mut self, term: &DataExpression) -> DataExpression;
-
-    /// Rewrites the given term into normal form, replacing its free variables according to
-    /// `sigma`.
-    ///
-    /// `sigma` must map every variable in its domain to a term already in normal form, since
-    /// replacements are spliced in without being rewritten again; substitution happens exactly
-    /// once per free variable occurrence, but rewrite rules can still fire across the
-    /// substitution boundary, so `rewrite_with(plus(x, 0), {x -> 5})` yields `5` rather than
-    /// `plus(5, 0)`. Variables outside the domain of `sigma` are left unchanged.
-    ///
-    /// # Panics
-    ///
-    /// Panics if `term` contains a binder or where clause, whose bound variables would need
-    /// capture-avoiding renaming.
-    fn rewrite_with<S: RewriteSubstitution>(&mut self, term: &DataExpression, sigma: &S) -> DataExpression {
-        self.rewrite(&apply_substitution(term, sigma))
-    }
-}
 
 /// The Set Automaton based Rewrite Engine implementation.
 pub struct SabreRewriter {
+    id: RewriterId,
     automaton: SetAutomaton<AnnouncementSabre>,
+    /// The capacity of the condition cache of a context.
+    max_entries: Option<usize>,
+}
+
+/// The [InnerRewriter::Context] of a [SabreRewriter].
+pub struct SabreContext {
+    /// The rewriter that created this context.
+    rewriter: RewriterId,
     /// A reusable builder for evaluating right-hand side term stacks, kept to
     /// avoid allocating a fresh one on every rewrite step.
     builder: TermStackBuilder,
@@ -59,66 +46,71 @@ pub struct SabreRewriter {
     /// of one per configuration stack.
     term_stack: SharedTermStack,
     /// Caches condition-side normal forms across the whole computation —
-    /// every top-level [rewrite call](SabreRewriter::rewrite), not just one —
+    /// every top-level rewrite call, not just one —
     /// keyed by the substituted term; see `matching::condition_cache`.
     condition_cache: ConditionCache,
     /// The metrics of the last rewrite.
     metrics: RewriteMetrics,
 }
 
-impl Rewriter for SabreRewriter {
-    fn rewrite(&mut self, term: &DataExpression) -> DataExpression {
-        self.stack_based_normalise(term)
+impl SabreContext {
+    /// Returns the metrics of the last rewrite, see [RewriteMetrics].
+    pub fn metrics(&self) -> &RewriteMetrics {
+        &self.metrics
+    }
+}
+
+impl InnerRewriter for SabreRewriter {
+    type Context = SabreContext;
+
+    fn create_context(&self) -> SabreContext {
+        SabreContext {
+            rewriter: self.id,
+            builder: TermStackBuilder::new(),
+            term_stack: SharedTermStack::new(),
+            condition_cache: ConditionCache::new(self.max_entries),
+            metrics: RewriteMetrics::default(),
+        }
+    }
+
+    fn rewrite(&self, context: &mut SabreContext, term: &DataExpression) -> DataExpression {
+        debug_assert_eq!(context.rewriter, self.id, "the context belongs to another rewriter");
+        context.metrics.reset();
+
+        THREAD_TERM_POOL.with(|tp| {
+            SabreRewriter::stack_based_normalise_aux(
+                tp,
+                &self.automaton,
+                &mut context.builder,
+                &mut context.term_stack,
+                &mut context.condition_cache,
+                term,
+                &mut context.metrics,
+            )
+        })
     }
 }
 
 impl SabreRewriter {
     pub fn new(spec: &RewriteSpecification) -> Self {
-        Self::with_condition_cache_capacity(spec, Some(crate::matching::condition_cache::DEFAULT_MAX_ENTRIES))
+        Self::with_condition_cache_capacity(spec, Some(DEFAULT_MAX_ENTRIES))
     }
 
     /// Like [SabreRewriter::new], but `max_entries` sets the condition
     /// cache's capacity instead of the default, and `None` disables it (see
     /// `ConditionCache::new`).
     pub fn with_condition_cache_capacity(spec: &RewriteSpecification, max_entries: Option<usize>) -> Self {
-        let automaton = SetAutomaton::new(spec, AnnouncementSabre::new, false);
-
         SabreRewriter {
-            automaton,
-            builder: TermStackBuilder::new(),
-            term_stack: SharedTermStack::new(),
-            condition_cache: ConditionCache::new(max_entries),
-            metrics: RewriteMetrics::default(),
+            id: RewriterId::new(),
+            automaton: SetAutomaton::new(spec, AnnouncementSabre::new, false),
+            max_entries,
         }
-    }
-
-    /// Rewrites `t` to normal form.
-    pub fn stack_based_normalise(&mut self, t: &DataExpression) -> DataExpression {
-        self.metrics.reset();
-
-        THREAD_TERM_POOL.with(|tp| {
-            SabreRewriter::stack_based_normalise_aux(
-                tp,
-                &self.automaton,
-                &mut self.builder,
-                &mut self.term_stack,
-                &mut self.condition_cache,
-                t,
-                &mut self.metrics,
-            )
-        })
-    }
-
-    /// Returns the metrics of the last rewrite, see [RewriteMetrics].
-    pub fn metrics(&self) -> &RewriteMetrics {
-        &self.metrics
     }
 
     /// Rewrites `t` to normal form using an explicit configuration stack instead of recursion.
     ///
-    /// `tp` and `automaton` are passed as separate parameters, rather than bundled behind
-    /// `&mut self`, so the term pool can be mutated while the automaton's state and transition
-    /// data are still borrowed.
+    /// The parts of the context are passed as separate parameters, so that they can be borrowed
+    /// separately.
     #[allow(clippy::too_many_arguments)]
     fn stack_based_normalise_aux(
         tp: &ThreadTermPool,

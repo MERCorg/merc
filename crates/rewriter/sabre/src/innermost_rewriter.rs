@@ -5,10 +5,10 @@ use merc_data::DataExpression;
 use merc_data::DataExpressionRef;
 
 use crate::Enumerator;
+use crate::InnerRewriter;
 use crate::NoQuantifierEnumerator;
 use crate::RewriteMetrics;
 use crate::RewriteSpecification;
-use crate::Rewriter;
 use crate::Rule;
 use crate::matching::condition_cache::DEFAULT_MAX_ENTRIES;
 use crate::matching::conditions::EMACondition;
@@ -16,6 +16,7 @@ use crate::matching::conditions::extend_conditions;
 use crate::matching::nonlinear::EquivalenceClass;
 use crate::matching::nonlinear::derive_equivalence_classes;
 use crate::rewrite_machine::Annotation;
+use crate::rewrite_machine::MachineContext;
 use crate::rewrite_machine::MachineView;
 use crate::rewrite_machine::Resumed;
 use crate::rewrite_machine::RewriteMachine;
@@ -34,13 +35,38 @@ pub struct InnermostRewriter<E: Enumerator = NoQuantifierEnumerator> {
     machine: RewriteMachine<E, InnermostScheduler>,
 }
 
-impl<E: Enumerator> Rewriter for InnermostRewriter<E> {
-    fn rewrite(&mut self, t: &DataExpression) -> DataExpression {
-        self.machine.rewrite_under(t, &EmptySubstitution)
+/// The [InnerRewriter::Context] of an [InnermostRewriter].
+pub struct InnermostContext<E: Enumerator = NoQuantifierEnumerator> {
+    machine: MachineContext<E, InnermostScheduler>,
+}
+
+impl<E: Enumerator> InnermostContext<E> {
+    /// Returns the metrics of the last rewrite, see [RewriteMetrics].
+    pub fn metrics(&self) -> &RewriteMetrics {
+        self.machine.metrics()
+    }
+}
+
+impl<E: Enumerator> InnerRewriter for InnermostRewriter<E> {
+    type Context = InnermostContext<E>;
+
+    fn create_context(&self) -> Self::Context {
+        InnermostContext {
+            machine: self.machine.create_context(),
+        }
     }
 
-    fn rewrite_with<S: RewriteSubstitution>(&mut self, t: &DataExpression, sigma: &S) -> DataExpression {
-        self.machine.rewrite_under(t, sigma)
+    fn rewrite(&self, context: &mut Self::Context, t: &DataExpression) -> DataExpression {
+        self.machine.rewrite_under(&mut context.machine, t, &EmptySubstitution)
+    }
+
+    fn rewrite_with<S: RewriteSubstitution>(
+        &self,
+        context: &mut Self::Context,
+        t: &DataExpression,
+        sigma: &S,
+    ) -> DataExpression {
+        self.machine.rewrite_under(&mut context.machine, t, sigma)
     }
 }
 
@@ -98,11 +124,6 @@ impl<E: Enumerator> InnermostRewriter<E> {
         max_entries: Option<usize>,
     ) -> Self {
         Self::build(spec, max_entries, enumerator)
-    }
-
-    /// Returns the metrics of the last rewrite, see [RewriteMetrics].
-    pub fn metrics(&self) -> &RewriteMetrics {
-        self.machine.metrics()
     }
 }
 

@@ -6,6 +6,7 @@ use log::info;
 use merc_aterm::ATerm;
 use merc_data::DataExpression;
 use merc_data::to_untyped_data_expression;
+use merc_sabre::ContextRewriter;
 use merc_sabre::InnermostRewriter;
 use merc_sabre::NaiveRewriter;
 use merc_sabre::RewriteMetrics;
@@ -86,22 +87,32 @@ pub fn rewrite_terms(
 
     match rewriter {
         RewriterKind::Naive => {
-            let mut inner = timing.measure("rewriter_construction", || NaiveRewriter::new(spec));
+            let mut inner = timing.measure("rewriter_construction", || {
+                ContextRewriter::new(NaiveRewriter::new(spec))
+            });
             rewrite_all(&mut inner, terms, output, timing, |_| None);
         }
         RewriterKind::Innermost => {
-            let mut inner = timing.measure("rewriter_construction", || InnermostRewriter::new(spec));
-            rewrite_all(&mut inner, terms, output, timing, |engine| Some(engine.metrics()));
+            let mut inner = timing.measure("rewriter_construction", || {
+                ContextRewriter::new(InnermostRewriter::new(spec))
+            });
+            rewrite_all(&mut inner, terms, output, timing, |engine| {
+                Some(engine.context().metrics())
+            });
         }
         RewriterKind::InnermostCompiling => {
             let mut inner = timing.measure("rewriter_construction", || {
-                SabreCompilingRewriter::new(spec, true, false)
+                SabreCompilingRewriter::new(spec, true, false).map(ContextRewriter::new)
             })?;
             rewrite_all(&mut inner, terms, output, timing, |_| None);
         }
         RewriterKind::Sabre => {
-            let mut sa = timing.measure("rewriter_construction", || SabreRewriter::new(spec));
-            rewrite_all(&mut sa, terms, output, timing, |engine| Some(engine.metrics()));
+            let mut sa = timing.measure("rewriter_construction", || {
+                ContextRewriter::new(SabreRewriter::new(spec))
+            });
+            rewrite_all(&mut sa, terms, output, timing, |engine| {
+                Some(engine.context().metrics())
+            });
         }
     }
 
