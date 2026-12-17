@@ -2,12 +2,16 @@ use std::panic::AssertUnwindSafe;
 use std::panic::catch_unwind;
 
 use merc_data::BasicSort;
+use merc_data::ContainerSortKind;
 use merc_data::DataApplication;
+use merc_data::DataEquation;
 use merc_data::DataExpression;
 use merc_data::DataFunctionSymbol;
 use merc_data::DataVariable;
 use merc_data::Mcrl2DataSpecification;
 use merc_data::SortAlias;
+use merc_data::SortArrow;
+use merc_data::SortCons;
 use merc_data::SortExpression;
 use merc_explore::ExplorationStrategy;
 use merc_lowering::lower_data_specification;
@@ -394,72 +398,111 @@ fn test_transformations_are_recorded() {
     );
 }
 
-/// Debug builds assert that the input of the explorer and of the transformations is well typed, and
-/// that the sorts of the input of the explorer are normalised.
+/// Debug builds assert that the input of the explorer and of the transformations is well typed.
 #[test]
 #[cfg_attr(miri, ignore)] // Building the rewriter is too slow under miri
 #[cfg_attr(not(debug_assertions), ignore)] // This is only checked in debug builds.
 fn test_ill_typed_pbes_is_rejected() {
-    let pbes = |data: Mcrl2DataSpecification, parameters: &[DataVariable], formula: DataExpression| {
-        let arguments: Vec<DataExpression> = parameters.iter().cloned().map(DataExpression::from).collect();
-        Pbes::new(
-            data,
-            Vec::new(),
-            vec![
-                PbesEquation::new(
-                    FixpointSymbol::Nu,
-                    PropositionalVariable::new("X", &[]),
-                    PbesExpression::exists(parameters, &instantiation("Y", &arguments)),
-                ),
-                PbesEquation::new(
-                    FixpointSymbol::Nu,
-                    PropositionalVariable::new("Y", parameters),
-                    formula.into(),
-                ),
-            ],
-            PropositionalVariableInstantiation::new("X", &[]),
-        )
-    };
-    let undeclared = DataVariable::with_sort("b", SortExpression::bool().copy());
-    let alias = BasicSort::new("A");
-    let aliased = Mcrl2DataSpecification::new(
+    let undeclared = DataExpression::from(DataVariable::with_sort("b", SortExpression::bool().copy()));
+    let pbes = Pbes::new(
+        Mcrl2DataSpecification::default(),
         Vec::new(),
-        vec![SortAlias::new(alias.clone(), SortExpression::bool())],
-        Vec::new(),
-        Vec::new(),
-        Vec::new(),
+        vec![PbesEquation::new(
+            FixpointSymbol::Nu,
+            PropositionalVariable::new("X", &[]),
+            undeclared.into(),
+        )],
+        PropositionalVariableInstantiation::new("X", &[]),
     );
-    let alias: SortExpression = alias.into();
 
-    for (pbes, expected, transformation_asserts) in [
-        (
-            pbes(Mcrl2DataSpecification::default(), &[], undeclared.into()),
-            "not well typed",
-            true,
-        ),
-        (
-            pbes(
-                aliased,
-                &[DataVariable::with_sort("x", alias.copy())],
-                DataExpression::bool_literal(true),
-            ),
-            "not normalised",
-            false,
-        ),
+    for result in [
+        catch_unwind(AssertUnwindSafe(|| explore_with(&pbes, false).is_ok())),
+        catch_unwind(AssertUnwindSafe(|| simplify_pbes(&pbes).equations.is_empty())),
     ] {
-        let mut results = vec![catch_unwind(AssertUnwindSafe(|| explore_with(&pbes, false).is_ok()))];
-        if transformation_asserts {
-            results.push(catch_unwind(AssertUnwindSafe(|| {
-                simplify_pbes(&pbes).equations.is_empty()
-            })));
+        let payload = result.expect_err("the PBES is rejected");
+        let message = payload
+            .downcast_ref::<String>()
+            .expect("the message contains the error");
+        assert!(message.contains("not well typed"), "{message}");
+    }
+}
+
+/// `nu X(e: E) = exists g: E . val(g == e) && Y(g)` with `nu Y(l: List(Bool)) = val(is_empty(l))` and
+/// `init X(none)`, where `E` is an alias of `List(Bool)`, `none: E` is the empty list, and
+/// `is_empty` takes an `E`. The PBES mixes the alias with its definition, also between an
+/// instantiation and its declaration, and is accepted by the reader and by the explorer.
+#[test]
+#[cfg_attr(miri, ignore)] // Rewriting is too slow under miri
+fn test_sort_alias_is_normalised() {
+    let alias: SortExpression = BasicSort::new("E").into();
+    let list: SortExpression = SortCons::new(ContainerSortKind::List, SortExpression::bool()).into();
+    let none = DataFunctionSymbol::with_sort("none", alias.copy());
+    let is_empty = DataFunctionSymbol::with_sort(
+        "is_empty",
+        SortExpression::from(SortArrow::new(std::slice::from_ref(&alias), &SortExpression::bool())).copy(),
+    );
+    let empty = DataFunctionSymbol::with_sort("[]", list.copy());
+    let variable = DataVariable::with_sort("v", alias.copy());
+    let data = Mcrl2DataSpecification::new(
+        Vec::new(),
+        vec![SortAlias::new(BasicSort::new("E"), list.clone())],
+        Vec::new(),
+        vec![none.clone(), is_empty.clone()],
+        vec![
+            DataEquation::new(&[], None, none.clone().into(), empty.clone().into()),
+            DataEquation::new(
+                std::slice::from_ref(&variable),
+                None,
+                DataApplication::with_args(&is_empty, &[DataExpression::from(variable.clone())]).into(),
+                DataExpression::equal(&alias, &variable.clone().into(), &empty.into()),
+            ),
+        ],
+    );
+
+    let [e, g] = ["e", "g"].map(|name| DataVariable::with_sort(name, alias.copy()));
+    let l = DataVariable::with_sort("l", list.copy());
+    let body = PbesExpression::and(
+        &DataExpression::equal(&alias, &g.clone().into(), &e.clone().into()).into(),
+        &instantiation("Y", &[g.clone().into()]),
+    );
+    let pbes = Pbes::new(
+        data,
+        Vec::new(),
+        vec![
+            PbesEquation::new(
+                FixpointSymbol::Nu,
+                PropositionalVariable::new("X", &[e]),
+                PbesExpression::exists(&[g], &body),
+            ),
+            PbesEquation::new(
+                FixpointSymbol::Nu,
+                PropositionalVariable::new("Y", std::slice::from_ref(&l)),
+                DataExpression::from(DataApplication::with_args(
+                    &is_empty,
+                    &[DataExpression::from(l.clone())],
+                ))
+                .into(),
+            ),
+        ],
+        PropositionalVariableInstantiation::new("X", &[none.into()]),
+    );
+    pbes.check_well_typed()
+        .expect_err("the argument of Y has sort E as a term");
+
+    let mut bytes = Vec::new();
+    write_pbes(&pbes, &mut bytes).unwrap();
+    let read = read_pbes(&bytes[..]).expect("the PBES is well typed modulo aliases");
+    for equation in &read.equations {
+        for parameter in equation.variable.parameters().iter() {
+            assert_eq!(parameter.sort().protect(), list);
         }
-        for result in results {
-            let payload = result.expect_err("the PBES is rejected");
-            let message = payload
-                .downcast_ref::<String>()
-                .expect("the message contains the error");
-            assert!(message.contains(expected), "{message}");
-        }
+    }
+
+    // Without the one-point rule, the lists that are equal to `e` would have to be enumerated.
+    for pbes in [&pbes, &read] {
+        let game = explore_with(pbes, true).unwrap();
+        assert_eq!(solve(&game), Player::Even);
+        assert_eq!(instantiations(&game).len(), 2, "X([]) and Y([])");
     }
 }
 

@@ -6,6 +6,7 @@ use ahash::AHashSet;
 use merc_data::DataExpression;
 use merc_data::DataVariable;
 use merc_data::Mcrl2DataSpecification;
+use merc_data::SortNormaliser;
 use merc_data::collect_variables;
 use merc_utilities::MercError;
 use merc_utilities::TermTraverse;
@@ -54,8 +55,8 @@ impl Pbes {
     ///
     /// # Preconditions
     ///
-    /// - The sorts of this PBES are normalised; otherwise the user defined part and the generated
-    ///   part use different symbols for the same operation.
+    /// - The sorts of this PBES are normalised, see [Pbes::normalise_sorts]; otherwise the user
+    ///   defined part and the generated part use different symbols for the same operation.
     ///
     /// # Errors
     ///
@@ -65,6 +66,38 @@ impl Pbes {
             &self.data_specification,
             self.data_expressions(),
             std::iter::empty(),
+        )
+    }
+
+    /// Rewrites every sort of this PBES to its normal form with respect to its aliases: every
+    /// reference to an alias of a non-structured sort is replaced by the normal form of its
+    /// right-hand side, and a reference to an alias of a structured sort keeps its name.
+    ///
+    /// # Postconditions
+    ///
+    /// - Every sort in the result is in normal form with respect to the aliases of this PBES, as
+    ///   defined above.
+    /// - The result denotes the same PBES: only sort annotations change, and each is replaced by an
+    ///   equal sort.
+    pub fn normalise_sorts(&self) -> Pbes {
+        let normaliser = SortNormaliser::new(self.data_specification.aliases());
+        Pbes::new(
+            normaliser.apply_data_specification(&self.data_specification),
+            self.global_variables
+                .iter()
+                .map(|variable| normaliser.apply(variable))
+                .collect(),
+            self.equations
+                .iter()
+                .map(|equation| {
+                    PbesEquation::new(
+                        equation.symbol,
+                        normaliser.apply(&equation.variable),
+                        normaliser.apply(&equation.formula),
+                    )
+                })
+                .collect(),
+            normaliser.apply(&self.initial_state),
         )
     }
 

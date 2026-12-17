@@ -1,17 +1,4 @@
-use std::cell::RefCell;
-use std::collections::HashMap;
-use std::collections::HashSet;
-
-use merc_aterm::ATerm;
-use merc_aterm::ApplyContext;
-use merc_aterm::apply;
-use merc_aterm::apply_with;
-use merc_aterm::storage::THREAD_TERM_POOL;
-use merc_data::Mcrl2DataSpecification;
-use merc_data::SortAlias;
-use merc_data::SortExpression;
-use merc_data::is_basic_sort;
-use merc_data::is_structured_sort;
+use merc_data::SortNormaliser;
 
 use crate::Action;
 use crate::ActionLabel;
@@ -31,15 +18,7 @@ use crate::MultiAction;
 /// - The result denotes the same linear process: only sort annotations change, and each is
 ///   replaced by an equal sort.
 pub fn normalise_sorts(lps: &LinearProcessSpecification) -> LinearProcessSpecification {
-    let expansions = alias_expansions(lps.data_specification.aliases());
-    if expansions.is_empty() {
-        return lps.clone();
-    }
-
-    let normaliser = SortNormaliser {
-        expansions,
-        context: RefCell::new(ApplyContext::new()),
-    };
+    let normaliser = SortNormaliser::new(lps.data_specification.aliases());
     let label = |label: &ActionLabel| {
         ActionLabel::new(
             label.name.clone(),
@@ -47,24 +26,8 @@ pub fn normalise_sorts(lps: &LinearProcessSpecification) -> LinearProcessSpecifi
         )
     };
 
-    let data = &lps.data_specification;
     LinearProcessSpecification {
-        data_specification: Mcrl2DataSpecification::new(
-            data.sorts().to_vec(),
-            data.aliases()
-                .iter()
-                .map(|alias| SortAlias::new(alias.name().protect(), normaliser.apply(&alias.reference().protect())))
-                .collect(),
-            data.constructors()
-                .iter()
-                .map(|symbol| normaliser.apply(symbol))
-                .collect(),
-            data.mappings().iter().map(|symbol| normaliser.apply(symbol)).collect(),
-            data.equations()
-                .iter()
-                .map(|equation| normaliser.apply(equation))
-                .collect(),
-        ),
+        data_specification: normaliser.apply_data_specification(&lps.data_specification),
         action_labels: lps.action_labels.iter().map(label).collect(),
         global_variables: lps
             .global_variables
@@ -127,140 +90,6 @@ pub fn normalise_sorts(lps: &LinearProcessSpecification) -> LinearProcessSpecifi
             })
             .collect(),
         initial_state: lps.initial_state.iter().map(|value| normaliser.apply(value)).collect(),
-    }
-}
-
-/// Maps the name of every alias that has to be expanded to its fully expanded definition.
-///
-/// Within the expansion of an alias, an alias that is reached again while it is being expanded is
-/// kept as a name, so that recursion through an inline `struct` terminates. An alias that does not
-/// depend on such a recursion expands to the same sort wherever it is reached, so these are
-/// expanded once each, after the aliases that they refer to.
-fn alias_expansions(aliases: &[SortAlias]) -> HashMap<SortExpression, SortExpression> {
-    let definitions: HashMap<SortExpression, SortExpression> = aliases
-        .iter()
-        .filter(|alias| !is_structured_sort(&alias.reference()))
-        .map(|alias| (alias.name().protect().into(), alias.reference().protect()))
-        .collect();
-
-    // The aliases that every definition refers to, and conversely.
-    let mut pending: HashMap<&SortExpression, usize> = HashMap::new();
-    let mut referrers: HashMap<&SortExpression, Vec<&SortExpression>> = HashMap::new();
-    let mut context = ApplyContext::new();
-    for (name, definition) in &definitions {
-        // The references are collected as a side effect, which a remembered result would skip.
-        context.clear();
-        let references = RefCell::new(HashSet::new());
-        THREAD_TERM_POOL.with(|tp| {
-            apply_with(&mut context, tp, &definition.clone().into(), &|_, subterm| {
-                if !is_basic_sort(subterm) {
-                    return None;
-                }
-                if let Some((reference, _)) = definitions.get_key_value(&SortExpression::from(subterm.clone())) {
-                    references.borrow_mut().insert(reference);
-                }
-                Some(subterm.clone())
-            })
-        });
-        let references = references.into_inner();
-        pending.insert(name, references.len());
-        for reference in references {
-            referrers.entry(reference).or_default().push(name);
-        }
-    }
-
-    let mut expansions: HashMap<SortExpression, SortExpression> = HashMap::new();
-    let mut ready: Vec<&SortExpression> = pending
-        .iter()
-        .filter(|(_, count)| **count == 0)
-        .map(|(name, _)| *name)
-        .collect();
-    while let Some(name) = ready.pop() {
-        let expansion = expand(
-            &definitions[name],
-            &definitions,
-            &expansions,
-            std::slice::from_ref(name),
-        );
-        expansions.insert(name.clone(), expansion);
-        for referrer in referrers.get(name).into_iter().flatten() {
-            let count = pending.get_mut(referrer).expect("every alias has a count");
-            *count -= 1;
-            if *count == 0 {
-                ready.push(referrer);
-            }
-        }
-    }
-
-    // The remaining aliases depend on a recursion, so their expansion depends on where it is
-    // reached and they are expanded separately.
-    let recursive: Vec<(SortExpression, SortExpression)> = definitions
-        .iter()
-        .filter(|(name, _)| !expansions.contains_key(*name))
-        .map(|(name, definition)| {
-            (
-                name.clone(),
-                expand(definition, &definitions, &expansions, std::slice::from_ref(name)),
-            )
-        })
-        .collect();
-    expansions.extend(recursive);
-    expansions
-}
-
-/// Expands the aliases in `sort`, where `path` holds the aliases that are being expanded. An alias
-/// in `expanded` is replaced by its expansion, and an alias on `path` is kept as a name.
-fn expand(
-    sort: &SortExpression,
-    definitions: &HashMap<SortExpression, SortExpression>,
-    expanded: &HashMap<SortExpression, SortExpression>,
-    path: &[SortExpression],
-) -> SortExpression {
-    THREAD_TERM_POOL
-        .with(|tp| {
-            apply(tp, &sort.clone().into(), &|_, subterm| {
-                if !is_basic_sort(subterm) {
-                    return None;
-                }
-                let name = SortExpression::from(subterm.clone());
-                if let Some(expansion) = expanded.get(&name) {
-                    return Some(expansion.clone().into());
-                }
-                match definitions.get(&name) {
-                    Some(definition) if !path.contains(&name) => {
-                        let path = [path, std::slice::from_ref(&name)].concat();
-                        Some(expand(definition, definitions, expanded, &path).into())
-                    }
-                    _ => Some(subterm.clone()),
-                }
-            })
-        })
-        .into()
-}
-
-struct SortNormaliser {
-    expansions: HashMap<SortExpression, SortExpression>,
-    /// Shared by all terms of the LPS, since they are normalised with the same function.
-    context: RefCell<ApplyContext>,
-}
-
-impl SortNormaliser {
-    fn apply<T: Clone + From<ATerm> + Into<ATerm>>(&self, term: &T) -> T {
-        let expansions = &self.expansions;
-        let mut context = self.context.borrow_mut();
-        T::from(THREAD_TERM_POOL.with(|tp| {
-            apply_with(&mut context, tp, &term.clone().into(), &|_, subterm| {
-                if is_basic_sort(subterm) {
-                    Some(
-                        expansions
-                            .get(&SortExpression::from(subterm.clone()))
-                            .map_or_else(|| subterm.clone(), |expansion| expansion.clone().into()),
-                    )
-                } else {
-                    None
-                }
-            })
-        }))
     }
 }
 

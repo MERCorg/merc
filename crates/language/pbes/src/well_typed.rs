@@ -4,14 +4,12 @@ use std::convert::Infallible;
 use std::fmt;
 use std::ops::ControlFlow;
 
-use merc_aterm::ATerm;
 use merc_aterm::ATermRef;
 use merc_aterm::Symb;
 use merc_aterm::Term;
 use merc_data::DataExpressionKind;
 use merc_data::DataExpressionRef;
 use merc_data::DataVariable;
-use merc_data::is_structured_sort;
 use merc_utilities::ScopeIndex;
 use merc_utilities::Scopes;
 use merc_utilities::Step;
@@ -91,7 +89,8 @@ impl Pbes {
     ///
     /// A quantifier may bind a variable that is already in scope, see [Pbes::check_no_shadowing].
     ///
-    /// Sorts are compared as terms, so they must be normalised; mCRL2 compares them modulo aliases.
+    /// Sorts are compared as terms, so they must be normalised, see [Pbes::normalise_sorts]; mCRL2
+    /// compares them modulo aliases.
     /// Unlike mCRL2, an instantiation of an undeclared propositional variable is rejected too.
     pub fn check_well_typed(&self) -> Result<(), PbesWellTypedError> {
         let mut equations = HashMap::new();
@@ -181,37 +180,6 @@ impl Pbes {
             }
         }
         Ok(())
-    }
-
-    /// An alias that occurs in a data expression of this PBES although it has a normal form, which is
-    /// the case for every alias that does not name a structured sort.
-    ///
-    /// This inspects every term of the PBES, so it is meant for debug assertions.
-    pub(crate) fn unnormalised_sort(&self) -> Option<String> {
-        let aliases: HashSet<ATerm> = self
-            .data_specification
-            .aliases()
-            .iter()
-            .filter(|alias| !is_structured_sort(&alias.reference()))
-            .map(|alias| alias.name().protect().into())
-            .collect();
-        if aliases.is_empty() {
-            return None;
-        }
-
-        // Every distinct subterm is inspected once.
-        let expressions = self.data_expressions();
-        let mut pending: Vec<ATermRef<'_>> = expressions.iter().map(Term::copy).collect();
-        let mut visited = HashSet::new();
-        while let Some(term) = pending.pop() {
-            if visited.insert(term.copy()) {
-                if aliases.contains(&term.protect()) {
-                    return Some(term.to_string());
-                }
-                pending.extend(term.arguments());
-            }
-        }
-        None
     }
 }
 

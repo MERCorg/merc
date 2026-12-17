@@ -132,13 +132,14 @@ pub struct TransformedPbes {
 }
 
 impl TransformedPbes {
-    /// Prepares `pbes` for exploration. This always completes its data specification. It then
-    /// applies [PrepareOptions::transformations] one by one, and records them.
+    /// Prepares `pbes` for exploration. This always normalises its sorts and completes its
+    /// data specification. It then applies [PrepareOptions::transformations] one by one, and records
+    /// them.
     ///
     /// # Preconditions
     ///
-    /// - `pbes` is well typed, see [Pbes::check_well_typed], and its sorts are normalised. This is
-    ///   only checked in debug builds, as far as it is not mentioned below.
+    /// - `pbes` is well typed, see [Pbes::check_well_typed], once its sorts are normalised.
+    ///   This is only checked in debug builds, as far as it is not mentioned below.
     /// - The sort of every quantified variable is non-empty.
     /// - The solution of `pbes` does not depend on the values of its global variables.
     ///
@@ -156,13 +157,8 @@ impl TransformedPbes {
     /// - a global variable has a sort without a representative, or the result has global variables;
     /// - a transformation comes after [PbesTransformation::ReplaceConstantsByVariables].
     pub fn new(pbes: &Pbes, options: &PrepareOptions) -> Result<Self, MercError> {
-        let pbes = IndexedPbes::new(pbes.clone())?;
+        let pbes = IndexedPbes::new(pbes.normalise_sorts())?;
         debug_assert_eq!(pbes.pbes().check_well_typed(), Ok(()), "the PBES is not well typed");
-        debug_assert_eq!(
-            pbes.pbes().unnormalised_sort(),
-            None,
-            "the sorts of the PBES are not normalised"
-        );
         let data_specification = pbes.pbes().complete_data_specification()?;
 
         let mut result = TransformedPbes {
@@ -238,7 +234,8 @@ impl TransformedPbes {
     }
 
     /// The PBES, in which the variables of [TransformedPbes::sigma] occur free. Its data
-    /// specification is the one of the input, not [TransformedPbes::data_specification].
+    /// specification is the one of the input with its sorts normalised, not
+    /// [TransformedPbes::data_specification].
     pub fn pbes(&self) -> &Pbes {
         self.pbes.pbes()
     }
