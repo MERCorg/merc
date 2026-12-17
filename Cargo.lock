@@ -1243,8 +1243,8 @@ dependencies = [
  "merc_pres",
  "merc_process",
  "merc_rec-tests",
+ "merc_rewriter",
  "merc_sabre",
- "merc_sabre-compiling",
  "merc_syntax",
  "merc_tools",
  "merc_typecheck",
@@ -1645,6 +1645,23 @@ dependencies = [
  "rustc-hash 2.1.4",
  "tempfile",
  "test-log",
+]
+
+[[package]]
+name = "merc_rewriter"
+version = "1.0.0"
+dependencies = [
+ "clap",
+ "merc_data",
+ "merc_enumerate",
+ "merc_lowering",
+ "merc_sabre",
+ "merc_sabre-compiling",
+ "merc_syntax",
+ "merc_typecheck",
+ "merc_unsafety",
+ "merc_utilities",
+ "rand",
 ]
 
 [[package]]
