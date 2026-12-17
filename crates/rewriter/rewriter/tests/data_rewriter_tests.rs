@@ -15,7 +15,6 @@ use merc_rewriter::DataRewriter;
 use merc_rewriter::InnerDataRewriter;
 use merc_rewriter::RewriterKind;
 use merc_sabre::BoundRewriter;
-#[cfg(debug_assertions)]
 use merc_sabre::InnerRewriter;
 use merc_sabre::InnermostRewriter;
 use merc_sabre::JittyRewriter;

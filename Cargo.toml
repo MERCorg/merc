@@ -96,7 +96,7 @@ num = "0.4"
 oxidd = { version = "0.13", features = ["multi-threading"] }
 # Safe interface to the Sylvan decision diagram library, used by the optional `sylvan` backend. Building it requires
 # libclang, so it must remain an optional dependency.
-sylvan-rs = { git = "https://github.com/MERCorg/sylvan-sys", rev = "7f238da1e93a2115f580a1ed4ed96c12eb81dcd8" }
+sylvan-rs = { git = "https://github.com/MERCorg/sylvan-sys", rev = "99e1354f56d915496d9786eb724cc6729bc2aa25" }
 oxidd-dump = "0.8"
 oxidd-core = "0.13"
 oxidd-reorder = "0.8"
