@@ -124,12 +124,29 @@ pub fn solve_symbolic_zielonka<B: LddBackend>(
     epg: &ExtendedParityGame<B>,
     allow_early_termination: bool,
 ) -> Result<(Player, SymbolicSolution<B>), MercError> {
+    solve_symbolic_zielonka_from(epg, None, SymbolicSolution::empty(&epg.game), allow_early_termination)
+}
+
+/// Like [`solve_symbolic_zielonka`], but starts from the winning sets (and strategies) of `seed`,
+/// which must be sound for the complete game, e.g. computed by the partial solvers during
+/// exploration.
+///
+/// The vertices of `incomplete` are the ones whose outgoing edges are not all in `epg.game`. Unless
+/// `seed` already decides `epg.initial_vertex` (and `allow_early_termination` is set), every one of
+/// them must be won in `seed`: the vertices that are not are then all complete, so the remaining
+/// game is total and solving it is exact.
+pub fn solve_symbolic_zielonka_from<B: LddBackend>(
+    epg: &ExtendedParityGame<B>,
+    incomplete: Option<&B::Ldd>,
+    seed: SymbolicSolution<B>,
+    allow_early_termination: bool,
+) -> Result<(Player, SymbolicSolution<B>), MercError> {
     let game = &epg.game;
     let m = game.manager();
     let SymbolicSolution {
         mut winning,
         mut strategy,
-    } = SymbolicSolution::empty(game);
+    } = seed;
     let attractor_progress = new_attractor_progress();
 
     let total = game.compute_total_graph(
@@ -137,7 +154,7 @@ pub fn solve_symbolic_zielonka<B: LddBackend>(
         &epg.sinks,
         &mut winning,
         &mut strategy,
-        None,
+        incomplete,
         &attractor_progress,
     )?;
 
@@ -145,6 +162,13 @@ pub fn solve_symbolic_zielonka<B: LddBackend>(
         && (includes(m, &winning[0], &epg.initial_vertex)? || includes(m, &winning[1], &epg.initial_vertex)?);
 
     if !already_resolved {
+        if let Some(incomplete) = incomplete {
+            debug_assert!(
+                m.is_empty(&m.difference(&m.difference(incomplete, &winning[0])?, &winning[1])?),
+                "every incomplete vertex must be won in the seed, unless the initial vertex already is"
+            );
+        }
+
         let recursion_progress = new_recursion_progress();
         let solution = game.zielonka(&total, &recursion_progress, &attractor_progress)?;
         winning[0] = m.union(&winning[0], &solution.winning[0])?;
@@ -163,7 +187,7 @@ pub fn solve_symbolic_zielonka<B: LddBackend>(
 
 /// Builds the throttled progress tracker [`SymbolicParityGame::attractor`] reports through:
 /// iteration number and attractor size so far, logged at most once every 5 seconds.
-fn new_attractor_progress() -> AttractorProgress {
+pub(crate) fn new_attractor_progress() -> AttractorProgress {
     TimeProgress::new(
         |(iteration, size)| {
             info!("attractor: iteration {iteration}, {size} vertices so far");
@@ -174,7 +198,7 @@ fn new_attractor_progress() -> AttractorProgress {
 
 /// Builds the throttled progress tracker [`SymbolicParityGame::zielonka`]'s recursion reports through:
 /// depth and `|V|` at that call, logged at most once every 5 seconds.
-fn new_recursion_progress() -> RecursionProgress {
+pub(crate) fn new_recursion_progress() -> RecursionProgress {
     TimeProgress::new(
         |(depth, size)| {
             info!("zielonka: recursion depth {depth}, {size} vertices remaining");

@@ -13,14 +13,16 @@ use merc_utilities::Timing;
 use merc_vpg::ExtendedParityGame;
 use merc_vpg::PG;
 use merc_vpg::ParityGameBuilder;
+use merc_vpg::PartialSolver;
 use merc_vpg::Player;
 use merc_vpg::VertexIndex;
-use merc_vpg::solve_symbolic_zielonka;
+use merc_vpg::solve_symbolic_zielonka_from;
 use merc_vpg::solve_zielonka;
 use merc_vpg::verify_symbolic_strategy;
 
 use mcrl2::DataRewriter;
 use mcrl2::RewriteStrategy;
+use merc_pbes::OnTheFlyOptions;
 use merc_pbes::explore_pbes_symbolic_game;
 use merc_pbes::explore_srf_pbes;
 
@@ -79,7 +81,48 @@ fn assert_symbolic_matches_explicit(pbes: &Pbes) {
         Player::Odd
     };
 
-    for options in reachability_options() {
+    // Plain symbolic solving with every set of reachability options, and deciding vertices during
+    // exploration with every partial solver, running it after every iteration so that it is exercised on these tiny games. Chaining only
+    // differs from breadth-first in how pruned states are kept out of a step.
+    let mut configurations: Vec<(ReachabilityOptions, Option<OnTheFlyOptions>)> = reachability_options()
+        .into_iter()
+        .map(|options| (options, None))
+        .collect();
+    for (strategy, prune_todo_set) in [
+        (SymbolicExplorationStrategy::BreadthFirst, false),
+        (SymbolicExplorationStrategy::BreadthFirst, true),
+        (SymbolicExplorationStrategy::Chaining, true),
+    ] {
+        for solver in [
+            PartialSolver::SolitairCycles,
+            PartialSolver::ForcedCycles,
+            PartialSolver::FatalAttractors,
+            PartialSolver::Zielonka,
+        ] {
+            for within_safe_vertices in [false, true] {
+                for complete_game in [false, true] {
+                    configurations.push((
+                        ReachabilityOptions {
+                            strategy,
+                            ..ReachabilityOptions::default()
+                        },
+                        Some(OnTheFlyOptions {
+                            solver,
+                            within_safe_vertices,
+                            prune_todo_set,
+                            min_interval: Duration::ZERO,
+                            complete_game,
+                        }),
+                    ));
+                }
+            }
+        }
+    }
+
+    for (options, on_the_fly) in configurations {
+        // A strategy can only be verified on a complete game.
+        let verify = on_the_fly.is_none_or(|on_the_fly| on_the_fly.complete_game);
+
         let storage = oxidd::ldd::new_manager(LDD_NODE_CAPACITY, LDD_CACHE_CAPACITY, 1);
         let input_spec = unified_symbolic_srf(pbes);
         let rewriter = DataRewriter::new(&input_spec.data_specification(), RewriteStrategy::default())
@@ -90,23 +133,46 @@ fn assert_symbolic_matches_explicit(pbes: &Pbes) {
             rewriter,
             &SymbolicLpsOptions::default(),
             &options,
-            true,
+            verify,
+            on_the_fly,
             &Timing::new(),
         )
         .expect("symbolic exploration failed");
 
-        let epg = ExtendedParityGame::new(symbolic.game, symbolic.initial_vertex, symbolic.sinks);
+        let Some(game) = symbolic.game else {
+            // Aborted: the initial vertex was decided during exploration.
+            assert!(
+                on_the_fly.is_some_and(|on_the_fly| !on_the_fly.complete_game),
+                "only an exploration that does not need the complete game is aborted"
+            );
+            let symbolic_winner = symbolic
+                .decided
+                .winner(&storage, &symbolic.initial_vertex)
+                .expect("an aborted exploration decided the initial vertex");
+            assert_eq!(
+                explicit_winner, symbolic_winner,
+                "explicit and on-the-fly solving disagree on the initial vertex's winner ({options:?}, {on_the_fly:?})"
+            );
+            continue;
+        };
 
-        // Force a full solve (no early termination).
-        let (symbolic_winner, symbolic_solution) = solve_symbolic_zielonka(&epg, false).expect("symbolic solve failed");
+        let epg = ExtendedParityGame::new(game, symbolic.initial_vertex, symbolic.sinks);
+
+        // Force a full solve (no early termination) when verifying.
+        let (symbolic_winner, symbolic_solution) =
+            solve_symbolic_zielonka_from(&epg, Some(&symbolic.unexpanded), symbolic.decided, !verify)
+                .expect("symbolic solve failed");
 
         assert_eq!(
             explicit_winner, symbolic_winner,
-            "explicit and symbolic solvers disagree on the initial vertex's winner under {options:?}"
+            "explicit and symbolic solvers disagree on the initial vertex's winner ({options:?}, {on_the_fly:?})"
         );
 
-        verify_symbolic_strategy(&epg.game, &epg.initial_vertex, &symbolic_solution)
-            .expect("native strategy certification failed");
+        if verify {
+            verify_symbolic_strategy(&epg.game, &epg.initial_vertex, &symbolic_solution).unwrap_or_else(|error| {
+                panic!("native strategy certification failed ({options:?}, {on_the_fly:?}): {error}")
+            });
+        }
     }
 }
 

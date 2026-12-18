@@ -177,6 +177,7 @@ where
             states,
             deadlocks,
             complete,
+            pruned: storage.empty_set(),
         })
     })
 }

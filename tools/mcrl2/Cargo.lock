@@ -894,7 +894,7 @@ dependencies = [
 [[package]]
 name = "mcrl2-sys"
 version = "1.0.0"
-source = "git+https://github.com/MERCorg/mCRL2-sys?rev=ec17a34b77da05c7f191b94fa8455fbd4321ee86#ec17a34b77da05c7f191b94fa8455fbd4321ee86"
+source = "git+https://github.com/MERCorg/mCRL2-sys?rev=b7b9f0f1053738107fed6ce03be83c97c55a3a55#b7b9f0f1053738107fed6ce03be83c97c55a3a55"
 dependencies = [
  "cargo-emit",
  "cc",
@@ -1123,6 +1123,7 @@ dependencies = [
 name = "merc_pbes"
 version = "1.0.0"
 dependencies = [
+ "clap",
  "duct",
  "itertools",
  "log",

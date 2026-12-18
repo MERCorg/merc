@@ -50,7 +50,7 @@ which = "8.0"
 # The workspace libraries.
 mcrl2 = { path = "crates/mcrl2" }
 mcrl2-macros = { path = "crates/mcrl2-macros" }
-mcrl2-sys = { git = "https://github.com/MERCorg/mCRL2-sys", rev = "ec17a34b77da05c7f191b94fa8455fbd4321ee86" }
+mcrl2-sys = { git = "https://github.com/MERCorg/mCRL2-sys", rev = "b7b9f0f1053738107fed6ce03be83c97c55a3a55" }
 merc_lps = { path = "crates/merc_lps" }
 merc_pbes = { path = "crates/merc_pbes" }
 
