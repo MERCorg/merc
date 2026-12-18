@@ -114,7 +114,7 @@ pub mod internal {
         V: IntoIterator<Item = ResolvedSortId>,
         E: IntoIterator<Item = &'a crate::TypedExpression>,
     {
-        data.add_context_sorts(variables, expressions)
+        data.add_used_context_sorts(variables, expressions)
     }
 
     /// Records that the occurrence at `span` resolves to `name`.
