@@ -19,9 +19,9 @@ pub enum NumberEncoding {
     #[default]
     Binary,
 
-    /// The 64-bit machine-word encoding: a `Pos` is a base-`2^64` digit chain
-    /// `@most_significant_digit(w)` / `@concat_digit(p, w)` (denoting
-    /// `2^64 * p + w`).
+    /// The 64-bit machine-word encoding of `pos64.mcrl2` and `nat64.mcrl2`: a
+    /// `Pos` and a `Nat` are digit chains in bijective base `2^64`, with machine
+    /// words as digits. Every number has exactly one such term.
     ///
     /// Arithmetic on the digits is performed by the native `@word` operations
     /// (see `merc_number::machine_word`).

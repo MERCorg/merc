@@ -14,10 +14,7 @@ use merc_data::Mcrl2DataSpecification;
 use merc_data::SortExpression;
 use merc_data::is_structured_sort;
 use merc_syntax::SortDecl;
-use merc_syntax::SortExpression as SyntaxSortExpression;
-use merc_syntax::SortExpressionKind;
 use merc_syntax::SourceMap;
-use merc_syntax::Traverse;
 use merc_syntax::UntypedDataSpecification;
 use merc_typecheck::DataSpecification;
 use merc_utilities::MercError;
@@ -26,6 +23,7 @@ use merc_utilities::TermTraverse;
 
 use crate::lower_data_specification;
 use crate::number_encoding;
+use crate::raise::is_internal_sort;
 use crate::raise_sort;
 
 /// Returns the user defined part of `data` extended with the system defined sorts, constructors, mappings and equations,
@@ -99,8 +97,8 @@ where
     all_expressions.extend(expressions);
     let context_sorts = collect_context_sorts(&all_expressions, sorts)
         .iter()
+        .filter(|sort| !is_internal_sort(sort))
         .map(raise_sort)
-        .filter(|sort| !mentions_system_internal_sort(sort))
         .collect();
     let encoding = number_encoding(all_expressions);
     let typed = DataSpecification::with_context_sorts(declarations, context_sorts, encoding, &mut SourceMap::new())
@@ -118,15 +116,6 @@ where
         user_equations,
     )
     .with_system_defined(constructors, mappings, equations))
-}
-
-/// Returns true when `sort` names a system internal sort, whose name starts with `@`.
-fn mentions_system_internal_sort(sort: &SyntaxSortExpression) -> bool {
-    sort.visit(|expr| match &expr.node {
-        SortExpressionKind::Reference(name) if name.starts_with('@') => ControlFlow::Break(()),
-        _ => ControlFlow::Continue(()),
-    })
-    .is_some()
 }
 
 /// Returns `user` without duplicates, and the elements of `system` that are not in `user`, also

@@ -761,8 +761,8 @@ impl State {
 /// is a value that carries none. Without a symbol to branch on, a position
 /// holding a machine number could not be distinguished from one holding a
 /// function symbol a pattern expects there, and matching would have to give up
-/// at that position — losing every rule that has a variable there, such as
-/// `@most_significant_digitNat(w1) + @most_significant_digitNat(w2)`.
+/// at that position — losing every rule that has a variable there, such as the
+/// rule of `nat64.mcrl2` that adds two single-digit naturals.
 ///
 /// All machine numbers share this one symbol, so the automaton only
 /// discriminates *that* a position holds a machine number, not *which* one. The

@@ -7,7 +7,8 @@
 % http://www.boost.org/LICENSE_1_0.txt)
 %
 % Specification of the List data sort.
-
+%
+% Taken from mCRL2 6de875fc48 (master, 2026-12-18), with the code-generation annotations removed.
 
 
 type_var S;
@@ -37,9 +38,10 @@ eqn ([] == (d |> s)) = false;
     ([] < (d |> s)) = true;
     ((d |> s) < []) = false;
     ((d |> s) < (e |> t)) = (((d == e) && (s < t)) || (d < e));
-    (less_total([], d |> s)) = true;
-    (less_total(d |> s, [])) = false;
-    (less_total(d |> s, e |> t)) = (((d == e) && less_total(s, t)) || less_total(d, e));
+    less_total([],[]) = false;
+    less_total([],(d |> s)) = true;
+    less_total((d |> s), []) = false;
+    less_total((d |> s), (e |> t)) = (((d == e) && less_total(s,t)) || less_total(d,e));
     ([] <= (d |> s)) = true;
     ((d |> s) <= []) = false;
     ((d |> s) <= (e |> t)) = (((d == e) && (s <= t)) || (d < e));
@@ -52,7 +54,7 @@ eqn ([] == (d |> s)) = false;
     ([] ++ s) = s;
     ((d |> s) ++ t) = (d |> (s ++ t));
     (s ++ []) = s;
-    ((d |> s) . n) = if((n == @most_significant_digitNat(@zero_word)),d,(s . @natpred(n)));
+    ((d |> s) . n) = if((n == @most_significant_digit_nat(@zero_word)),d,(s . @natpred(n)));
     head((d |> s)) = d;
     tail((d |> s)) = s;
     rhead((d |> [])) = d;

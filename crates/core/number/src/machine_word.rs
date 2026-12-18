@@ -197,6 +197,120 @@ pub fn sqrt_quadrupleword_overflow(n1: u64, n2: u64, n3: u64, n4: u64) -> u64 {
     truncate_u64(&(big_from_digits(&[n1, n2, n3, n4]).sqrt() >> MACHINEWORD_BITS))
 }
 
+// Operations on digits of the bijective base 2^64, in which the digit word `w` stands for the
+// value `w + 1`. All of them are total, and return mCRL2's values bit for bit, also on arguments
+// where the specification never applies them.
+
+/// `max((w + 1) * v + c - 1, 0)`, which is below 2^128.
+fn times_bij_value(w: u64, v: u64, c: u64) -> u128 {
+    // (2^64) * (2^64 - 1) + 2^64 - 1 = 2^128 - 1, so this cannot overflow.
+    ((w as u128 + 1) * v as u128 + c as u128).saturating_sub(1)
+}
+
+/// The low word of `max((w + 1) * v + c - 1, 0)`: one step of a multiplication in bijective base
+/// 2^64.
+///
+/// # Postconditions
+///
+/// For `v >= 1`, `(w + 1) * v + c = 2^64 * times_bij_overflow_word(w, v, c) + times_bij_word(w, v, c) + 1`.
+/// For `v = 0` the value is that of the formula, which mCRL2's specification never uses.
+pub fn times_bij_word(w: u64, v: u64, c: u64) -> u64 {
+    times_bij_value(w, v, c) as u64
+}
+
+/// The high word of `max((w + 1) * v + c - 1, 0)`. See [`times_bij_word`].
+///
+/// # Postconditions
+///
+/// Meaningful for `v >= 1`, as for [`times_bij_word`].
+pub fn times_bij_overflow_word(w: u64, v: u64, c: u64) -> u64 {
+    (times_bij_value(w, v, c) >> MACHINEWORD_BITS) as u64
+}
+
+/// `a mod (d + 1)`, where `d + 1 = 2^64` when `d` is the maximal word.
+///
+/// # Postconditions
+///
+/// The result is `a mod (d + 1)` for every `a` and `d`.
+pub fn mod_pos_word(a: u64, d: u64) -> u64 {
+    if d == u64::MAX { a } else { a % (d + 1) }
+}
+
+/// `a div (d + 1)`, where `d + 1 = 2^64` when `d` is the maximal word.
+///
+/// # Postconditions
+///
+/// The result is `a div (d + 1)` for every `a` and `d`.
+pub fn div_pos_word(a: u64, d: u64) -> u64 {
+    if d == u64::MAX { 0 } else { a / (d + 1) }
+}
+
+/// The low word of `(a + 1) * (b + 1) - 1`, which is `a * b + a + b` modulo 2^64.
+///
+/// # Postconditions
+///
+/// `(a + 1) * (b + 1) - 1 = 2^64 * times_digits_overflow_word(a, b) + times_digits_word(a, b)`.
+pub fn times_digits_word(a: u64, b: u64) -> u64 {
+    a.wrapping_mul(b).wrapping_add(a).wrapping_add(b)
+}
+
+/// The high word of `(a + 1) * (b + 1) - 1`, which is below 2^128. See [`times_digits_word`].
+pub fn times_digits_overflow_word(a: u64, b: u64) -> u64 {
+    // (a + 1) * (b + 1) - 1 = a * b + a + b, and (2^64 - 1)^2 + 2 * (2^64 - 1) = 2^128 - 1.
+    ((a as u128 * b as u128 + a as u128 + b as u128) >> MACHINEWORD_BITS) as u64
+}
+
+/// With `D = d + 1` and `v + 1 = q * D + r`: the number `r * 2^64 + w`, which is below `D * 2^64`.
+/// Then `(v + 1) * 2^64 + w = q * D * 2^64 + (r * 2^64 + w)`, so dividing it by `D` gives the
+/// quotient `q * 2^64 + (r * 2^64 + w) div D` and the remainder `(r * 2^64 + w) mod D`.
+fn pos_doubleword_rest(v: u64, w: u64, d: u64) -> u128 {
+    let r = (v as u128 + 1) % (d as u128 + 1);
+    (r << MACHINEWORD_BITS) + w as u128
+}
+
+/// `((v + 1) * 2^64 + w) mod (d + 1)`.
+///
+/// # Postconditions
+///
+/// The result is `((v + 1) * 2^64 + w) mod (d + 1)` for every `v`, `w` and `d`.
+pub fn mod_pos_doubleword(v: u64, w: u64, d: u64) -> u64 {
+    (pos_doubleword_rest(v, w, d) % (d as u128 + 1)) as u64
+}
+
+/// The low word of `((v + 1) * 2^64 + w) div (d + 1)`.
+///
+/// # Postconditions
+///
+/// The result is `((v + 1) * 2^64 + w) div (d + 1)` modulo 2^64 for every `v`, `w` and `d`.
+pub fn div_pos_doubleword(v: u64, w: u64, d: u64) -> u64 {
+    // The rest is below (d + 1) * 2^64, so its quotient by d + 1 fits in a word.
+    (pos_doubleword_rest(v, w, d) / (d as u128 + 1)) as u64
+}
+
+/// `(v + 1) div (d + 1) - 1` modulo 2^64; `w` is ignored.
+///
+/// # Postconditions
+///
+/// For `v >= d`, the high word of `((v + 1) * 2^64 + w) div (d + 1)` is
+/// `div_pos_doubleword_overflow(v, w, d) + 1`. For `v < d` the result is the maximal word, a value
+/// that mCRL2's specification never uses.
+pub fn div_pos_doubleword_overflow(v: u64, _w: u64, d: u64) -> u64 {
+    ((v as u128 + 1) / (d as u128 + 1)).wrapping_sub(1) as u64
+}
+
+/// The square root of `(v + 1) * 2^64 + w`, rounded down.
+///
+/// # Postconditions
+///
+/// For `v` below the maximal word, the result is `⌊√((v + 1) * 2^64 + w)⌋`. For `v` the maximal word
+/// that root is 2^64, and its low word 0 is returned.
+pub fn sqrt_pos_doubleword(v: u64, w: u64) -> u64 {
+    if v == u64::MAX {
+        return 0;
+    }
+    double_word(v + 1, w).sqrt() as u64
+}
+
 /// A stack-allocated 192-bit (three-word) unsigned integer
 type TripleWord = Uint<24>;
 
@@ -242,6 +356,9 @@ mod tests {
     use crate::machine_word::add_word;
     use crate::machine_word::div_double_doubleword;
     use crate::machine_word::div_doubleword;
+    use crate::machine_word::div_pos_doubleword;
+    use crate::machine_word::div_pos_doubleword_overflow;
+    use crate::machine_word::div_pos_word;
     use crate::machine_word::div_triple_doubleword;
     use crate::machine_word::div_word;
     use crate::machine_word::equal_word;
@@ -257,6 +374,8 @@ mod tests {
     use crate::machine_word::minus_word;
     use crate::machine_word::mod_double_doubleword;
     use crate::machine_word::mod_doubleword;
+    use crate::machine_word::mod_pos_doubleword;
+    use crate::machine_word::mod_pos_word;
     use crate::machine_word::mod_word;
     use crate::machine_word::monus_word;
     use crate::machine_word::not_equal_word;
@@ -266,6 +385,7 @@ mod tests {
     use crate::machine_word::rightmost_bit;
     use crate::machine_word::shift_right;
     use crate::machine_word::sqrt_doubleword;
+    use crate::machine_word::sqrt_pos_doubleword;
     use crate::machine_word::sqrt_quadrupleword;
     use crate::machine_word::sqrt_quadrupleword_overflow;
     use crate::machine_word::sqrt_tripleword;
@@ -273,6 +393,10 @@ mod tests {
     use crate::machine_word::sqrt_word;
     use crate::machine_word::succ_word;
     use crate::machine_word::three_word;
+    use crate::machine_word::times_bij_overflow_word;
+    use crate::machine_word::times_bij_word;
+    use crate::machine_word::times_digits_overflow_word;
+    use crate::machine_word::times_digits_word;
     use crate::machine_word::times_overflow_word;
     use crate::machine_word::times_with_carry_overflow_word;
     use crate::machine_word::times_with_carry_word;
@@ -513,6 +637,130 @@ mod tests {
         assert_eq!(times_with_carry_overflow_word(3, 5, 7), 0);
         assert_eq!(times_word(1 << 40, 1 << 40), 0);
         assert_eq!(times_overflow_word(1 << 40, 1 << 40), 1 << 16);
+    }
+
+    /// Boundary values of a word, mixed into the random inputs of the bijective-digit tests.
+    const BOUNDARY: [u64; 5] = [0, 1, 2, MAX - 1, MAX];
+
+    /// Checks every bijective-digit operation on `(a, b, c)` against its formula evaluated with
+    /// `BigUint`, as stated in the rustdoc of each operation.
+    fn check_bijective_digit_operations(a: u64, b: u64, c: u64) {
+        let base = BigUint::from(1u32) << 64u32;
+        let (ba, bb, bc) = (BigUint::from(a), BigUint::from(b), BigUint::from(c));
+        let one = BigUint::from(1u32);
+        let low = |x: &BigUint| truncate_u64(&(x % &base));
+        let high = |x: &BigUint| truncate_u64(&(x >> 64u32));
+
+        // times_bij: t = max((w + 1) * v + c - 1, 0).
+        let x = (&ba + &one) * &bb + &bc;
+        let t = if x == BigUint::ZERO { x } else { x - &one };
+        assert_eq!(times_bij_word(a, b, c), low(&t), "times_bij_word({a}, {b}, {c})");
+        assert_eq!(
+            times_bij_overflow_word(a, b, c),
+            high(&t),
+            "times_bij_overflow_word({a}, {b}, {c})"
+        );
+
+        // Division by a digit: the divisor is d + 1, which is 2^64 for d = max.
+        let divisor = &bb + &one;
+        assert_eq!(
+            BigUint::from(mod_pos_word(a, b)),
+            &ba % &divisor,
+            "mod_pos_word({a}, {b})"
+        );
+        assert_eq!(
+            BigUint::from(div_pos_word(a, b)),
+            &ba / &divisor,
+            "div_pos_word({a}, {b})"
+        );
+
+        // times_digits: (a + 1) * (b + 1) - 1.
+        let product = (&ba + &one) * (&bb + &one) - &one;
+        assert_eq!(times_digits_word(a, b), low(&product), "times_digits_word({a}, {b})");
+        assert_eq!(
+            times_digits_overflow_word(a, b),
+            high(&product),
+            "times_digits_overflow_word({a}, {b})"
+        );
+
+        // Division of the two-digit number (v + 1) * 2^64 + w by the digit d + 1, with (v, w, d) = (a, b, c).
+        let dividend = (&ba + &one) * &base + &bb;
+        let divisor = &bc + &one;
+        assert_eq!(
+            BigUint::from(mod_pos_doubleword(a, b, c)),
+            &dividend % &divisor,
+            "mod_pos_doubleword({a}, {b}, {c})"
+        );
+        let quotient = &dividend / &divisor;
+        assert_eq!(
+            div_pos_doubleword(a, b, c),
+            low(&quotient),
+            "div_pos_doubleword({a}, {b}, {c})"
+        );
+        // (v + 1) div (d + 1) - 1 modulo 2^64; the high word of the quotient plus one when v >= d.
+        let a_div = (&ba + &one) / &divisor;
+        let expected = if a_div == BigUint::ZERO {
+            MAX
+        } else {
+            truncate_u64(&(&a_div - &one))
+        };
+        assert_eq!(
+            div_pos_doubleword_overflow(a, b, c),
+            expected,
+            "div_pos_doubleword_overflow({a}, {b}, {c})"
+        );
+        if a >= c {
+            assert_eq!(
+                BigUint::from(expected) + &one,
+                &quotient >> 64u32,
+                "high word of ((v + 1) * 2^64 + w) div (d + 1) for ({a}, {b}, {c})"
+            );
+        }
+
+        // Square root of (v + 1) * 2^64 + w; for v = max the root 2^64 has low word 0.
+        let root = ((&ba + &one) * &base + &bb).sqrt();
+        assert_eq!(sqrt_pos_doubleword(a, b), low(&root), "sqrt_pos_doubleword({a}, {b})");
+        if a < MAX {
+            assert!(root < base, "the root fits in a word for v < max");
+        }
+    }
+
+    #[test]
+    fn test_bijective_digit_operations_on_boundary_values() {
+        for a in BOUNDARY {
+            for b in BOUNDARY {
+                for c in BOUNDARY {
+                    check_bijective_digit_operations(a, b, c);
+                }
+            }
+        }
+        // A few values written out by hand.
+        assert_eq!(times_bij_word(0, 0, 0), 0);
+        assert_eq!(times_bij_word(1, 3, 2), 7);
+        assert_eq!(mod_pos_word(17, 4), 2);
+        assert_eq!(div_pos_word(17, 4), 3);
+        assert_eq!(div_pos_word(17, MAX), 0);
+        assert_eq!(times_digits_word(2, 3), 11);
+        assert_eq!(times_digits_overflow_word(MAX, MAX), MAX);
+        assert_eq!(div_pos_doubleword_overflow(0, 5, 1), MAX);
+        assert_eq!(sqrt_pos_doubleword(MAX, 7), 0);
+        assert_eq!(sqrt_pos_doubleword(3, 0), 1u64 << 33);
+    }
+
+    #[test]
+    #[cfg_attr(miri, ignore)] // Test is too slow under miri
+    fn test_random_bijective_digit_operations_match_biguint() {
+        random_test(10_000, |rng| {
+            let mut pick = || {
+                if rng.random_bool(0.25) {
+                    BOUNDARY[rng.random_range(0..BOUNDARY.len())]
+                } else {
+                    rng.random::<u64>()
+                }
+            };
+            let (a, b, c) = (pick(), pick(), pick());
+            check_bijective_digit_operations(a, b, c);
+        });
     }
 
     /// Builds `d0 * 2^(64*(n-1)) + ... + d_{n-1}` from most-significant-first digits.

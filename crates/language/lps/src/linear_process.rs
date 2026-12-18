@@ -11,6 +11,7 @@ use merc_data::collect_variables;
 use merc_data::is_bool_literal;
 use merc_lowering::Pretty;
 use merc_lowering::PrettyDataSpecification;
+use merc_lowering::RaiseContext;
 use merc_lowering::raise_data_expression;
 use merc_lowering::raise_sort;
 use merc_syntax::DataExprKind;
@@ -349,7 +350,7 @@ struct Unit<'a>(&'a DataExpression);
 
 impl fmt::Display for Unit<'_> {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        let expr = raise_data_expression(self.0);
+        let expr = raise_data_expression(self.0, &RaiseContext::default());
         let unit = matches!(expr.node.fixity(), Fixity::Primary | Fixity::Postfix(_))
             && !matches!(expr.node, DataExprKind::Whr { .. });
         if unit {

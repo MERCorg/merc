@@ -22,6 +22,8 @@ merc_typecheck = { workspace = true, features = ["internal"] }
 merc_utilities.workspace = true
 
 [dev-dependencies]
+merc_sabre.workspace = true
+rand.workspace = true
 test-case.workspace = true
 
 [lints]

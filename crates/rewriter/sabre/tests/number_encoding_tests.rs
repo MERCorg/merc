@@ -203,7 +203,7 @@ fn test_normal_forms_use_the_selected_representation() {
     );
     assert_eq!(
         rewrite("2 + 2", "Nat", NumberEncoding::MachineWord),
-        "@most_significant_digitNat(4)"
+        "@most_significant_digit_nat(4)"
     );
 
     // sqrt(17) == 4 in both, still in each encoding's own representation.
@@ -213,19 +213,34 @@ fn test_normal_forms_use_the_selected_representation() {
     );
     assert_eq!(
         rewrite("sqrt(17)", "Nat", NumberEncoding::MachineWord),
-        "@most_significant_digitNat(4)"
+        "@most_significant_digit_nat(4)"
     );
 }
 
-/// A value larger than one machine word is a two-digit chain whose digits are
-/// the base-2^64 decomposition.
+/// A value of at least 2^64 is a two-digit term: a `Nat` is `@concat_digit_nat(p, w)`,
+/// denoting `2^64 * p + w` with `p` a `Pos`, and a `Pos` is `@concat_digit_pos(p, w)`, denoting
+/// `2^64 * p + w + 1`, in bijective base 2^64.
 #[test]
 #[cfg_attr(miri, ignore)] // Test is too slow under miri
 fn test_multi_digit_normal_form() {
-    // 2^64 + 5 == 1 * 2^64 + 5. The literal lowers through `Pos2Nat`, which the
-    // `nat64.mcrl2` equations push into the chain, leaving a pure `Nat` chain.
+    // 2^64 + 5 == 2^64 * 1 + 5 as a Nat; the Pos 1 is the bijective digit 0.
     assert_eq!(
         rewrite("18446744073709551621", "Nat", NumberEncoding::MachineWord),
-        "@concat_digit(@most_significant_digitNat(1), 5)"
+        "@concat_digit_nat(@most_significant_digit_pos(0), 5)"
+    );
+    // The same value as a Pos is 2^64 * 1 + 4 + 1.
+    assert_eq!(
+        rewrite("18446744073709551621", "Pos", NumberEncoding::MachineWord),
+        "@concat_digit_pos(@most_significant_digit_pos(0), 4)"
+    );
+    // A sum that crosses 2^64 is normalised to the same digit terms. 2^64 = 2^64 * 1 + 0 as a Nat,
+    // and as a Pos it is the single digit 2^64 - 1 + 1.
+    assert_eq!(
+        rewrite("18446744073709551615 + 1", "Nat", NumberEncoding::MachineWord),
+        "@concat_digit_nat(@most_significant_digit_pos(0), 0)"
+    );
+    assert_eq!(
+        rewrite("18446744073709551615 + 1", "Pos", NumberEncoding::MachineWord),
+        "@most_significant_digit_pos(18446744073709551615)"
     );
 }

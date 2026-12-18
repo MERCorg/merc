@@ -62,7 +62,7 @@ fn test_literals_lower_to_the_selected_representation() {
     assert_eq!(lowered_rhs("0", "Nat", NumberEncoding::Binary), "@c0");
     assert_eq!(
         lowered_rhs("0", "Nat", NumberEncoding::MachineWord),
-        "@most_significant_digitNat(0)"
+        "@most_significant_digit_nat(0)"
     );
 
     // A positive literal infers as `Pos`, but a *bare* literal widened to `Nat`
@@ -74,13 +74,23 @@ fn test_literals_lower_to_the_selected_representation() {
     );
     assert_eq!(
         lowered_rhs("5", "Nat", NumberEncoding::MachineWord),
-        "@most_significant_digitNat(5)"
+        "@most_significant_digit_nat(5)"
     );
 
-    // 2^64 is the first literal needing two digits.
+    // 2^64 is the first Nat literal needing two digits; its high part is the Pos 1, whose
+    // bijective digit is 0.
     assert_eq!(
         lowered_rhs("18446744073709551616", "Nat", NumberEncoding::MachineWord),
-        "@concat_digit(@most_significant_digitNat(1), 0)"
+        "@concat_digit_nat(@most_significant_digit_pos(0), 0)"
+    );
+    // 2^64 is still a single bijective digit as a Pos, and 2^64 + 1 is the first with two.
+    assert_eq!(
+        lowered_rhs("18446744073709551616", "Pos", NumberEncoding::MachineWord),
+        "@most_significant_digit_pos(18446744073709551615)"
+    );
+    assert_eq!(
+        lowered_rhs("18446744073709551617", "Pos", NumberEncoding::MachineWord),
+        "@concat_digit_pos(@most_significant_digit_pos(0), 0)"
     );
 }
 
@@ -95,6 +105,6 @@ fn test_pos_to_nat_coercion_follows_the_encoding() {
     );
     assert_eq!(
         lowered_rhs("1 + 1", "Nat", NumberEncoding::MachineWord),
-        "Pos2Nat(+(@most_significant_digit(1), @most_significant_digit(1)))"
+        "Pos2Nat(+(@most_significant_digit_pos(0), @most_significant_digit_pos(0)))"
     );
 }

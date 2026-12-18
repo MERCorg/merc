@@ -1,7 +1,11 @@
+use std::collections::HashMap;
+use std::hash::BuildHasher;
+
 use merc_aterm::Symb;
 use merc_aterm::Term;
 use merc_utilities::TermTraverse;
 
+use crate::DataExpression;
 use crate::DataExpressionKind;
 use crate::DataExpressionRef;
 use crate::is_data_function_symbol;
@@ -56,8 +60,67 @@ impl<'a> TermTraverse for DataExpressionRef<'a> {
     }
 }
 
+/// Computes a value for `expr` bottom-up: `fold` is called once for every distinct subterm, with
+/// that subterm and the values of its children, in the order in which [TermTraverse] visits them:
+/// the head of an application unless it is a function symbol, followed by its arguments; the body
+/// of a binder; the values of the declarations of a where clause followed by its body.
+///
+/// The values are memoised in `cache`, so a subterm that is shared, within `expr` or with the
+/// terms of earlier calls that used the same cache, is folded only once. This keeps the work
+/// linear in the number of distinct subterms rather than in the size of the tree they unfold to.
+/// The traversal uses an explicit stack, so the depth of `expr` is not limited by the call stack.
+///
+/// # Preconditions
+///
+/// Every value in `cache` was computed by an earlier call with a `fold` that gives the same
+/// results as this one. Clear the cache before using it with another `fold`.
+pub fn fold_data_expr<T, S, F>(
+    expr: &DataExpressionRef<'_>,
+    cache: &mut HashMap<DataExpression, T, S>,
+    mut fold: F,
+) -> T
+where
+    T: Clone,
+    S: BuildHasher,
+    F: FnMut(&DataExpressionRef<'_>, &[T]) -> T,
+{
+    // A post-order traversal: a node is pushed again, marked as expanded, below its children, so
+    // that it is folded once all of them have been.
+    let mut stack = vec![(expr.copy(), false)];
+    let mut children = Vec::new();
+    while let Some((node, expanded)) = stack.pop() {
+        let key = node.protect();
+        if cache.contains_key(&key) {
+            continue;
+        }
+
+        children.clear();
+        node.push_children(node.classify(), (), (), &mut children);
+        if !expanded && !children.is_empty() {
+            stack.push((node, true));
+            stack.extend(children.drain(..).map(|(child, ())| (child, false)));
+            continue;
+        }
+
+        let values: Vec<T> = children
+            .iter()
+            .map(|(child, ())| {
+                cache
+                    .get(&child.protect())
+                    .expect("the children of a node are folded before it")
+                    .clone()
+            })
+            .collect();
+        let value = fold(&node, &values);
+        cache.insert(key, value);
+    }
+
+    cache.get(&expr.protect()).expect("the root is folded last").clone()
+}
+
 #[cfg(test)]
 mod tests {
+    use std::collections::HashMap;
     use std::convert::Infallible;
     use std::ops::ControlFlow;
 
@@ -78,7 +141,60 @@ mod tests {
     use crate::DataWhrDecl;
     use crate::MachineNumber;
     use crate::SortExpression;
+    use crate::fold_data_expr;
     use crate::is_data_function_symbol;
+
+    /// The children of `f(g(a), b)` are folded before it, left to right.
+    #[test]
+    fn test_fold_is_bottom_up_and_left_to_right() {
+        let term = DataExpression::from_string("f(g(a), b)").unwrap();
+        let mut cache = HashMap::new();
+        let printed = fold_data_expr(&term.copy(), &mut cache, |expr, children: &[String]| {
+            match expr.kind() {
+                DataExpressionKind::Application(application) => format!(
+                    "{}[{}]",
+                    application.data_function_symbol().name().value(),
+                    children.join(" ")
+                ),
+                _ => format!("{expr}"),
+            }
+        });
+        assert_eq!(printed, "f[g[a] b]");
+    }
+
+    #[test]
+    fn test_fold_visits_shared_subterms_once() {
+        // `g(a)` occurs twice, but it is one term.
+        let term = DataExpression::from_string("f(g(a), g(a))").unwrap();
+        let mut calls = 0;
+        let mut cache = HashMap::new();
+        let size = fold_data_expr(&term.copy(), &mut cache, |_expr, children: &[usize]| {
+            calls += 1;
+            1 + children.iter().sum::<usize>()
+        });
+        assert_eq!(size, 5, "the value is that of the unfolded tree");
+        assert_eq!(calls, 3, "f(..), g(a) and a are each folded once");
+
+        // A second call with the same cache folds nothing again.
+        fold_data_expr(&term.copy(), &mut cache, |_expr, _children: &[usize]| {
+            panic!("every subterm is cached")
+        });
+    }
+
+    #[test]
+    #[cfg_attr(miri, ignore)] // Test is too slow under miri
+    fn test_fold_handles_deep_terms() {
+        let mut term = DataExpression::from_string("a").unwrap();
+        let f = DataFunctionSymbol::new("f");
+        for _ in 0..100_000 {
+            term = DataApplication::with_args(&f, &[term]).into();
+        }
+        let mut cache = HashMap::new();
+        let depth = fold_data_expr(&term.copy(), &mut cache, |_expr, children: &[usize]| {
+            children.first().map_or(0, |depth| depth + 1)
+        });
+        assert_eq!(depth, 100_000);
+    }
 
     #[test]
     fn test_visit_order_is_top_down() {

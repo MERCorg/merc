@@ -75,8 +75,8 @@ merc_syntax = { path = "../../crates/language/syntax" }
 
 oxidd = { version = "0.13", features = ["multi-threading"] }
 
-# [patch."https://github.com/MERCorg/mCRL2-sys"]
-# mcrl2-sys = { path = "crates/mCRL2-sys" }
+[patch."https://github.com/MERCorg/mCRL2-sys"]
+mcrl2-sys = { path = "crates/mCRL2-sys" }
 
 # Use a fork of oxidd until the saturation branch is integrated.
 [patch.crates-io]

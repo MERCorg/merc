@@ -9,6 +9,8 @@ use merc_data::DataAbstraction;
 use merc_data::DataApplication;
 use merc_data::DataEquation;
 use merc_data::DataExpression;
+use merc_data::DataExpressionKind;
+use merc_data::DataExpressionRef;
 use merc_data::DataFunctionSymbol;
 use merc_data::DataVariable;
 use merc_data::DataWhereClause;
@@ -101,17 +103,25 @@ fn numeric_coerce(mut term: DataExpression, from: Sort, to: Sort, encoding: Numb
 ///
 /// Each step applies a constructor rather than a conversion mapping, so `Pos`
 /// to `Real` becomes `@cReal(@cInt(@cNat(x)), @c1)`. The exception is `Pos` to
-/// `Nat` in the machine-word encoding, which has no such constructor and uses
-/// the `Pos2Nat` mapping.
+/// `Nat` in the machine-word encoding, which has no such constructor: a `Pos`
+/// constant becomes the `Nat` constant with the same value, and any other term
+/// is wrapped in the `Pos2Nat` mapping. This is what mCRL2's type checker does
+/// (`sort_nat::transform_positive_number_to_nat`).
 fn widen_one_step(term: DataExpression, from: Sort, encoding: NumberEncoding) -> (DataExpression, Sort) {
     match from {
-        Sort::Pos => {
-            let convert = match encoding {
-                NumberEncoding::Binary => system_symbols::c_nat(),
-                NumberEncoding::MachineWord => system_symbols::pos2nat(),
-            };
-            (DataApplication::with_args(&convert, &[term]).into(), Sort::Nat)
-        }
+        Sort::Pos => match encoding {
+            NumberEncoding::Binary => (
+                DataApplication::with_args(&system_symbols::c_nat(), &[term]).into(),
+                Sort::Nat,
+            ),
+            NumberEncoding::MachineWord => match pos_constant_words(&term) {
+                Some(words) => (nat_literal_machine_word(&words), Sort::Nat),
+                None => (
+                    DataApplication::with_args(&system_symbols::pos2nat(), &[term]).into(),
+                    Sort::Nat,
+                ),
+            },
+        },
         Sort::Nat => (
             DataApplication::with_args(&system_symbols::c_int(), &[term]).into(),
             Sort::Int,
@@ -216,38 +226,137 @@ fn decimal_words_lsb_first(decimal: &str) -> Vec<u64> {
     words
 }
 
-/// Folds the base-`2^64` digits of `decimal` into a digit chain, starting from
-/// `leading` applied to the most significant digit and wrapping each
-/// successively less significant digit in `concat`, an `@concat_digit`
-/// overload, which denotes `2^64 * p + w`.
-fn digit_chain_literal(decimal: &str, leading: DataFunctionSymbol, concat: DataFunctionSymbol) -> DataExpression {
-    let words = decimal_words_lsb_first(decimal);
+/// The digits of a positive number in bijective base `2^64`, least-significant first, where the
+/// word `d` stands for the digit `d + 1`. The number is given by its plain base-`2^64` words
+/// `words`, least-significant first, as [decimal_words_lsb_first] returns them.
+///
+/// Requires that the number is positive. Every positive `n` is `2^64 * q + d + 1` for exactly one
+/// word `d` and `q >= 0`, with `d = (n - 1) mod 2^64` and `q = (n - 1) div 2^64`; the digits are
+/// found by repeating this until `q = 0`.
+fn pos_digits_lsb_first(mut words: Vec<u64>) -> Vec<u64> {
+    words.reverse(); // Most-significant first, so that dividing by 2^64 pops the last word.
+    let mut digits = Vec::with_capacity(words.len());
+    while words.iter().any(|&word| word != 0) {
+        // n - 1, in place: the borrow runs through the trailing zero words.
+        for word in words.iter_mut().rev() {
+            let (decremented, borrow) = word.overflowing_sub(1);
+            *word = decremented;
+            if !borrow {
+                break;
+            }
+        }
+        digits.push(words.pop().expect("a positive number has at least one word"));
+    }
+    debug_assert!(!digits.is_empty(), "a positive number has at least one digit");
+    digits
+}
 
-    let mut digits = words.iter().rev();
-    let most = *digits.next().expect("there is always at least one digit");
-    let mut term: DataExpression = DataApplication::with_args(&leading, &[MachineNumber::new(most)]).into();
-    for &word in digits {
-        term = DataApplication::with_args(&concat, &[term, MachineNumber::new(word).into()]).into();
+/// The digit term of the positive number with the plain base-`2^64` words `words`, least
+/// significant first: [system_symbols::MOST_SIGNIFICANT_DIGIT_POS] of the leading bijective digit, with each less significant digit
+/// added by [system_symbols::CONCAT_DIGIT_POS].
+fn pos_literal_machine_word(words: &[u64]) -> DataExpression {
+    let digits = pos_digits_lsb_first(words.to_vec());
+    let concat = system_symbols::concat_digit_pos();
+
+    let mut digits = digits.iter().rev();
+    let most = *digits.next().expect("a positive number has at least one digit");
+    let mut term: DataExpression = DataApplication::with_args(
+        &system_symbols::most_significant_digit_pos(),
+        &[MachineNumber::new(most)],
+    )
+    .into();
+    for &digit in digits {
+        term = DataApplication::with_args(&concat, &[term, MachineNumber::new(digit).into()]).into();
     }
     term
+}
+
+/// The digit term of the natural number with the plain base-`2^64` words `words`, least
+/// significant first: [system_symbols::MOST_SIGNIFICANT_DIGIT_NAT] of the word below `2^64`, and otherwise [system_symbols::CONCAT_DIGIT_NAT] of the `Pos` term of
+/// the higher words and the lowest word.
+fn nat_literal_machine_word(words: &[u64]) -> DataExpression {
+    let significant = words.len() - words.iter().rev().take_while(|&&word| word == 0).count();
+    match &words[..significant.max(1)] {
+        [word] => DataApplication::with_args(
+            &system_symbols::most_significant_digit_nat(),
+            &[MachineNumber::new(*word)],
+        )
+        .into(),
+        [lowest, higher @ ..] => DataApplication::with_args(
+            &system_symbols::concat_digit_nat(),
+            &[pos_literal_machine_word(higher), MachineNumber::new(*lowest).into()],
+        )
+        .into(),
+        [] => unreachable!("a number has at least one word"),
+    }
+}
+
+/// The plain base-`2^64` words, least-significant first, of `term` when it is the digit term of a
+/// `Pos` constant in the machine-word encoding, and `None` otherwise.
+fn pos_constant_words(term: &DataExpression) -> Option<Vec<u64>> {
+    // Walk the chain from the least significant digit to the most significant one.
+    let mut digits = Vec::new();
+    let mut current = term.clone();
+    loop {
+        let DataExpressionKind::Application(_) = current.kind() else {
+            return None;
+        };
+        let DataExpressionKind::FunctionSymbol(symbol) = current.data_head().kind() else {
+            return None;
+        };
+        let arguments: Vec<DataExpressionRef> = current.data_arguments().collect();
+        let next = match (symbol.name().value(), arguments.as_slice()) {
+            (system_symbols::MOST_SIGNIFICANT_DIGIT_POS, [word]) => {
+                let DataExpressionKind::MachineNumber(word) = word.kind() else {
+                    return None;
+                };
+                digits.push(word.value());
+                break;
+            }
+            (system_symbols::CONCAT_DIGIT_POS, [rest, word]) => {
+                let DataExpressionKind::MachineNumber(word) = word.kind() else {
+                    return None;
+                };
+                digits.push(word.value());
+                rest.protect()
+            }
+            _ => return None,
+        };
+        current = next;
+    }
+
+    // n = 2^64 * n + d + 1 for each digit d, from the most significant one.
+    let mut words: Vec<u64> = Vec::with_capacity(digits.len() + 1);
+    for &digit in digits.iter().rev() {
+        words.insert(0, 0);
+        let mut carry = digit as u128 + 1;
+        for word in words.iter_mut() {
+            if carry == 0 {
+                break;
+            }
+            let sum = *word as u128 + carry;
+            *word = sum as u64;
+            carry = sum >> MACHINEWORD_BITS;
+        }
+        if carry != 0 {
+            words.push(carry as u64);
+        }
+    }
+    Some(words)
 }
 
 /// Builds the `Pos` term for a positive decimal literal.
 fn pos_literal(decimal: &str, encoding: NumberEncoding) -> DataExpression {
     match encoding {
         NumberEncoding::Binary => pos_literal_binary(&decimal_bits_lsb_first(decimal)),
-        NumberEncoding::MachineWord => digit_chain_literal(
-            decimal,
-            system_symbols::most_significant_digit(),
-            system_symbols::concat_digit_pos(),
-        ),
+        NumberEncoding::MachineWord => pos_literal_machine_word(&decimal_words_lsb_first(decimal)),
     }
 }
 
 /// Builds the `Nat` term for a decimal literal. In the binary encoding this is
 /// `@c0` for zero and otherwise `@cNat` wrapping the `Pos` term; in the
-/// machine-word encoding it is a digit chain, with zero represented as the
-/// single digit `@most_significant_digitNat(0)` rather than `@c0`.
+/// machine-word encoding it is the digit term of [nat_literal_machine_word], with
+/// zero represented as [system_symbols::MOST_SIGNIFICANT_DIGIT_NAT] of the word 0.
 fn nat_literal(decimal: &str, encoding: NumberEncoding) -> DataExpression {
     match encoding {
         NumberEncoding::Binary => {
@@ -258,11 +367,7 @@ fn nat_literal(decimal: &str, encoding: NumberEncoding) -> DataExpression {
                 DataApplication::with_args(&system_symbols::c_nat(), &[pos_literal_binary(&bits)]).into()
             }
         }
-        NumberEncoding::MachineWord => digit_chain_literal(
-            decimal,
-            system_symbols::most_significant_digit_nat(),
-            system_symbols::concat_digit_nat(),
-        ),
+        NumberEncoding::MachineWord => nat_literal_machine_word(&decimal_words_lsb_first(decimal)),
     }
 }
 
@@ -284,8 +389,26 @@ fn real_literal(decimal: &str, encoding: NumberEncoding) -> DataExpression {
 
 /// Builds the term of sort `sort` that denotes the decimal literal `decimal`.
 ///
-/// Requires that `decimal` denotes a value of `sort`, so it is not `0` when
-/// `sort` is `Pos`.
+/// # Preconditions
+///
+/// `decimal` is a decimal numeral of a value of `sort`, so it is not `0` when `sort` is `Pos`.
+///
+/// # Postconditions
+///
+/// In the machine-word encoding, with `N = 2^64` and `n` the value of `decimal`, the result is
+/// the unique digit term of `n` in the specifications `pos64.mcrl2` and `nat64.mcrl2`, which is
+/// a normal form:
+///
+/// - `Pos`: [system_symbols::MOST_SIGNIFICANT_DIGIT_POS] of the word `n - 1` for `n <= N`, and otherwise [system_symbols::CONCAT_DIGIT_POS] of the `Pos` term of
+///   `(n - 1) div N` and the word `(n - 1) mod N`;
+/// - `Nat`: [system_symbols::MOST_SIGNIFICANT_DIGIT_NAT] of the word `n` for `n < N`, and otherwise [system_symbols::CONCAT_DIGIT_NAT] of the `Pos` term of `n div N`
+///   and the word `n mod N`;
+/// - `Int`: [system_symbols::C_INT] of the `Nat` term; `Real`: [system_symbols::C_REAL] of the
+///   `Int` term and the `Pos` term of 1.
+///
+/// This is the term that mCRL2 builds for the same value (`sort_pos::pos` and `sort_nat::nat`).
+/// In the binary encoding the result is the [system_symbols::C1]/[system_symbols::C_DUB] chain of
+/// mCRL2's Appendix B.
 pub(crate) fn lower_number_literal(decimal: &str, sort: Sort, encoding: NumberEncoding) -> DataExpression {
     match sort {
         Sort::Pos => pos_literal(decimal, encoding),
@@ -476,7 +599,7 @@ impl Lowering<'_> {
     ///
     /// A number literal is rebuilt at `to` instead of wrapped, as the mCRL2 type checker does. In
     /// the binary encoding both give the same term; in the machine-word encoding wrapping would
-    /// give `Pos2Nat` around a `Pos` digit chain instead of a `Nat` digit chain.
+    /// give [system_symbols::POS2NAT] around a `Pos` digit chain instead of a `Nat` digit chain.
     fn coerce(
         &self,
         id: ExprId,
@@ -1011,6 +1134,8 @@ mod tests {
     use merc_typecheck::internal::equation_typing;
 
     use super::DataExpression;
+    use super::DataSortExpression;
+    use super::DataVariable;
     use super::LoweredEquation;
     use super::decimal_bits_lsb_first;
     use super::lower_equation;
@@ -1105,17 +1230,38 @@ mod tests {
         );
 
         let word = NumberEncoding::MachineWord;
-        assert_eq!(literal("1", word), "@most_significant_digit(1)");
-        assert_eq!(literal("255", word), "@most_significant_digit(255)");
-        // Two and three digits, most significant innermost.
-        assert_eq!(
-            literal(TWO_POW_64, word),
-            "@concat_digit(@most_significant_digit(1), 0)"
-        );
-        assert_eq!(
-            literal(TWO_POW_128, word),
-            "@concat_digit(@concat_digit(@most_significant_digit(1), 0), 0)"
-        );
+        // In bijective base 2^64 the word w stands for the digit w + 1.
+        let expected = [
+            ("1", "@most_significant_digit_pos(0)"),
+            ("255", "@most_significant_digit_pos(254)"),
+            (N_MINUS_1, "@most_significant_digit_pos(18446744073709551614)"),
+            (N, "@most_significant_digit_pos(18446744073709551615)"),
+            // N + 1 = N * 1 + 0 + 1.
+            (N_PLUS_1, "@concat_digit_pos(@most_significant_digit_pos(0), 0)"),
+            // 2N = N * 1 + (N - 1) + 1.
+            (
+                TWO_N,
+                "@concat_digit_pos(@most_significant_digit_pos(0), 18446744073709551615)",
+            ),
+            // N^2 = N * (N - 1) + (N - 1) + 1.
+            (
+                N_SQUARED,
+                "@concat_digit_pos(@most_significant_digit_pos(18446744073709551614), 18446744073709551615)",
+            ),
+            // N^2 + N = N * N + (N - 1) + 1.
+            (
+                N_SQUARED_PLUS_N,
+                "@concat_digit_pos(@most_significant_digit_pos(18446744073709551615), 18446744073709551615)",
+            ),
+            // N^2 + N + 1 = N * (N + 1) + 0 + 1, three digits.
+            (
+                N_SQUARED_PLUS_N_PLUS_1,
+                "@concat_digit_pos(@concat_digit_pos(@most_significant_digit_pos(0), 0), 0)",
+            ),
+        ];
+        for (decimal, term) in expected {
+            assert_eq!(literal(decimal, word), term, "{decimal}");
+        }
     }
 
     #[test]
@@ -1135,34 +1281,61 @@ mod tests {
                     lower_number_literal("0042", sort, encoding),
                     lower_number_literal("42", sort, encoding)
                 );
+                assert_eq!(
+                    lower_number_literal("000018446744073709551616", sort, encoding),
+                    lower_number_literal(N, sort, encoding)
+                );
             }
         }
         let equation = lower("map n: Nat; eqn n = 00;").expect("00 is a Nat literal");
         assert_eq!(equation.rhs.to_string(), "@c0");
     }
 
-    /// `2^64` and `2^128`, the first values needing two and three machine words.
-    const TWO_POW_64: &str = "18446744073709551616";
-
-    const TWO_POW_128: &str = "340282366920938463463374607431768211456";
+    /// Values around N = 2^64 and N^2 = 2^128, where the number of digits changes.
+    const N_MINUS_1: &str = "18446744073709551615";
+    const N: &str = "18446744073709551616";
+    const N_PLUS_1: &str = "18446744073709551617";
+    const TWO_N: &str = "36893488147419103232";
+    const N_SQUARED: &str = "340282366920938463463374607431768211456";
+    const N_SQUARED_PLUS_N: &str = "340282366920938463481821351505477763072";
+    const N_SQUARED_PLUS_N_PLUS_1: &str = "340282366920938463481821351505477763073";
 
     #[test]
     #[cfg_attr(miri, ignore)] // Test is too slow under miri
     fn test_nat_literals_machine_word() {
         let e = NumberEncoding::MachineWord;
-        // Zero is a single zero digit, not `@c0` as in the binary encoding.
-        assert_eq!(
-            lower_number_literal("0", Sort::Nat, e).to_string(),
-            "@most_significant_digitNat(0)"
-        );
-        assert_eq!(
-            lower_number_literal("42", Sort::Nat, e).to_string(),
-            "@most_significant_digitNat(42)"
-        );
-        assert_eq!(
-            lower_number_literal(TWO_POW_64, Sort::Nat, e).to_string(),
-            "@concat_digit(@most_significant_digitNat(1), 0)"
-        );
+        let expected = [
+            // Zero is a single zero digit, not `@c0` as in the binary encoding.
+            ("0", "@most_significant_digit_nat(0)"),
+            ("1", "@most_significant_digit_nat(1)"),
+            ("42", "@most_significant_digit_nat(42)"),
+            (N_MINUS_1, "@most_significant_digit_nat(18446744073709551615)"),
+            // N = N * 1 + 0, with the high part the Pos term of 1.
+            (N, "@concat_digit_nat(@most_significant_digit_pos(0), 0)"),
+            (N_PLUS_1, "@concat_digit_nat(@most_significant_digit_pos(0), 1)"),
+            (TWO_N, "@concat_digit_nat(@most_significant_digit_pos(1), 0)"),
+            // N^2 = N * N + 0.
+            (
+                N_SQUARED,
+                "@concat_digit_nat(@most_significant_digit_pos(18446744073709551615), 0)",
+            ),
+            // N^2 + N = N * (N + 1) + 0.
+            (
+                N_SQUARED_PLUS_N,
+                "@concat_digit_nat(@concat_digit_pos(@most_significant_digit_pos(0), 0), 0)",
+            ),
+            (
+                N_SQUARED_PLUS_N_PLUS_1,
+                "@concat_digit_nat(@concat_digit_pos(@most_significant_digit_pos(0), 0), 1)",
+            ),
+        ];
+        for (decimal, term) in expected {
+            assert_eq!(
+                lower_number_literal(decimal, Sort::Nat, e).to_string(),
+                term,
+                "{decimal}"
+            );
+        }
     }
 
     #[test]
@@ -1173,31 +1346,52 @@ mod tests {
         // `Nat`/`Pos` payload changes.
         assert_eq!(
             lower_number_literal("0", Sort::Int, e).to_string(),
-            "@cInt(@most_significant_digitNat(0))"
+            "@cInt(@most_significant_digit_nat(0))"
         );
         assert_eq!(
             lower_number_literal("7", Sort::Int, e).to_string(),
-            "@cInt(@most_significant_digitNat(7))"
+            "@cInt(@most_significant_digit_nat(7))"
+        );
+        assert_eq!(
+            lower_number_literal(N, Sort::Int, e).to_string(),
+            "@cInt(@concat_digit_nat(@most_significant_digit_pos(0), 0))"
         );
         assert_eq!(
             lower_number_literal("1", Sort::Real, e).to_string(),
-            "@cReal(@cInt(@most_significant_digitNat(1)), @most_significant_digit(1))"
+            "@cReal(@cInt(@most_significant_digit_nat(1)), @most_significant_digit_pos(0))"
         );
     }
 
     #[test]
     #[cfg_attr(miri, ignore)] // Test is too slow under miri
     fn test_pos_to_nat_coercion_differs_per_encoding() {
-        // The binary encoding embeds `Pos` into `Nat` with the `@cNat`
-        // constructor; the machine-word `Nat` has no such constructor, so it
-        // uses the `Pos2Nat` mapping instead.
+        // The binary encoding embeds `Pos` into `Nat` with the `@cNat` constructor.
         let pos: DataExpression = lower_number_literal("1", Sort::Pos, NumberEncoding::Binary);
         let widened = numeric_coerce(pos, Sort::Pos, Sort::Nat, NumberEncoding::Binary);
         assert_eq!(widened.to_string(), "@cNat(@c1)");
 
-        let pos = lower_number_literal("1", Sort::Pos, NumberEncoding::MachineWord);
-        let widened = numeric_coerce(pos, Sort::Pos, Sort::Nat, NumberEncoding::MachineWord);
-        assert_eq!(widened.to_string(), "Pos2Nat(@most_significant_digit(1))");
+        // The machine-word `Nat` has no such constructor: a `Pos` constant becomes the `Nat`
+        // constant of the same value, as in mCRL2's type checker.
+        let word = NumberEncoding::MachineWord;
+        for decimal in ["1", N_MINUS_1, N, N_PLUS_1, TWO_N, N_SQUARED, N_SQUARED_PLUS_N_PLUS_1] {
+            let pos = lower_number_literal(decimal, Sort::Pos, word);
+            assert_eq!(
+                numeric_coerce(pos, Sort::Pos, Sort::Nat, word),
+                lower_number_literal(decimal, Sort::Nat, word),
+                "{decimal}"
+            );
+            let pos = lower_number_literal(decimal, Sort::Pos, word);
+            assert_eq!(
+                numeric_coerce(pos, Sort::Pos, Sort::Real, word),
+                lower_number_literal(decimal, Sort::Real, word),
+                "{decimal}"
+            );
+        }
+
+        // Any other `Pos` term is wrapped in the `Pos2Nat` mapping.
+        let variable: DataExpression = DataVariable::with_sort("p", DataSortExpression::pos().copy()).into();
+        let widened = numeric_coerce(variable, Sort::Pos, Sort::Nat, word);
+        assert_eq!(widened.to_string(), "Pos2Nat(p)");
     }
 
     /// The `@cDub` function symbol carries its own function sort `Bool # Pos -> Pos`.

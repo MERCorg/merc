@@ -1436,9 +1436,11 @@ dependencies = [
  "merc_aterm",
  "merc_data",
  "merc_number",
+ "merc_sabre",
  "merc_syntax",
  "merc_typecheck",
  "merc_utilities",
+ "rand",
  "test-case",
 ]
 
