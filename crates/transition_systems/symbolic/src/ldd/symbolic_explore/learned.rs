@@ -51,13 +51,12 @@ struct GroupState<B: LddBackend> {
 }
 
 impl<'a, B: LddBackend, T: GroupLearner<B>> LearnedRelations<'a, B, T> {
-    /// Starts from the relations of the groups of `lts`, learning with `learner` if there is one.
+    /// Starts from the relations of the groups of `lts`, learning with
+    /// `learner` if there is one.
     ///
-    /// When `cached` is set, a group remembers the projections of the states it has already learned
-    /// from (its *domain*) and only learns the successors of the projections it has not seen before.
-    /// Since the relation is projected on the read parameters, a state whose read projection is
-    /// already in the domain cannot contribute a transition that is not in the relation yet, so this
-    /// does not change the learned relation; it only trades memory for enumeration work.
+    /// When `cached` is set, a group remembers the projections of the states it
+    /// has already learned from (its *domain*) and only learns the successors
+    /// of the projections it has not seen before.
     pub fn new<L: SymbolicLPS<Backend = B>>(
         storage: &B,
         lts: &L,
