@@ -119,7 +119,7 @@ fn test_machine_word_encoding_is_used_for_literals() {
     // term it produces is compatible with the rules lowered alongside it.
     assert_eq!(
         lower_with("map f: Bool;", "1 + 1", NumberEncoding::MachineWord),
-        "+(@most_significant_digit(1), @most_significant_digit(1))"
+        "+(@most_significant_digit_pos(0), @most_significant_digit_pos(0))"
     );
 }
 

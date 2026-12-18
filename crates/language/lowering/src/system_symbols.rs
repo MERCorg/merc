@@ -23,15 +23,18 @@ pub const C_REAL: &str = "@cReal";
 /// `Pos2Nat: Pos -> Nat`, embeds a `Pos` into `Nat` in the machine-word encoding, which has no
 /// `@cNat` constructor (`nat64.mcrl2`).
 pub const POS2NAT: &str = "Pos2Nat";
-/// `@most_significant_digit: @word -> Pos`, the leading digit of a `Pos` digit chain
-/// (`pos64.mcrl2`).
-pub const MOST_SIGNIFICANT_DIGIT: &str = "@most_significant_digit";
-/// `@most_significant_digitNat: @word -> Nat`, the leading digit of a `Nat` digit chain
-/// (`nat64.mcrl2`).
-pub const MOST_SIGNIFICANT_DIGIT_NAT: &str = "@most_significant_digitNat";
-/// `@concat_digit: Pos # @word -> Pos` and `@concat_digit: Nat # @word -> Nat`, where
-/// `@concat_digit(p, w)` denotes `2^64 * p + w` (`pos64.mcrl2`, `nat64.mcrl2`).
-pub const CONCAT_DIGIT: &str = "@concat_digit";
+/// `@most_significant_digit_pos: @word -> Pos`, where `@most_significant_digit_pos(w)` denotes
+/// `w + 1`: the leading digit of a `Pos` in bijective base 2^64 (`pos64.mcrl2`).
+pub const MOST_SIGNIFICANT_DIGIT_POS: &str = "@most_significant_digit_pos";
+/// `@most_significant_digit_nat: @word -> Nat`, where `@most_significant_digit_nat(w)` denotes `w`:
+/// a `Nat` below 2^64 (`nat64.mcrl2`).
+pub const MOST_SIGNIFICANT_DIGIT_NAT: &str = "@most_significant_digit_nat";
+/// `@concat_digit_pos: Pos # @word -> Pos`, where `@concat_digit_pos(p, w)` denotes
+/// `2^64 * p + w + 1` (`pos64.mcrl2`).
+pub const CONCAT_DIGIT_POS: &str = "@concat_digit_pos";
+/// `@concat_digit_nat: Pos # @word -> Nat`, where `@concat_digit_nat(p, w)` denotes `2^64 * p + w`:
+/// a `Nat` of at least 2^64, whose high part is a `Pos` (`nat64.mcrl2`).
+pub const CONCAT_DIGIT_NAT: &str = "@concat_digit_nat";
 
 /// `[]: List(S)`, the empty list (`list.mcrl2`, `list64.mcrl2`).
 pub const EMPTY_LIST: &str = "[]";
@@ -67,7 +70,7 @@ struct SystemSymbols {
     c_int: ManuallyDrop<DataFunctionSymbol>,
     c_real: ManuallyDrop<DataFunctionSymbol>,
     pos2nat: ManuallyDrop<DataFunctionSymbol>,
-    most_significant_digit: ManuallyDrop<DataFunctionSymbol>,
+    most_significant_digit_pos: ManuallyDrop<DataFunctionSymbol>,
     most_significant_digit_nat: ManuallyDrop<DataFunctionSymbol>,
     concat_digit_pos: ManuallyDrop<DataFunctionSymbol>,
     concat_digit_nat: ManuallyDrop<DataFunctionSymbol>,
@@ -98,10 +101,10 @@ impl SystemSymbols {
             c_int: symbol(C_INT, std::slice::from_ref(&nat), &int),
             c_real: symbol(C_REAL, &[int, pos.clone()], &real),
             pos2nat: symbol(POS2NAT, std::slice::from_ref(&pos), &nat),
-            most_significant_digit: symbol(MOST_SIGNIFICANT_DIGIT, std::slice::from_ref(&word), &pos),
+            most_significant_digit_pos: symbol(MOST_SIGNIFICANT_DIGIT_POS, std::slice::from_ref(&word), &pos),
             most_significant_digit_nat: symbol(MOST_SIGNIFICANT_DIGIT_NAT, std::slice::from_ref(&word), &nat),
-            concat_digit_pos: symbol(CONCAT_DIGIT, &[pos.clone(), word.clone()], &pos),
-            concat_digit_nat: symbol(CONCAT_DIGIT, &[nat.clone(), word], &nat),
+            concat_digit_pos: symbol(CONCAT_DIGIT_POS, &[pos.clone(), word.clone()], &pos),
+            concat_digit_nat: symbol(CONCAT_DIGIT_NAT, &[pos.clone(), word], &nat),
         }
     }
 }
@@ -153,9 +156,9 @@ pub fn pos2nat() -> DataFunctionSymbol {
     cached(|s| &s.pos2nat)
 }
 
-/// See [MOST_SIGNIFICANT_DIGIT].
-pub fn most_significant_digit() -> DataFunctionSymbol {
-    cached(|s| &s.most_significant_digit)
+/// See [MOST_SIGNIFICANT_DIGIT_POS].
+pub fn most_significant_digit_pos() -> DataFunctionSymbol {
+    cached(|s| &s.most_significant_digit_pos)
 }
 
 /// See [MOST_SIGNIFICANT_DIGIT_NAT].
@@ -163,12 +166,12 @@ pub fn most_significant_digit_nat() -> DataFunctionSymbol {
     cached(|s| &s.most_significant_digit_nat)
 }
 
-/// The `Pos` overload of [CONCAT_DIGIT].
+/// See [CONCAT_DIGIT_POS].
 pub fn concat_digit_pos() -> DataFunctionSymbol {
     cached(|s| &s.concat_digit_pos)
 }
 
-/// The `Nat` overload of [CONCAT_DIGIT].
+/// See [CONCAT_DIGIT_NAT].
 pub fn concat_digit_nat() -> DataFunctionSymbol {
     cached(|s| &s.concat_digit_nat)
 }
@@ -265,8 +268,8 @@ mod tests {
     use super::false_function;
     use super::fbag_cinsert;
     use super::fset_insert;
-    use super::most_significant_digit;
     use super::most_significant_digit_nat;
+    use super::most_significant_digit_pos;
     use super::pos2nat;
     use super::set_constructor;
     use super::zero_function;
@@ -315,7 +318,7 @@ mod tests {
         assert_declared(c_neg(), &[spec!(INT), spec!(INT64)]);
         assert_declared(c_real(), &[spec!(REAL), spec!(REAL64)]);
         assert_declared(pos2nat(), &[spec!(NAT), spec!(NAT64)]);
-        assert_declared(most_significant_digit(), &[spec!(POS64)]);
+        assert_declared(most_significant_digit_pos(), &[spec!(POS64)]);
         assert_declared(most_significant_digit_nat(), &[spec!(NAT64)]);
         assert_declared(concat_digit_pos(), &[spec!(POS64)]);
         assert_declared(concat_digit_nat(), &[spec!(NAT64)]);

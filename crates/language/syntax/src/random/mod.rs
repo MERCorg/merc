@@ -1,3 +1,4 @@
+pub mod random_boolean_pbes;
 pub mod random_data_expression;
 pub mod random_data_specification;
 pub mod random_lps;

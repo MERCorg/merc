@@ -80,3 +80,4 @@ pub use undefined::is_undefined_real;
 pub use undefined::is_undefined_real_ref;
 pub use undefined::no_value;
 pub use undefined::undefined_real;
+pub use visitor::fold_data_expr;

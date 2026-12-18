@@ -52,6 +52,16 @@ pub enum MachineWordOp {
     SqrtQuadruplewordOverflow,
     DivTripleDoubleword,
     ShiftRight,
+    TimesBijWord,
+    TimesBijOverflowWord,
+    ModPosWord,
+    DivPosWord,
+    TimesDigitsWord,
+    TimesDigitsOverflowWord,
+    ModPosDoubleword,
+    DivPosDoubleword,
+    DivPosDoublewordOverflow,
+    SqrtPosDoubleword,
 }
 
 impl MachineWordOp {
@@ -105,6 +115,16 @@ impl MachineWordOp {
             "@sqrt_quadrupleword_overflow" => Self::SqrtQuadruplewordOverflow,
             "@div_triple_doubleword" => Self::DivTripleDoubleword,
             "@shift_right" => Self::ShiftRight,
+            "@times_bij_word" => Self::TimesBijWord,
+            "@times_bij_overflow_word" => Self::TimesBijOverflowWord,
+            "@mod_pos_word" => Self::ModPosWord,
+            "@div_pos_word" => Self::DivPosWord,
+            "@times_digits_word" => Self::TimesDigitsWord,
+            "@times_digits_overflow_word" => Self::TimesDigitsOverflowWord,
+            "@mod_pos_doubleword" => Self::ModPosDoubleword,
+            "@div_pos_doubleword" => Self::DivPosDoubleword,
+            "@div_pos_doubleword_overflow" => Self::DivPosDoublewordOverflow,
+            "@sqrt_pos_doubleword" => Self::SqrtPosDoubleword,
             _ => return None,
         })
     }
@@ -155,6 +175,16 @@ impl MachineWordOp {
             Self::SqrtQuadruplewordOverflow => "@sqrt_quadrupleword_overflow",
             Self::DivTripleDoubleword => "@div_triple_doubleword",
             Self::ShiftRight => "@shift_right",
+            Self::TimesBijWord => "@times_bij_word",
+            Self::TimesBijOverflowWord => "@times_bij_overflow_word",
+            Self::ModPosWord => "@mod_pos_word",
+            Self::DivPosWord => "@div_pos_word",
+            Self::TimesDigitsWord => "@times_digits_word",
+            Self::TimesDigitsOverflowWord => "@times_digits_overflow_word",
+            Self::ModPosDoubleword => "@mod_pos_doubleword",
+            Self::DivPosDoubleword => "@div_pos_doubleword",
+            Self::DivPosDoublewordOverflow => "@div_pos_doubleword_overflow",
+            Self::SqrtPosDoubleword => "@sqrt_pos_doubleword",
         }
     }
 
@@ -187,13 +217,23 @@ impl MachineWordOp {
             | Self::Greater
             | Self::GreaterEqual
             | Self::ShiftRight
-            | Self::SqrtDoubleword => 2,
+            | Self::SqrtDoubleword
+            | Self::ModPosWord
+            | Self::DivPosWord
+            | Self::TimesDigitsWord
+            | Self::TimesDigitsOverflowWord
+            | Self::SqrtPosDoubleword => 2,
             Self::TimesWithCarryWord
             | Self::TimesWithCarryOverflowWord
             | Self::DivDoubleword
             | Self::ModDoubleword
             | Self::SqrtTripleword
-            | Self::SqrtTriplewordOverflow => 3,
+            | Self::SqrtTriplewordOverflow
+            | Self::TimesBijWord
+            | Self::TimesBijOverflowWord
+            | Self::ModPosDoubleword
+            | Self::DivPosDoubleword
+            | Self::DivPosDoublewordOverflow => 3,
             Self::DivDoubleDoubleword | Self::SqrtQuadrupleword | Self::SqrtQuadruplewordOverflow => 4,
             Self::DivTripleDoubleword => 5,
         }
@@ -265,6 +305,11 @@ impl MachineWordOp {
             (Self::MonusWord, [a, b]) => Some(machine_number(mw::monus_word(*a, *b))),
             (Self::DivWord, [a, b]) => Some(machine_number(mw::div_word(*a, *b))),
             (Self::ModWord, [a, b]) => Some(machine_number(mw::mod_word(*a, *b))),
+            (Self::ModPosWord, [a, b]) => Some(machine_number(mw::mod_pos_word(*a, *b))),
+            (Self::DivPosWord, [a, b]) => Some(machine_number(mw::div_pos_word(*a, *b))),
+            (Self::TimesDigitsWord, [a, b]) => Some(machine_number(mw::times_digits_word(*a, *b))),
+            (Self::TimesDigitsOverflowWord, [a, b]) => Some(machine_number(mw::times_digits_overflow_word(*a, *b))),
+            (Self::SqrtPosDoubleword, [a, b]) => Some(machine_number(mw::sqrt_pos_doubleword(*a, *b))),
 
             // Binary word # word -> Bool.
             (Self::AddOverflowWord, [a, b]) => Some(DataExpression::bool_literal(mw::add_overflow_word(*a, *b))),
@@ -288,6 +333,13 @@ impl MachineWordOp {
             (Self::SqrtDoubleword, [a, b]) => Some(machine_number(mw::sqrt_doubleword(*a, *b))),
             (Self::SqrtTripleword, [a, b, c]) => Some(machine_number(mw::sqrt_tripleword(*a, *b, *c))),
             (Self::SqrtTriplewordOverflow, [a, b, c]) => Some(machine_number(mw::sqrt_tripleword_overflow(*a, *b, *c))),
+            (Self::TimesBijWord, [a, b, c]) => Some(machine_number(mw::times_bij_word(*a, *b, *c))),
+            (Self::TimesBijOverflowWord, [a, b, c]) => Some(machine_number(mw::times_bij_overflow_word(*a, *b, *c))),
+            (Self::ModPosDoubleword, [a, b, c]) => Some(machine_number(mw::mod_pos_doubleword(*a, *b, *c))),
+            (Self::DivPosDoubleword, [a, b, c]) => Some(machine_number(mw::div_pos_doubleword(*a, *b, *c))),
+            (Self::DivPosDoublewordOverflow, [a, b, c]) => {
+                Some(machine_number(mw::div_pos_doubleword_overflow(*a, *b, *c)))
+            }
 
             // Quaternary word # word # word # word -> word.
             (Self::DivDoubleDoubleword, [a, b, c, d]) => {
@@ -463,6 +515,46 @@ mod tests {
                 (
                     MachineWordOp::SqrtQuadruplewordOverflow,
                     [1 << 32, 9_603_838_834].map(word),
+                ),
+            ],
+        );
+        // Operations on bijective digits, where the word w stands for the digit w + 1.
+        assert_results(
+            [&[17, 4], &[17, u64::MAX], &[u64::MAX, u64::MAX]],
+            &[
+                (MachineWordOp::ModPosWord, [2, 17, u64::MAX].map(word)),
+                (MachineWordOp::DivPosWord, [3, 0, 0].map(word)),
+                // (18 * 5) - 1 = 89; 18 * 2^64 - 1 has low word max; (2^64)^2 - 1 has low word max.
+                (MachineWordOp::TimesDigitsWord, [89, u64::MAX, u64::MAX].map(word)),
+                (MachineWordOp::TimesDigitsOverflowWord, [0, 17, u64::MAX].map(word)),
+                // For v = max the root is 2^64, of which the low word 0 is returned.
+                (
+                    MachineWordOp::SqrtPosDoubleword,
+                    [18_222_002_999, 18_721_328_409, 0].map(word),
+                ),
+            ],
+        );
+        assert_results(
+            [&[1, 3, 2], &[u64::MAX, 2, 5], &[0, 5, 1]],
+            &[
+                // 2 * 3 + 2 - 1 = 7; 2^64 * 2 + 5 - 1 = 2^65 + 4; 1 * 5 + 1 - 1 = 5.
+                (MachineWordOp::TimesBijWord, [7, 4, 5].map(word)),
+                (MachineWordOp::TimesBijOverflowWord, [0, 2, 0].map(word)),
+                // ((v + 1) * 2^64 + w) mod (d + 1) and div (d + 1).
+                (MachineWordOp::ModPosDoubleword, [2, 0, 1].map(word)),
+                (
+                    MachineWordOp::DivPosDoubleword,
+                    [
+                        12_297_829_382_473_034_411,
+                        12_297_829_382_473_034_411,
+                        9_223_372_036_854_775_810,
+                    ]
+                    .map(word),
+                ),
+                // (v + 1) div (d + 1) - 1, which is max when v < d.
+                (
+                    MachineWordOp::DivPosDoublewordOverflow,
+                    [u64::MAX, 3_074_457_345_618_258_601, u64::MAX].map(word),
                 ),
             ],
         );
@@ -643,7 +735,7 @@ mod tests {
     }
 
     /// Every operation with its declared name and arity.
-    const OPERATIONS: [(MachineWordOp, &str, usize); 42] = [
+    const OPERATIONS: [(MachineWordOp, &str, usize); 52] = [
         (MachineWordOp::ZeroWord, "@zero_word", 0),
         (MachineWordOp::OneWord, "@one_word", 0),
         (MachineWordOp::TwoWord, "@two_word", 0),
@@ -698,6 +790,20 @@ mod tests {
             4,
         ),
         (MachineWordOp::DivTripleDoubleword, "@div_triple_doubleword", 5),
+        (MachineWordOp::ModPosWord, "@mod_pos_word", 2),
+        (MachineWordOp::DivPosWord, "@div_pos_word", 2),
+        (MachineWordOp::TimesDigitsWord, "@times_digits_word", 2),
+        (MachineWordOp::TimesDigitsOverflowWord, "@times_digits_overflow_word", 2),
+        (MachineWordOp::SqrtPosDoubleword, "@sqrt_pos_doubleword", 2),
+        (MachineWordOp::TimesBijWord, "@times_bij_word", 3),
+        (MachineWordOp::TimesBijOverflowWord, "@times_bij_overflow_word", 3),
+        (MachineWordOp::ModPosDoubleword, "@mod_pos_doubleword", 3),
+        (MachineWordOp::DivPosDoubleword, "@div_pos_doubleword", 3),
+        (
+            MachineWordOp::DivPosDoublewordOverflow,
+            "@div_pos_doubleword_overflow",
+            3,
+        ),
     ];
 
     fn evaluate(op: MachineWordOp, args: &[DataExpression]) -> Option<DataExpression> {

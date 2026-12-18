@@ -22,6 +22,8 @@ use merc_syntax::UntypedDataSpecification;
 use merc_typecheck::DataSpecification;
 use merc_typecheck::NumberEncoding;
 
+use std::collections::BTreeSet;
+
 /// The rewrite specification for the `MachineWord`-encoded system spec, with
 /// no user-declared equations. It still carries every native `@word`
 /// operation with its real, declared sort, via
@@ -270,5 +272,76 @@ fn test_machine_number_is_normal_form() {
     assert_eq!(
         rewriter.rewrite(&mut context, &DataExpression::from(MachineNumber::new(42))),
         DataExpression::from(MachineNumber::new(42))
+    );
+}
+
+/// Each operation on bijective digits, in which the word `w` stands for the digit `w + 1`, is
+/// declared in the specification and evaluated natively by the rewriter.
+#[test]
+#[cfg_attr(miri, ignore)] // Miri is too slow to run this test.
+fn test_bijective_digit_operations() {
+    let rules = rules();
+    let rewriter = InnermostRewriter::new(&rules);
+    let mut context = rewriter.create_context();
+    let word = |value: u64| DataExpression::from(MachineNumber::new(value));
+
+    let cases: [(MachineWordOp, &[u64], u64); 10] = [
+        // max((w + 1) * v + c - 1, 0) = 2^65 + 4 for (w, v, c) = (max, 2, 5).
+        (MachineWordOp::TimesBijWord, &[u64::MAX, 2, 5], 4),
+        (MachineWordOp::TimesBijOverflowWord, &[u64::MAX, 2, 5], 2),
+        // 17 mod 5 and 17 div 5.
+        (MachineWordOp::ModPosWord, &[17, 4], 2),
+        (MachineWordOp::DivPosWord, &[17, 4], 3),
+        // 18 * 2^64 - 1.
+        (MachineWordOp::TimesDigitsWord, &[17, u64::MAX], u64::MAX),
+        (MachineWordOp::TimesDigitsOverflowWord, &[17, u64::MAX], 17),
+        // (2 * 2^64 + 3) mod 3 and div 3.
+        (MachineWordOp::ModPosDoubleword, &[1, 3, 2], 2),
+        (MachineWordOp::DivPosDoubleword, &[1, 3, 2], 12_297_829_382_473_034_411),
+        // (2^64 + 1) div 6 - 1 for (v, w, d) = (max, 2, 5).
+        (
+            MachineWordOp::DivPosDoublewordOverflow,
+            &[u64::MAX, 2, 5],
+            3_074_457_345_618_258_601,
+        ),
+        // sqrt(4 * 2^64) = 2^33.
+        (MachineWordOp::SqrtPosDoubleword, &[3, 0], 1u64 << 33),
+    ];
+
+    for (op, args, expected) in cases {
+        let args: Vec<DataExpression> = args.iter().map(|value| word(*value)).collect();
+        assert_eq!(
+            rewriter.rewrite(&mut context, &apply(&rules, op, &args)),
+            word(expected),
+            "{}",
+            op.name()
+        );
+    }
+}
+
+/// Every constructor and mapping declared in `machine_word.mcrl2` is an operation that the rewriter evaluates
+/// natively: mCRL2 defines all of them by code. A new declaration without a [MachineWordOp] fails
+/// here.
+#[test]
+#[cfg_attr(miri, ignore)] // pest calls into psm, which miri does not support.
+fn test_every_declared_word_operation_is_evaluated_natively() {
+    let spec = UntypedDataSpecification::parse(merc_syntax::spec::MACHINE_WORD)
+        .expect("the bundled machine_word.mcrl2 should parse");
+    let declared: BTreeSet<&str> = spec
+        .constructor_declarations
+        .iter()
+        .map(|decl| decl.identifier.as_str())
+        .chain(spec.map_declarations.iter().map(|decl| decl.identifier.as_str()))
+        .collect();
+
+    for name in &declared {
+        let op = MachineWordOp::from_name(name).unwrap_or_else(|| panic!("{name} is not a MachineWordOp"));
+        assert_eq!(op.name(), *name);
+    }
+
+    let native: BTreeSet<&str> = rules().native_symbols().iter().map(|(_, op)| op.name()).collect();
+    assert_eq!(
+        native, declared,
+        "the rewriter evaluates exactly the declared operations"
     );
 }

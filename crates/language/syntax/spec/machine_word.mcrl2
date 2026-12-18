@@ -7,7 +7,9 @@
 % http://www.boost.org/LICENSE_1_0.txt)
 %
 % Declaration of the sort @Word, that contains machine words. The operations
-% on machine words are defined using explicit C++ code. 
+% on machine words are defined using explicit C++ code.
+%
+% Taken from mCRL2 6de875fc48 (master, 2026-12-18), with the code-generation annotations removed.
 
 
 sort @word;
@@ -26,29 +28,48 @@ map  @one_word: @word;
      @equals_one_word: @word -> Bool;
      @equals_max_word: @word -> Bool;
 
-     @add_word: @word # @word -> @word; 
-     @add_with_carry_word: @word # @word -> @word; 
-     @add_overflow_word: @word # @word -> Bool; 
-     @add_with_carry_overflow_word: @word # @word -> Bool; 
-     @times_word: @word # @word -> @word; 
-     @times_with_carry_word: @word # @word # @word -> @word; 
-     @times_overflow_word: @word # @word -> @word; 
-     @times_with_carry_overflow_word: @word # @word # @word -> @word; 
-     @minus_word: @word # @word -> @word; 
-     @monus_word: @word # @word -> @word; 
-     @div_word: @word # @word -> @word; 
+     @add_word: @word # @word -> @word;
+     @add_with_carry_word: @word # @word -> @word;
+     @add_overflow_word: @word # @word -> Bool;
+     @add_with_carry_overflow_word: @word # @word -> Bool;
+     @times_word: @word # @word -> @word;
+     @times_with_carry_word: @word # @word # @word -> @word;
+     @times_overflow_word: @word # @word -> @word;
+     @times_with_carry_overflow_word: @word # @word # @word -> @word;
+%% One step of multiplication of Pos in bijective base 2^n. With N = 2^n:
+%% @times_bij_word(w,v,c) = ((w+1)*v+c-1) mod N, @times_bij_overflow_word(w,v,c) = ((w+1)*v+c-1) div N.
+%% They are only called with v >= 1, where (w+1)*v+c-1 lies in [0, N*N-2].
+     @times_bij_word: @word # @word # @word -> @word;
+     @times_bij_overflow_word: @word # @word # @word -> @word;
+     @minus_word: @word # @word -> @word;
+     @monus_word: @word # @word -> @word;
+     @div_word: @word # @word -> @word;
      @mod_word: @word # @word -> @word;
-     @sqrt_word: @word -> @word;                            
-     @div_doubleword: @word # @word # @word -> @word;       
-     @div_double_doubleword: @word # @word # @word # @word -> @word; 
-     @div_triple_doubleword: @word # @word # @word # @word # @word -> @word; 
-     @mod_doubleword: @word # @word # @word -> @word;       
-     @sqrt_doubleword: @word # @word -> @word; 
-     @sqrt_tripleword: @word # @word # @word -> @word;      
-     @sqrt_tripleword_overflow: @word # @word # @word -> @word;   
-     @sqrt_quadrupleword: @word # @word # @word # @word -> @word;  
-     @sqrt_quadrupleword_overflow: @word # @word # @word # @word -> @word;  
-     @pred_word: @word ->@word;   
+%% @mod_pos_word(w1,w2) = w1 mod (w2+1); for w2 = max the divisor is N and the result is w1.
+     @mod_pos_word: @word # @word -> @word;
+%% @div_pos_word(w1,w2) = w1 div (w2+1); for w2 = max the divisor is N and the result is 0.
+     @div_pos_word: @word # @word -> @word;
+%% @times_digits_word(w1,w2) and @times_digits_overflow_word(w1,w2) are the low and high word of (w1+1)*(w2+1)-1.
+     @times_digits_word: @word # @word -> @word;
+     @times_digits_overflow_word: @word # @word -> @word;
+%% The arguments v and w2 stand for the digits v+1 and w2+1, the value of v and w for (v+1)*N+w, with N = 2^n.
+%% @mod_pos_doubleword(v,w,w2) = ((v+1)*N+w) mod (w2+1); @div_pos_doubleword and @div_pos_doubleword_overflow give the
+%% low word and the high word minus 1 of ((v+1)*N+w) div (w2+1); @sqrt_pos_doubleword(v,w) is the root of (v+1)*N+w for v < max.
+     @mod_pos_doubleword: @word # @word # @word -> @word;
+     @div_pos_doubleword: @word # @word # @word -> @word;
+     @div_pos_doubleword_overflow: @word # @word # @word -> @word;
+     @sqrt_pos_doubleword: @word # @word -> @word;
+     @sqrt_word: @word -> @word;
+     @div_doubleword: @word # @word # @word -> @word;
+     @div_double_doubleword: @word # @word # @word # @word -> @word;
+     @div_triple_doubleword: @word # @word # @word # @word # @word -> @word;
+     @mod_doubleword: @word # @word # @word -> @word;
+     @sqrt_doubleword: @word # @word -> @word;
+     @sqrt_tripleword: @word # @word # @word -> @word;
+     @sqrt_tripleword_overflow: @word # @word # @word -> @word;
+     @sqrt_quadrupleword: @word # @word # @word # @word -> @word;
+     @sqrt_quadrupleword_overflow: @word # @word # @word # @word -> @word;
+     @pred_word: @word ->@word;
      @equal: @word # @word -> Bool;
      @not_equal: @word # @word -> Bool;
      @less: @word # @word -> Bool;
