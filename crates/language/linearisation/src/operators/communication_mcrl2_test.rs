@@ -15,7 +15,7 @@ use merc_data::SortExpression;
 use merc_lps::Action;
 use merc_lps::ActionLabel;
 use merc_lps::MultiAction;
-use merc_sabre::NaiveRewriter;
+use merc_rewriter::DataRewriter;
 
 use crate::CommunicationExpression;
 use crate::MultiActionName;
@@ -135,7 +135,7 @@ fn count(multi_action_text: &str, allowed: &str) -> usize {
         &comm_set_large(),
         Some(&filter),
         Simplifier::Syntactic,
-        &mut ConditionRewriter::<NaiveRewriter>::disabled(),
+        &mut ConditionRewriter::<DataRewriter>::disabled(),
     )
     .action_summands
     .len()

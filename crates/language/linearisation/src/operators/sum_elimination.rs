@@ -1,7 +1,7 @@
 use merc_enumerate::QuantifierKind;
 use merc_enumerate::simplify_one_point;
 use merc_lps::ActionSummand;
-use merc_sabre::RewriteEngine;
+use merc_sabre::Rewriter;
 use merc_sabre::is_first_order;
 use merc_utilities::Boolean;
 
@@ -36,7 +36,7 @@ use crate::utilities::sorted;
 /// The result is well formed and strongly bisimilar to `process`: the value of an eliminated
 /// variable is the only one for which the condition can hold, so the summand has the same
 /// transitions.
-pub fn eliminate_sums<R: RewriteEngine>(
+pub fn eliminate_sums<R: Rewriter>(
     mut process: LinearProcess,
     rewriter: &mut ConditionRewriter<R>,
     names: &mut Naming,
@@ -57,7 +57,7 @@ pub fn eliminate_sums<R: RewriteEngine>(
 }
 
 /// Eliminates the summation variables of `summand` whose value its condition determines.
-fn eliminate<R: RewriteEngine>(summand: &mut ActionSummand, engine: &mut R, names: &mut Naming) {
+fn eliminate<R: Rewriter>(summand: &mut ActionSummand, engine: &mut R, names: &mut Naming) {
     let mut condition = summand.condition.clone();
     let (remaining, eliminated) = simplify_one_point(
         engine,
@@ -82,8 +82,8 @@ fn eliminate<R: RewriteEngine>(summand: &mut ActionSummand, engine: &mut R, name
 #[cfg(test)]
 mod tests {
     use merc_lps::LinearProcessSpecification;
-    use merc_sabre::InnermostRewriter;
-    use merc_sabre::RewriteSpecification;
+    use merc_rewriter::DataRewriter;
+    use merc_rewriter::RewriterKind;
 
     use crate::LineariseOptions;
     use crate::Lineariser;
@@ -92,7 +92,8 @@ mod tests {
     /// The linearisation of `text`, with or without sum elimination.
     fn linearise(text: &str, eliminate: bool) -> LinearProcessSpecification {
         let spec = specification(text);
-        let rewriter = InnermostRewriter::new(&RewriteSpecification::from_data_specification(&spec.data_specification));
+        let rewriter =
+            DataRewriter::new(RewriterKind::Innermost, &spec.data_specification).expect("the rewriter compiles");
         let options = LineariseOptions {
             eliminate_sums: eliminate,
             ..LineariseOptions::default()

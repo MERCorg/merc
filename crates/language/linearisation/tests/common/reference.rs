@@ -27,7 +27,7 @@ use merc_linearisation::ProcessId;
 use merc_linearisation::RenameExpression;
 use merc_lps::Action;
 use merc_lps::LinearProcessSpecification;
-use merc_sabre::RewriteEngine;
+use merc_sabre::Rewriter;
 
 /// The action of successful termination in a linear process, see `LinearProcess` of
 /// `merc_linearisation`.
@@ -103,7 +103,7 @@ const UNFOLD_LIMIT: usize = 1000;
 ///
 /// When `spec` uses a construct that is not supported, when a sort cannot be enumerated or a
 /// condition cannot be decided, or when more than `max_states` states are reachable.
-pub fn explore<R: RewriteEngine>(
+pub fn explore<R: Rewriter>(
     spec: &Mcrl2ProcessSpecification,
     rewriter: &mut R,
     max_states: usize,
@@ -224,7 +224,7 @@ struct Explorer<'a, R> {
     rewriter: &'a mut R,
 }
 
-impl<R: RewriteEngine> Explorer<'_, R> {
+impl<R: Rewriter> Explorer<'_, R> {
     /// The steps of the closed process expression `expr`, which is `depth` process instances deep
     /// without an action in between.
     fn steps(&mut self, expr: &ProcessExpression, depth: usize) -> Result<Vec<Step>, ReferenceError> {

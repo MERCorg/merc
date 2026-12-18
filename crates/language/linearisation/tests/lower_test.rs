@@ -7,9 +7,9 @@ use merc_linearisation::Mcrl2ProcessSpecification;
 use merc_linearisation::ProcessExpression;
 use merc_linearisation::lower_process_specification;
 use merc_process::ProcessSpecification;
-use merc_sabre::InnermostRewriter;
-use merc_sabre::RewriteEngine;
-use merc_sabre::RewriteSpecification;
+use merc_rewriter::DataRewriter;
+use merc_rewriter::RewriterKind;
+use merc_sabre::Rewriter;
 use merc_syntax::UntypedProcessSpecification;
 use test_case::test_case;
 
@@ -21,10 +21,19 @@ fn lower(text: &str) -> Mcrl2ProcessSpecification {
     lowered
 }
 
+/// Linearises `spec` with `options`, rewriting with an innermost rewriter.
+fn linearise(
+    spec: &Mcrl2ProcessSpecification,
+    options: &merc_linearisation::LineariseOptions,
+) -> Result<merc_lps::LinearProcessSpecification, merc_linearisation::LinearisationError> {
+    let rewriter = DataRewriter::new(RewriterKind::Innermost, &spec.data_specification).expect("the rewriter compiles");
+    merc_linearisation::Lineariser::new(rewriter, options.clone()).linearise(spec)
+}
+
 /// The arguments of the process instance `expr`.
 fn instance(expr: &ProcessExpression) -> (usize, &[DataExpression]) {
     match expr {
-        ProcessExpression::Instance(process, arguments) => (*process, arguments),
+        ProcessExpression::Instance(process, arguments) => (process.value(), arguments),
         _ => panic!("{expr:?} is not a process instance"),
     }
 }
@@ -114,6 +123,56 @@ fn test_process_only_sorts(condition: &str) {
         panic!("expected a condition");
     };
 
-    let mut rewriter = InnermostRewriter::new(&RewriteSpecification::from_data_specification(&spec.data_specification));
+    let mut rewriter =
+        DataRewriter::new(RewriterKind::Innermost, &spec.data_specification).expect("the rewriter compiles");
     assert_eq!(rewriter.rewrite(condition), DataExpression::bool_literal(true));
+}
+
+/// `merc_sabre` builds a rewriter for a set of a `struct` sort, whose equations use `@false_`
+/// both as a constant and applied: it leaves out the equations that mention `@false_`, rather
+/// than failing.
+#[test]
+#[cfg_attr(miri, ignore)]
+fn test_rewriter_for_sets_of_structs() {
+    let spec = lower("sort S = struct s1 | s2; act a: Set(S); init a({s1});");
+    let mut rewriter =
+        DataRewriter::new(RewriterKind::Innermost, &spec.data_specification).expect("the rewriter compiles");
+    let ProcessExpression::Action(action) = &spec.init else {
+        panic!("expected an action");
+    };
+    rewriter.rewrite(&action.arguments[0]);
+}
+
+#[test]
+#[cfg_attr(miri, ignore)]
+fn test_terminate_is_reserved() {
+    let spec = lower("act Terminate; init Terminate;");
+    assert_eq!(
+        linearise(&spec, &merc_linearisation::LineariseOptions::default()).err(),
+        Some(merc_linearisation::LinearisationError::ReservedActionName {
+            name: "Terminate".to_string()
+        })
+    );
+}
+
+/// `P` and `Q` are equal up to their names, also though each calls itself, so they are merged.
+#[test]
+#[cfg_attr(miri, ignore)]
+fn test_duplicate_equations_are_merged() {
+    let spec = lower("act a; proc P = a . P; Q = a . Q; init P + Q;");
+
+    let summands = |options: &merc_linearisation::LineariseOptions| {
+        linearise(&spec, options)
+            .expect("the specification is sequential")
+            .action_summands
+            .len()
+    };
+
+    // Two summands of init, and one of P, and of Q when it is not merged into P.
+    assert_eq!(summands(&merc_linearisation::LineariseOptions::default()), 3);
+    let options = merc_linearisation::LineariseOptions {
+        remove_duplicate_equations: false,
+        ..Default::default()
+    };
+    assert_eq!(summands(&options), 4);
 }

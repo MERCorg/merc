@@ -5,8 +5,8 @@ mod common;
 use itertools::Itertools;
 use merc_linearisation::lower_process_specification;
 use merc_process::ProcessSpecification;
-use merc_sabre::InnermostRewriter;
-use merc_sabre::RewriteSpecification;
+use merc_rewriter::DataRewriter;
+use merc_rewriter::RewriterKind;
 use merc_syntax::UntypedProcessSpecification;
 
 use common::reference::ReferenceError;
@@ -18,7 +18,8 @@ fn lts(text: &str) -> Result<ReferenceLts, ReferenceError> {
     let spec = UntypedProcessSpecification::parse(text).expect("the specification should parse");
     let spec = ProcessSpecification::from_untyped(spec).expect("the specification should type check");
     let spec = lower_process_specification(&spec);
-    let mut rewriter = InnermostRewriter::new(&RewriteSpecification::from_data_specification(&spec.data_specification));
+    let mut rewriter =
+        DataRewriter::new(RewriterKind::Innermost, &spec.data_specification).expect("the rewriter compiles");
     explore(&spec, &mut rewriter, 100)
 }
 

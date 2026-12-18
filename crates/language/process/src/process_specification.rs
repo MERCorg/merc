@@ -16,6 +16,7 @@ use merc_typecheck::internal::ResolvedSortId;
 use merc_typecheck::internal::checking;
 
 use crate::ProcessError;
+use crate::ProcessTyping;
 use crate::check;
 use crate::disambiguation;
 
@@ -26,6 +27,8 @@ pub struct ProcessSpecification {
     data: DataSpecification,
     /// Every process-body expression's `TypingInfo`.
     typing: TypingInfo,
+    /// What the type checker resolved, for lowering.
+    process_typing: ProcessTyping,
 }
 
 impl ProcessSpecification {
@@ -55,9 +58,14 @@ impl ProcessSpecification {
         let mut data = DataSpecification::from_untyped_with(data_spec, encoding, sources)?;
 
         let tables = DeclarationTables::build(&mut data, &spec)?;
-        let typing = check::check_process_specification(&mut data, &tables, &spec)?;
+        let (typing, process_typing) = check::check_process_specification(&mut data, &tables, &spec)?;
 
-        Ok(ProcessSpecification { spec, data, typing })
+        Ok(ProcessSpecification {
+            spec,
+            data,
+            typing,
+            process_typing,
+        })
     }
 
     /// The checked data specification.
@@ -89,6 +97,12 @@ impl ProcessSpecification {
     /// library-only specification with no `init` is legitimate.
     pub fn init(&self) -> Option<&ProcessExpr> {
         self.spec.init.as_ref()
+    }
+
+    /// What the type checker resolved in the process declarations and `init`, which a lowering of
+    /// this specification to terms needs.
+    pub fn process_typing(&self) -> &ProcessTyping {
+        &self.process_typing
     }
 
     /// Every checked expression's typing across the *whole* specification: every data equation

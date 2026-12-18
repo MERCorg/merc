@@ -1,4 +1,4 @@
-use merc_lps::transformations::RepresentativeGenerator;
+use merc_data::RepresentativeGenerator;
 use merc_lps::transformations::cluster_action_summands;
 
 use crate::linear::LinearProcess;

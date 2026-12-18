@@ -39,7 +39,9 @@ impl Naming {
 
     /// A fresh copy `n_P` of the variable `n` of the process `process`, with the same sort.
     pub fn variable(&mut self, variable: &DataVariable, process: &str) -> DataVariable {
-        let name = self.generator.generate(&format!("{}_{process}", variable.name()));
+        let name = self
+            .generator
+            .generate_preferring_base(&format!("{}_{process}", variable.name()));
         DataVariable::with_sort(name.as_str(), variable.sort())
     }
 
@@ -47,17 +49,27 @@ impl Naming {
     /// as by a capture-avoiding substitution. It keeps the name of `variable`, with a number when
     /// that is needed.
     pub fn bound(&mut self, variable: &DataVariable) -> DataVariable {
-        DataVariable::with_sort(self.generator.generate(variable.name()).as_str(), variable.sort())
+        DataVariable::with_sort(
+            self.generator.generate_preferring_base(variable.name()).as_str(),
+            variable.sort(),
+        )
     }
 
     /// The fresh control parameter `s_P` of sort `sort` for the process `process`.
     pub fn control(&mut self, process: &str, sort: SortExpression) -> DataVariable {
-        DataVariable::with_sort(self.generator.generate(&format!("s_{process}")).as_str(), sort.copy())
+        DataVariable::with_sort(
+            self.generator
+                .generate_preferring_base(&format!("s_{process}"))
+                .as_str(),
+            sort.copy(),
+        )
     }
 
     /// The fresh variable `dc_n` that stands for an arbitrary initial value of the parameter `n`.
     pub fn dont_care(&mut self, parameter: &DataVariable) -> DataVariable {
-        let name = self.generator.generate(&format!("dc_{}", parameter.name()));
+        let name = self
+            .generator
+            .generate_preferring_base(&format!("dc_{}", parameter.name()));
         DataVariable::with_sort(name.as_str(), parameter.sort())
     }
 }

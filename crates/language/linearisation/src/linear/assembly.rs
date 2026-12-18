@@ -2,12 +2,12 @@ use merc_aterm::ATermString;
 use merc_data::DataExpression;
 use merc_data::DataVariable;
 use merc_data::Mcrl2DataSpecification;
+use merc_data::RepresentativeGenerator;
 use merc_data::is_closed;
 use merc_lps::Action;
 use merc_lps::ActionLabel;
 use merc_lps::ActionSummand;
 use merc_lps::MultiAction;
-use merc_lps::transformations::RepresentativeGenerator;
 
 use crate::LineariseOptions;
 use crate::linear::ControlEncoding;

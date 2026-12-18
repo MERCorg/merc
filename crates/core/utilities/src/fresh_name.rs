@@ -35,6 +35,16 @@ impl FreshNameGenerator {
             }
         }
     }
+
+    /// Returns `base` itself if it is fresh, and otherwise the name that [Self::generate] gives,
+    /// and marks the result as used.
+    pub fn generate_preferring_base(&mut self, base: &str) -> String {
+        if self.used.insert(base.to_string()) {
+            base.to_string()
+        } else {
+            self.generate(base)
+        }
+    }
 }
 
 #[cfg(test)]
@@ -45,6 +55,14 @@ mod tests {
 
     use super::FreshNameGenerator;
     use crate::random_test;
+
+    #[test]
+    fn test_generate_preferring_base_returns_a_fresh_base() {
+        let mut generator = FreshNameGenerator::new(["x".to_string()]);
+        assert_eq!(generator.generate_preferring_base("y"), "y");
+        assert_eq!(generator.generate_preferring_base("y"), "y0");
+        assert_eq!(generator.generate_preferring_base("x"), "x0");
+    }
 
     #[test]
     fn test_generate_avoids_used_and_generated_names() {

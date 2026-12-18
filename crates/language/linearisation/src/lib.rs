@@ -2,7 +2,6 @@
 #![forbid(unsafe_code)]
 
 mod error;
-mod file;
 mod linear;
 mod linearise;
 mod normal_form;
@@ -16,7 +15,6 @@ mod utilities;
 
 pub use error::LinearisationError;
 pub use error::ProcessOperator;
-pub use file::linearise_mcrl2_file;
 pub use linearise::Lineariser;
 pub use options::ControlState;
 pub use options::DEFAULT_CLUSTER_ABOVE;

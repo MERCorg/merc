@@ -11,7 +11,11 @@ mod instantiation_tests;
 
 pub use complete_data_specification::complete_data_specification;
 pub use lowering::lower_data_specification;
+pub use lowering::lower_data_specification_with;
 pub use lowering::lower_expression;
+pub use lowering::lower_expression_against;
+pub use lowering::lower_pos_literal;
+pub use lowering::lower_resolved_sort;
 pub use number_encoding::number_encoding;
 pub use raise::Pretty;
 pub use raise::PrettyDataSpecification;

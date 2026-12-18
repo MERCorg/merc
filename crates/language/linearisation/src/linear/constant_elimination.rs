@@ -1,7 +1,7 @@
 use ahash::AHashSet;
 use merc_data::DataExpression;
 use merc_lps::ActionSummand;
-use merc_sabre::RewriteEngine;
+use merc_sabre::Rewriter;
 
 use crate::linear::LinearProcess;
 use crate::utilities::ConditionRewriter;
@@ -36,7 +36,7 @@ use crate::utilities::sort_actions;
 ///
 /// The result is well formed and strongly bisimilar to `process`, and none of its parameters is
 /// constant in the sense above.
-pub fn eliminate_constant_parameters<R: RewriteEngine>(
+pub fn eliminate_constant_parameters<R: Rewriter>(
     process: LinearProcess,
     names: &mut Naming,
     simplifier: Simplifier,
@@ -152,8 +152,8 @@ fn substitution(process: &LinearProcess, constant: &[Option<DataExpression>]) ->
 #[cfg(test)]
 mod tests {
     use merc_lps::LinearProcessSpecification;
-    use merc_sabre::InnermostRewriter;
-    use merc_sabre::RewriteSpecification;
+    use merc_rewriter::DataRewriter;
+    use merc_rewriter::RewriterKind;
 
     use crate::LineariseOptions;
     use crate::Lineariser;
@@ -162,7 +162,8 @@ mod tests {
     /// The linearisation of `text`, with or without constant elimination.
     fn linearise(text: &str, eliminate: bool) -> LinearProcessSpecification {
         let spec = specification(text);
-        let rewriter = InnermostRewriter::new(&RewriteSpecification::from_data_specification(&spec.data_specification));
+        let rewriter =
+            DataRewriter::new(RewriterKind::Innermost, &spec.data_specification).expect("the rewriter compiles");
         let options = LineariseOptions {
             eliminate_constant_parameters: eliminate,
             ..LineariseOptions::default()

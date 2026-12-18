@@ -1,8 +1,8 @@
 use log::debug;
 use log::info;
+use merc_data::RepresentativeGenerator;
 use merc_lps::LinearProcessSpecification;
-use merc_lps::transformations::RepresentativeGenerator;
-use merc_sabre::RewriteEngine;
+use merc_sabre::Rewriter;
 
 use crate::LinearisationError;
 use crate::LineariseOptions;
@@ -52,7 +52,7 @@ pub struct Lineariser<R> {
     options: LineariseOptions,
 }
 
-impl<R: RewriteEngine> Lineariser<R> {
+impl<R: Rewriter> Lineariser<R> {
     /// A lineariser with the given options that rewrites with `rewriter`.
     ///
     /// # Preconditions
@@ -89,7 +89,7 @@ impl<R: RewriteEngine> Lineariser<R> {
 }
 
 /// [Lineariser::linearise], with conditions rewritten by `rewriter`.
-fn linearise<R: RewriteEngine>(
+fn linearise<R: Rewriter>(
     spec: &Mcrl2ProcessSpecification,
     options: &LineariseOptions,
     rewriter: &mut ConditionRewriter<R>,
@@ -154,7 +154,7 @@ fn linearise<R: RewriteEngine>(
 /// [LineariseOptions::inline_filters], an `allow` or `block` directly above `||` or `comm` is
 /// applied while that operator builds its summands.
 #[allow(clippy::too_many_arguments)]
-fn linearise_term<R: RewriteEngine>(
+fn linearise_term<R: Rewriter>(
     term: &ParallelTerm,
     prune: Option<&MultiActionFilter>,
     table: &ProcessTable,

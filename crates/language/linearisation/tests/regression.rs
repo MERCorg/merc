@@ -10,6 +10,7 @@ mod common;
 
 use test_case::test_case;
 
+use common::Bound;
 use common::pass_through_example;
 use common::run_example;
 
@@ -24,6 +25,6 @@ use common::run_example;
 #[test_case("crates/language/linearisation/tests/regression/ticket_1249_1.mcrl2" ; "ticket_1249_1")]
 #[cfg_attr(miri, ignore)]
 fn regression(path: &str) {
-    pass_through_example(path);
-    run_example(path);
+    pass_through_example(path, Bound::MustNotBeReached);
+    run_example(path, Bound::MustNotBeReached);
 }

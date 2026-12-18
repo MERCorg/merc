@@ -6,7 +6,7 @@ use merc_lps::Action;
 use merc_lps::ActionLabel;
 use merc_lps::ActionSummand;
 use merc_lps::MultiAction;
-use merc_sabre::RewriteEngine;
+use merc_sabre::Rewriter;
 
 use crate::CommunicationExpression;
 use crate::linear::LinearProcess;
@@ -54,7 +54,7 @@ use crate::utilities::sorted;
 ///
 /// The result is well formed. It is strongly bisimilar to `comm(communications, process)`, and,
 /// with `filter`, to that process filtered by `filter`.
-pub fn communication<R: RewriteEngine>(
+pub fn communication<R: Rewriter>(
     process: LinearProcess,
     communications: &[CommunicationExpression],
     filter: Option<&MultiActionFilter>,
@@ -173,7 +173,7 @@ struct Communicator<'a, 'r, R> {
     results: Vec<(Vec<Action>, DataExpression)>,
 }
 
-impl<R: RewriteEngine> Communicator<'_, '_, R> {
+impl<R: Rewriter> Communicator<'_, '_, R> {
     /// Adds a result for every way to apply the communications to the actions at `remaining`,
     /// given the actions `produced` by communications so far, the actions at `alone` that take
     /// part in no communication, and the condition of these choices.
@@ -353,7 +353,7 @@ mod tests {
     use merc_lps::Action;
     use merc_lps::ActionLabel;
     use merc_lps::MultiAction;
-    use merc_sabre::NaiveRewriter;
+    use merc_rewriter::DataRewriter;
 
     use super::communication;
     use crate::CommunicationExpression;
@@ -379,7 +379,7 @@ mod tests {
             &[comm(&["b", "a"], "c")],
             None,
             Simplifier::Syntactic,
-            &mut ConditionRewriter::<NaiveRewriter>::disabled(),
+            &mut ConditionRewriter::<DataRewriter>::disabled(),
         );
         assert_eq!(names(&result), [vec!["c"], vec!["c", "c"], vec!["a"]]);
     }
@@ -392,7 +392,7 @@ mod tests {
             &[comm(&["a", "b"], "c")],
             Some(&MultiActionFilter::allow(&allowed)),
             Simplifier::Syntactic,
-            &mut ConditionRewriter::<NaiveRewriter>::disabled(),
+            &mut ConditionRewriter::<DataRewriter>::disabled(),
         );
         assert_eq!(names(&result), [vec!["c"]]);
     }
@@ -415,7 +415,7 @@ mod tests {
             &[comm(&["a", "b"], "c")],
             None,
             Simplifier::Syntactic,
-            &mut ConditionRewriter::<NaiveRewriter>::disabled(),
+            &mut ConditionRewriter::<DataRewriter>::disabled(),
         );
 
         // Either the actions do not communicate, when x != y, or they do, when x == y.
@@ -453,7 +453,7 @@ mod tests {
             &[comm(&["a", "b", "c"], "d")],
             None,
             Simplifier::Syntactic,
-            &mut ConditionRewriter::<NaiveRewriter>::disabled(),
+            &mut ConditionRewriter::<DataRewriter>::disabled(),
         );
 
         assert_eq!(names(&result), [vec!["a", "b", "c"], vec!["d"]]);

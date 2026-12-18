@@ -13,8 +13,8 @@ use merc_lps::transformations::remove_unreachable_summands;
 use merc_lps::transformations::remove_unreachable_summands_explicit;
 use merc_lps::transformations::remove_unused_parameters;
 use merc_lps::transformations::resolve_name_clashes;
-use merc_sabre::InnermostRewriter;
-use merc_sabre::RewriteSpecification;
+use merc_rewriter::DataRewriter;
+use merc_rewriter::RewriterKind;
 
 use common::compare_with_reference;
 use common::linearise;
@@ -66,7 +66,8 @@ fn test_parameter_constant_by_communication_is_eliminated() {
     let lps = linearised(text);
     assert!(parameters(&lps).contains(&"m".to_string()), "{lps}");
 
-    let mut rewriter = InnermostRewriter::new(&RewriteSpecification::from_data_specification(&lps.data_specification));
+    let mut rewriter =
+        DataRewriter::new(RewriterKind::Innermost, &lps.data_specification).expect("the rewriter compiles");
     let (lps, _) = resolve_name_clashes(lps);
     let (result, eliminated) = eliminate_constant_parameters(lps, &mut rewriter);
     assert!(!parameters(&result).contains(&"m".to_string()), "{result}");
@@ -158,7 +159,8 @@ fn test_summands_of_unreachable_control_states_are_removed() {
         init allow({a|c, b|d, b|c}, P || Q);";
     let (lps, _) = resolve_name_clashes(linearised(text));
     assert_eq!(labels(&lps), ["a|c", "b|c", "b|d"], "{lps}");
-    let mut rewriter = InnermostRewriter::new(&RewriteSpecification::from_data_specification(&lps.data_specification));
+    let mut rewriter =
+        DataRewriter::new(RewriterKind::Innermost, &lps.data_specification).expect("the rewriter compiles");
 
     let (result, origin) = remove_unreachable_summands(lps, &mut rewriter);
     assert_eq!(labels(&result), ["a|c", "b|d"], "{result}");
@@ -195,7 +197,8 @@ fn test_control_values_are_compared_after_rewriting() {
         "the next value is not rewritten by the linearisation:
 {lps}"
     );
-    let mut rewriter = InnermostRewriter::new(&RewriteSpecification::from_data_specification(&lps.data_specification));
+    let mut rewriter =
+        DataRewriter::new(RewriterKind::Innermost, &lps.data_specification).expect("the rewriter compiles");
 
     let (result, origin) = remove_unreachable_summands(lps, &mut rewriter);
     assert_eq!(labels(&result), ["a", "b"], "{result}");
@@ -214,7 +217,8 @@ fn test_next_values_are_closed_by_the_constraints() {
         init P(0);";
     let (lps, _) = resolve_name_clashes(linearised(text));
     assert_eq!(labels(&lps), ["a", "b", "c"], "{lps}");
-    let mut rewriter = InnermostRewriter::new(&RewriteSpecification::from_data_specification(&lps.data_specification));
+    let mut rewriter =
+        DataRewriter::new(RewriterKind::Innermost, &lps.data_specification).expect("the rewriter compiles");
 
     let (result, _) = remove_unreachable_summands(lps, &mut rewriter);
     assert_eq!(labels(&result), ["a", "b"], "{result}");

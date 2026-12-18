@@ -3,7 +3,7 @@ use itertools::Itertools;
 use merc_data::DataVariable;
 use merc_lps::ActionSummand;
 use merc_lps::MultiAction;
-use merc_sabre::RewriteEngine;
+use merc_sabre::Rewriter;
 
 use crate::linear::LinearProcess;
 use crate::linear::TERMINATE;
@@ -48,7 +48,7 @@ use crate::utilities::sort_actions;
 ///
 /// The result is well formed and has no deadlock summands. It is strongly bisimilar to
 /// `lhs || rhs`, and, with `filter`, to that process filtered by `filter`.
-pub fn merge<R: RewriteEngine>(
+pub fn merge<R: Rewriter>(
     lhs: LinearProcess,
     rhs: LinearProcess,
     filter: Option<&MultiActionFilter>,
@@ -235,7 +235,7 @@ mod tests {
     use merc_data::DataExpression;
     use merc_data::DataVariable;
     use merc_data::SortExpression;
-    use merc_sabre::NaiveRewriter;
+    use merc_rewriter::DataRewriter;
 
     use super::merge;
     use crate::linear::TERMINATE;
@@ -254,7 +254,7 @@ mod tests {
             None,
             &mut Naming::avoiding([]),
             Simplifier::Syntactic,
-            &mut ConditionRewriter::<NaiveRewriter>::disabled(),
+            &mut ConditionRewriter::<DataRewriter>::disabled(),
         );
         assert_eq!(names(&merged), [vec!["a"], vec!["b"], vec!["a", "b"]]);
     }
@@ -267,7 +267,7 @@ mod tests {
             None,
             &mut Naming::avoiding([]),
             Simplifier::Syntactic,
-            &mut ConditionRewriter::<NaiveRewriter>::disabled(),
+            &mut ConditionRewriter::<DataRewriter>::disabled(),
         );
         assert_eq!(names(&merged), [vec!["a"], vec![TERMINATE]]);
     }
@@ -281,7 +281,7 @@ mod tests {
             Some(&filter),
             &mut Naming::avoiding([]),
             Simplifier::Syntactic,
-            &mut ConditionRewriter::<NaiveRewriter>::disabled(),
+            &mut ConditionRewriter::<DataRewriter>::disabled(),
         );
         assert_eq!(names(&merged), [vec!["b"]]);
     }
@@ -303,7 +303,7 @@ mod tests {
             None,
             &mut Naming::avoiding(["n".to_string()]),
             Simplifier::Syntactic,
-            &mut ConditionRewriter::<NaiveRewriter>::disabled(),
+            &mut ConditionRewriter::<DataRewriter>::disabled(),
         );
         assert_eq!(merged.parameters.len(), 2);
         assert_ne!(merged.parameters[0].name(), merged.parameters[1].name());

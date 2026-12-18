@@ -1,5 +1,5 @@
 use merc_data::DataExpression;
-use merc_sabre::RewriteEngine;
+use merc_sabre::Rewriter;
 use merc_sabre::is_first_order;
 use merc_utilities::Boolean;
 
@@ -13,7 +13,7 @@ pub struct ConditionRewriter<'a, R> {
     rewriter: Option<&'a mut R>,
 }
 
-impl<'a, R: RewriteEngine> ConditionRewriter<'a, R> {
+impl<'a, R: Rewriter> ConditionRewriter<'a, R> {
     /// Rewrites with `rewriter`, which must be built from a data specification that contains the
     /// sorts and functions of the conditions.
     pub fn new(rewriter: &'a mut R) -> Self {
