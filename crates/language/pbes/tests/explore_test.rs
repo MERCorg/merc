@@ -9,22 +9,28 @@ use merc_explore::ExplorationStrategy;
 use merc_pbes::AppliedPbesTransformation;
 use merc_pbes::EXPLICIT_PBES_PREPROCESSING;
 use merc_pbes::Pbes;
+use merc_pbes::PbesExpression;
 use merc_pbes::PbesGame;
 use merc_pbes::PbesTransformation;
 use merc_pbes::PbesVertexLabel;
 use merc_pbes::PropositionalVariable;
+use merc_pbes::PropositionalVariableInstantiation;
+use merc_pbes::RhsTransform;
 use merc_pbes::TransformedPbes;
 use merc_pbes::explore_pbes;
+use merc_pbes::explore_pbes_parallel;
 use merc_pbes::quantifiers_inside;
 use merc_pbes::read_pbes;
 use merc_pbes::write_pbes;
 use merc_rewriter::InnerDataRewriter;
 use merc_rewriter::RewriterKind;
+use merc_utilities::Boolean;
 use merc_utilities::MercError;
 use merc_utilities::Timing;
 use merc_vpg::PG;
 use merc_vpg::Player;
 use merc_vpg::solve_zielonka;
+use test_case::test_case;
 
 /// Explores `pbes` after merging its nested quantifiers and moving them inwards.
 fn explore(pbes: &Pbes) -> Result<PbesGame, MercError> {
@@ -160,6 +166,14 @@ fn test_one_point_rule() {
     assert_eq!(instantiations(&game), ["X", "Y(d)"]);
 
     let error = explore_with(&pbes, false).expect_err("e cannot be enumerated");
+    assert!(
+        error.to_string().contains("Cannot enumerate the values of e"),
+        "{error}"
+    );
+
+    // The error of a worker thread is returned as well.
+    let error = explore_pbes_parallel(&pbes, &rewriter(&pbes), &[], None, 4, false, &Timing::new())
+        .expect_err("e cannot be enumerated");
     assert!(
         error.to_string().contains("Cannot enumerate the values of e"),
         "{error}"
@@ -397,6 +411,80 @@ fn test_nested_quantifiers_are_enumerated_together() {
         7,
         "X, and Y for the six pairs with a sum below 3"
     );
+}
+
+/// The instantiations of `game` with their owner, priority and winner, the instantiations among their
+/// successors, the label of the initial vertex, and the numbers of vertices and edges. Games that only
+/// differ in the numbering of their vertices have the same description.
+fn describe(game: &PbesGame) -> (Vec<String>, String, usize, usize) {
+    let (solution, _) = solve_zielonka(game, false);
+    let labels = game.vertex_labels();
+    let mut result: Vec<String> = game
+        .iter_vertices()
+        .filter_map(|vertex| {
+            let PbesVertexLabel::Instantiation(instantiation) = &labels[*vertex] else {
+                return None;
+            };
+            let mut successors: Vec<String> = game
+                .outgoing_edges(vertex)
+                .map(|edge| match &labels[*edge.to()] {
+                    PbesVertexLabel::Instantiation(instantiation) => instantiation.to_string(),
+                    other => format!("{other:?}"),
+                })
+                .collect();
+            successors.sort();
+            let is_true = solution[Player::Even.to_index()][*vertex];
+            Some(format!(
+                "{instantiation} {} {} {is_true} {successors:?}",
+                game.owner(vertex),
+                game.priority(vertex)
+            ))
+        })
+        .collect();
+    result.sort();
+    let initial = format!("{:?}", labels[*game.initial_vertex()]);
+    (result, initial, game.num_of_vertices(), game.num_of_edges())
+}
+
+/// Several threads that share the rewriter give the game of the sequential exploration. The same
+/// holds when the threads also share a transformation, which makes the `Y` without successors true.
+#[test_case(RewriterKind::Innermost ; "innermost")]
+#[test_case(RewriterKind::Jitty ; "jitty")]
+#[cfg_attr(miri, ignore)] // Rewriting is too slow under miri
+fn test_parallel_exploration_gives_the_same_game(kind: RewriterKind) {
+    const SIZE: usize = 12;
+    let pbes = pbes(
+        "
+        pbes nu X(n, m: Nat) = (val(n < 11) => X(n + 1, m)) && (Y(n, m) || (val(m < 11) && X(n, m + 1)));
+             mu Y(n, m: Nat) = (exists k: Nat . val(k < m) && Y(n, k)) || val(n == m);
+        init X(0, 0);
+        ",
+    );
+
+    let rewriter = InnerDataRewriter::new(kind, &pbes.data_specification).unwrap();
+    let truth = PbesExpression::true_constant();
+    let transform = |instantiation: &PropositionalVariableInstantiation, psi: PbesExpression| {
+        if instantiation.name().value() == "Y" && psi.is_false() {
+            truth.clone()
+        } else {
+            psi
+        }
+    };
+    let transforms: [Option<RhsTransform<'_>>; 2] = [None, Some(&transform)];
+    let mut descriptions = Vec::new();
+    for transform in transforms {
+        let timing = Timing::new();
+        let preprocessing = EXPLICIT_PBES_PREPROCESSING;
+        let bfs = ExplorationStrategy::Bfs;
+        let expected = describe(&explore_pbes(&pbes, &rewriter, preprocessing, transform, bfs, &timing).unwrap());
+        assert!(expected.0.len() > SIZE * SIZE, "X for every pair, and Y for some");
+        for threads in [1, 2, 8] {
+            let game = explore_pbes_parallel(&pbes, &rewriter, preprocessing, transform, threads, false, &timing);
+            assert_eq!(describe(&game.unwrap()), expected, "with {threads} threads");
+        }
+        descriptions.push(expected);
+    }
+    assert_ne!(descriptions[0], descriptions[1], "the transformation changes the game");
 }
 
 /// The explorer rejects a PBES with global variables, with an instantiation that has no equation, or
