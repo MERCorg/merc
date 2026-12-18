@@ -1015,6 +1015,9 @@ fn lower_structured_sort(sort: &StructuredSort) -> DataSortExpression {
 /// user. A constructor, recogniser or projection of a structured sort is system defined, since it
 /// follows from the alias, as in the files of mCRL2.
 ///
+/// The result is complete for the terms of `data` itself and for its context sorts. Use
+/// [`add_expression_sorts`](crate::add_expression_sorts) first to also cover other terms.
+///
 /// # Panics
 ///
 /// When an equation that type checking accepted cannot be lowered, which is a bug.
