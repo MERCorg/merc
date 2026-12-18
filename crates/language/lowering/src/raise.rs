@@ -6,7 +6,6 @@ use std::ops::ControlFlow;
 use std::rc::Rc;
 
 use merc_aterm::ATerm;
-use merc_aterm::ATermList;
 use merc_aterm::Symb;
 use merc_aterm::Term;
 use merc_data::BinderType;
@@ -19,12 +18,12 @@ use merc_data::Mcrl2DataSpecification;
 use merc_data::SortArrow;
 use merc_data::SortCons;
 use merc_data::SortExpression as DataSortExpression;
+use merc_data::SortStruct;
 use merc_data::fold_data_expr;
 use merc_data::is_basic_sort;
 use merc_data::is_bool_literal;
 use merc_data::is_container_sort;
 use merc_data::is_function_sort;
-use merc_data::is_no_value;
 use merc_data::is_structured_sort;
 use merc_syntax::Assignment;
 use merc_syntax::BagElement;
@@ -698,13 +697,20 @@ pub(crate) fn is_internal_sort(sort: &DataSortExpression) -> bool {
 /// When `sort` contains an internal sort of the standard sorts, whose name starts with `@`.
 pub fn raise_sort(sort: &DataSortExpression) -> SortExpression {
     assert!(!is_internal_sort(sort), "the internal sort {sort} cannot be raised");
+    raise_any_sort(sort)
+}
+
+/// See [raise_sort], for a sort that may contain sorts whose name starts with `@`, such as the
+/// `@struct0` that type checking declares for an anonymous structured sort. These become references
+/// to that name, so the result is not always specification text.
+pub(crate) fn raise_any_sort(sort: &DataSortExpression) -> SortExpression {
     if is_structured_sort(sort) {
-        raise_structured_sort(sort)
+        raise_structured_sort(&SortStruct::from(ATerm::from(sort.clone())))
     } else if is_function_sort(sort) {
         let arrow = SortArrow::from(ATerm::from(sort.clone()));
         SortExpressionKind::FlattenedFunction {
-            domain: arrow.domain().iter().map(|domain| raise_sort(&domain)).collect(),
-            range: Box::new(raise_sort(&arrow.codomain().protect())),
+            domain: arrow.domain().iter().map(|domain| raise_any_sort(&domain)).collect(),
+            range: Box::new(raise_any_sort(&arrow.codomain().protect())),
         }
         .into()
     } else if is_container_sort(sort) {
@@ -716,7 +722,7 @@ pub fn raise_sort(sort: &DataSortExpression) -> SortExpression {
             ContainerSortKind::FSet => ComplexSort::FSet,
             ContainerSortKind::FBag => ComplexSort::FBag,
         };
-        SortExpressionKind::Complex(kind, Box::new(raise_sort(&container.element_sort().protect()))).into()
+        SortExpressionKind::Complex(kind, Box::new(raise_any_sort(&container.element_sort().protect()))).into()
     } else {
         let name = sort.name();
         match [Sort::Bool, Sort::Pos, Sort::Nat, Sort::Int, Sort::Real]
@@ -729,28 +735,26 @@ pub fn raise_sort(sort: &DataSortExpression) -> SortExpression {
     }
 }
 
-/// Raises a `SortStruct([StructCons(name, [StructProj(projection, sort), …], recogniser), …])`.
-fn raise_structured_sort(sort: &DataSortExpression) -> SortExpression {
-    // The identifier that `term` stores, or `None` for the marker of an absent name.
-    let identifier = |term: ATerm| {
-        let name = term.get_head_symbol().name();
-        (!name.is_empty() && !is_no_value(&term)).then(|| Spanned::from(name.to_string()))
-    };
-
-    let mut constructors = Vec::new();
-    for constructor in ATermList::<ATerm>::from(sort.arg(0).protect()).iter() {
-        let mut args = Vec::new();
-        for projection in ATermList::<ATerm>::from(constructor.arg(1).protect()).iter() {
-            let projection_sort = raise_sort(&DataSortExpression::from(projection.arg(1).protect()));
-            args.push((identifier(projection.arg(0).protect()), projection_sort));
-        }
-
-        constructors.push(ConstructorDecl {
-            name: identifier(constructor.arg(0).protect()).expect("a constructor has a name"),
-            args,
-            recogniser: identifier(constructor.arg(2).protect()),
-        });
-    }
+/// Raises a structured sort to `struct c(p: D)?r | …`.
+fn raise_structured_sort(sort: &SortStruct) -> SortExpression {
+    let constructors = sort
+        .constructors()
+        .iter()
+        .map(|constructor| ConstructorDecl {
+            name: Spanned::from(constructor.name().to_string()),
+            args: constructor
+                .projections()
+                .iter()
+                .map(|projection| {
+                    (
+                        projection.name().map(|name| Spanned::from(name.to_string())),
+                        raise_any_sort(&projection.sort().protect()),
+                    )
+                })
+                .collect(),
+            recogniser: constructor.recogniser().map(|name| Spanned::from(name.to_string())),
+        })
+        .collect();
 
     SortExpressionKind::Struct { inner: constructors }.into()
 }
