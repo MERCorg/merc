@@ -981,7 +981,7 @@ fn flatten_product_domain(sort: &SortExpression, domain: &mut Vec<DataSortExpres
     }
 }
 
-/// Lowers the definition of a structured sort. The sorts of its arguments can name an alias.
+/// Lowers the definition of a structured sort.
 fn lower_structured_sort(sort: &StructuredSort) -> DataSortExpression {
     let constructors: Vec<StructuredConstructor> = sort
         .constructors
@@ -1005,7 +1005,8 @@ fn lower_structured_sort(sort: &StructuredSort) -> DataSortExpression {
 /// Lowers the type checked specification `data` to a [`Mcrl2DataSpecification`] that contains:
 ///
 /// - **sorts**: the sorts the user declared without a right-hand side.
-/// - **aliases**: the sorts declared with a right-hand side, which can be a structured sort.
+/// - **aliases**: the sorts declared with a right-hand side, which can be a structured sort, in
+///   normal form.
 /// - **constructors, mappings and equations**: those of the user, then those of the structured sorts
 ///   and the system defined sorts, then the instantiations of the container, function update and
 ///   comparison templates that `data` uses.

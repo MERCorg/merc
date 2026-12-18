@@ -227,7 +227,7 @@ impl DataSpecification {
         // recognisers and projections.
         let written_constructors = spec.constructor_declarations.len();
         let written_maps = spec.map_declarations.len();
-        let structs = desugar_structured_sorts(&mut spec);
+        let mut structs = desugar_structured_sorts(&mut spec);
         debug!(
             "desugared {} structured sort(s) into {} constructor(s)",
             structs.len(),
@@ -261,7 +261,12 @@ impl DataSpecification {
 
         // Expand aliases to a canonical form now that they are known to be
         // acyclic.
-        normalize_sorts(&mut spec, &mut context_sorts);
+        let structured_arguments = structs
+            .iter_mut()
+            .flat_map(|sort| &mut sort.constructors)
+            .flat_map(|constructor| &mut constructor.args)
+            .map(|(_, sort)| sort);
+        normalize_sorts(&mut spec, context_sorts.iter_mut().chain(structured_arguments));
         debug!("normalized alias indirection");
 
         // Additional well-typedness checks over the normalized spec.

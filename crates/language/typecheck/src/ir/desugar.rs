@@ -234,7 +234,8 @@ impl Hoister {
 pub struct StructuredSort {
     /// The name of the sort. It starts with `@` for an anonymous structured sort.
     pub name: String,
-    /// The constructors, whose sorts are resolved but can still name an alias.
+    /// The constructors. Their sorts are normalised in the structured sorts of a
+    /// [`DataSpecification`](crate::DataSpecification).
     pub constructors: Vec<ConstructorDecl>,
 }
 
