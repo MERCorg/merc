@@ -11,6 +11,7 @@ use crate::DataSpecification;
 use crate::InferenceError;
 use crate::ResolvedSortId;
 use crate::Roots;
+use crate::TypedExpression;
 use crate::TypingInfo;
 use crate::WellTypedError;
 use crate::infer_expression_in_scope;
@@ -50,18 +51,39 @@ pub fn check_expression_against<E>(
 where
     E: From<WellTypedError> + From<InferenceError>,
 {
+    check_expression_against_typed(data, scope, expr, expected, typing).map(|_| ())
+}
+
+/// As [`check_expression_against`], but also returns the checked expression with its typing, so
+/// that it can be lowered. Its root is inferred to a subsort of `expected`, which lowering has to
+/// coerce to `expected`.
+pub fn check_expression_against_typed<E>(
+    data: &mut DataSpecification,
+    scope: &Scope,
+    expr: &DataExpr,
+    expected: ResolvedSortId,
+    typing: &mut TypingInfo,
+) -> Result<TypedExpression, E>
+where
+    E: From<WellTypedError> + From<InferenceError>,
+{
     let lowered = prepare_expression::<E>(data, expr)?;
     let (ctx, spec) = data.context_and_specs_mut();
     let equation_typing = infer_expression_in_scope(ctx, spec, &lowered, scope, Some(expected))?;
-    typing.merge(typing_info::build(
+    let info = typing_info::build(
         data,
         Roots::ExpressionAgainst {
             expr: &lowered,
             expected,
         },
         &equation_typing,
-    ));
-    Ok(())
+    );
+    typing.merge(info.clone());
+    Ok(TypedExpression {
+        expr: lowered,
+        typing: equation_typing,
+        info,
+    })
 }
 
 /// Brings `variables`, whose sorts are already resolved to `sorts`, into `scope`, and records each

@@ -10,16 +10,21 @@ use merc_utilities::MercError;
 
 use crate::LinearProcessSpecification;
 use crate::transformations::OnePointEliminations;
+use crate::transformations::cluster_summands;
 use crate::transformations::eliminate_constant_parameters;
 use crate::transformations::instantiate_global_variables;
 use crate::transformations::one_point_rule_rewrite;
 use crate::transformations::order_summand_variables::order_summand_variables;
+use crate::transformations::remove_duplicate_summands;
+use crate::transformations::remove_unreachable_summands;
 use crate::transformations::remove_unused_parameters;
 use crate::transformations::resolve_name_clashes;
+use crate::transformations::rewrite_conditions;
 use crate::transformations::simplify;
 
 /// A transformation that [TransformedLps::new] can apply.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[cfg_attr(feature = "clap", derive(clap::ValueEnum))]
 pub enum LpsTransformation {
     /// Replaces the global variables by values of their sorts, see
     /// [instantiate_global_variables()]. The behaviour of the LPS must not depend on these values.
@@ -48,6 +53,22 @@ pub enum LpsTransformation {
     /// [merc_equations::replace_constants_by_variables]. The result is only meaningful together with
     /// [TransformedLps::sigma], so this must be the last transformation.
     ReplaceConstantsByVariables,
+
+    /// Rewrites every condition and removes the summands whose condition is false, see
+    /// [rewrite_conditions()].
+    RewriteConditions,
+
+    /// Merges the summands with the same action labels into one, with Boolean selectors, see
+    /// [cluster_summands()].
+    ClusterSummands,
+
+    /// Removes the summands that are syntactically equal to an earlier one, see
+    /// [remove_duplicate_summands()].
+    RemoveDuplicateSummands,
+
+    /// Removes the summands that require control values that cannot occur together, by a static
+    /// pairwise analysis, see [remove_unreachable_summands()].
+    RemoveUnreachableSummands,
 }
 
 /// The usual transformations before exploring an LPS explicitly, in the order in which they are
@@ -91,6 +112,24 @@ pub enum AppliedLpsTransformation {
     /// See [LpsTransformation::ReplaceConstantsByVariables]. The values of the variables that it
     /// introduced are [TransformedLps::sigma].
     ReplaceConstantsByVariables,
+    /// See [LpsTransformation::RewriteConditions].
+    RewriteConditions,
+    /// See [LpsTransformation::ClusterSummands].
+    ClusterSummands {
+        /// For every action summand, the indices of the action summands before the
+        /// transformation that it merges.
+        groups: Vec<Vec<usize>>,
+    },
+    /// See [LpsTransformation::RemoveDuplicateSummands].
+    RemoveDuplicateSummands {
+        /// The index that every remaining action summand had before the transformation.
+        summand_origin: Vec<usize>,
+    },
+    /// See [LpsTransformation::RemoveUnreachableSummands].
+    RemoveUnreachableSummands {
+        /// The index that every remaining action summand had before the transformation.
+        summand_origin: Vec<usize>,
+    },
 }
 
 impl AppliedLpsTransformation {
@@ -104,6 +143,10 @@ impl AppliedLpsTransformation {
             Self::RemoveUnusedParameters { .. } => LpsTransformation::RemoveUnusedParameters,
             Self::OrderSummandVariables => LpsTransformation::OrderSummandVariables,
             Self::ReplaceConstantsByVariables => LpsTransformation::ReplaceConstantsByVariables,
+            Self::RewriteConditions => LpsTransformation::RewriteConditions,
+            Self::ClusterSummands { .. } => LpsTransformation::ClusterSummands,
+            Self::RemoveDuplicateSummands { .. } => LpsTransformation::RemoveDuplicateSummands,
+            Self::RemoveUnreachableSummands { .. } => LpsTransformation::RemoveUnreachableSummands,
         }
     }
 }
@@ -239,6 +282,25 @@ impl TransformedLps {
                 let names = lps.variable_names();
                 sigma = replace_constants_by_variables(&mut lps, names, rewriter);
                 AppliedLpsTransformation::ReplaceConstantsByVariables
+            }
+            LpsTransformation::RewriteConditions => {
+                lps = rewrite_conditions(lps, rewriter);
+                AppliedLpsTransformation::RewriteConditions
+            }
+            LpsTransformation::ClusterSummands => {
+                let groups;
+                (lps, groups) = cluster_summands(lps);
+                AppliedLpsTransformation::ClusterSummands { groups }
+            }
+            LpsTransformation::RemoveDuplicateSummands => {
+                let summand_origin;
+                (lps, summand_origin) = remove_duplicate_summands(lps);
+                AppliedLpsTransformation::RemoveDuplicateSummands { summand_origin }
+            }
+            LpsTransformation::RemoveUnreachableSummands => {
+                let summand_origin;
+                (lps, summand_origin) = remove_unreachable_summands(lps, rewriter);
+                AppliedLpsTransformation::RemoveUnreachableSummands { summand_origin }
             }
         };
 

@@ -36,4 +36,5 @@ pub use rewriter::Rewriter;
 pub use sabre_rewriter::SabreContext;
 pub use sabre_rewriter::SabreRewriter;
 pub use set_automaton::SetAutomaton;
+pub use set_automaton::is_first_order;
 pub use set_automaton::is_supported_rule;

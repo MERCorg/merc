@@ -18,10 +18,14 @@ sylvan = ["merc_symbolic/sylvan"]
 
 [dependencies]
 merc_explore = { workspace = true, features = ["clap"] }
+merc_linearisation.workspace = true
 merc_lps = { workspace = true, features = ["clap"] }
 merc_lts = { workspace = true, features = ["clap"] }
+merc_process.workspace = true
 merc_symbolic = { workspace = true, features = ["clap"] }
+merc_syntax.workspace = true
 merc_tools.workspace = true
+merc_typecheck.workspace = true
 merc_unsafety.workspace = true
 merc_utilities.workspace = true
 oxidd.workspace = true

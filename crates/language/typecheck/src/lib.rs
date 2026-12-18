@@ -61,6 +61,7 @@ pub mod internal {
     pub use crate::inference::TypeCheckContext;
     pub use crate::inference::for_each_expr_child;
     pub use crate::instantiate::instantiate_used_templates;
+    pub use crate::instantiate::instantiate_used_templates_with;
     pub use crate::resolution::NameStack;
     pub use crate::resolution::Scope as VariableScope;
     pub use crate::resolution::resolve_in_data_expr;
@@ -126,6 +127,7 @@ pub mod internal {
         pub use crate::checking::ActionTable;
         pub use crate::checking::Scope;
         pub use crate::checking::check_expression_against;
+        pub use crate::checking::check_expression_against_typed;
         pub use crate::checking::collect_binder_sorts;
         pub use crate::checking::declare_variables;
         pub use crate::checking::resolve_declared_sort;

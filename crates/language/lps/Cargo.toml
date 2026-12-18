@@ -15,10 +15,11 @@ version.workspace = true
 metrics = ["merc_explore/metrics", "merc_symbolic/metrics"]
 
 # Derives the `clap::ValueEnum` trait.
-clap = ["merc_rewriter/clap"]
+clap = ["dep:clap", "merc_rewriter/clap"]
 
 [dependencies]
 ahash.workspace = true
+clap = { workspace = true, optional = true }
 delegate.workspace = true
 itertools.workspace = true
 log.workspace = true

@@ -504,8 +504,18 @@ pub(crate) fn extend_system_with_inferred_sorts(
     context_sorts: &[SortExpression],
     system: &UntypedDataSpecification,
     encoding: NumberEncoding,
+    extra_sorts: &[ResolvedSortId],
 ) -> (UntypedDataSpecification, Vec<TemplateInstantiation>) {
     let mut result = system.clone();
+
+    // The sorts of every expression node of a well-typed equation, followed by `extra_sorts`.
+    let inferred_sorts = || {
+        ctx.equation_typing
+            .values()
+            .filter_map(|typing| typing.as_ref().ok())
+            .flat_map(|typing| typing.sorts.iter().copied())
+            .chain(extra_sorts.iter().copied())
+    };
 
     // Reconstruct the set of container sorts `system` already covers.
     let mut container_seen: HashSet<SortExpression> = HashSet::new();
@@ -527,15 +537,13 @@ pub(crate) fn extend_system_with_inferred_sorts(
     );
 
     // Every container sort that shows up as the inferred sort of some
-    // expression node in a well-typed equation, not already covered above.
+    // expression node in a well-typed equation, or in `extra_sorts`, not already covered above.
     let mut container_worklist = Vec::new();
-    for typing in ctx.equation_typing.values().filter_map(|typing| typing.as_ref().ok()) {
-        for &id in &typing.sorts {
-            if matches!(ctx.sorts.get(id), ResolvedSort::Container { .. })
-                && let Some(sort) = resolved_sort_to_syntax(ctx, spec, id)
-            {
-                container_worklist.push(sort);
-            }
+    for id in inferred_sorts() {
+        if matches!(ctx.sorts.get(id), ResolvedSort::Container { .. })
+            && let Some(sort) = resolved_sort_to_syntax(ctx, spec, id)
+        {
+            container_worklist.push(sort);
         }
     }
     // `equation_typing` is a HashMap, so its iteration order (hence the push
@@ -575,11 +583,9 @@ pub(crate) fn extend_system_with_inferred_sorts(
     // already returns `None` for a `ResolvedSort::TypeVar`, which never denotes a
     // comparable data sort, so no extra filter is needed here beyond that.
     let mut comparison_worklist = Vec::new();
-    for typing in ctx.equation_typing.values().filter_map(|typing| typing.as_ref().ok()) {
-        for &id in &typing.sorts {
-            if let Some(sort) = resolved_sort_to_syntax(ctx, spec, id) {
-                comparison_worklist.push(sort);
-            }
+    for id in inferred_sorts() {
+        if let Some(sort) = resolved_sort_to_syntax(ctx, spec, id) {
+            comparison_worklist.push(sort);
         }
     }
     comparison_worklist.sort();
@@ -813,6 +819,17 @@ fn collect_system_sorts(sort: &SortExpression, out: &mut Vec<SortExpression>, mo
     expect(dead_code, reason = "only the `internal` API uses it")
 )]
 pub fn instantiate_used_templates(data: &DataSpecification) -> (TypeCheckContext, UntypedDataSpecification) {
+    instantiate_used_templates_with(data, &[])
+}
+
+/// As [instantiate_used_templates], but also instantiates the templates for `extra_sorts`: the
+/// sorts used outside the data specification, such as in the process part of a specification,
+/// which the context of `data` does not record.
+#[cfg_attr(not(feature = "internal"), allow(dead_code))]
+pub fn instantiate_used_templates_with(
+    data: &DataSpecification,
+    extra_sorts: &[ResolvedSortId],
+) -> (TypeCheckContext, UntypedDataSpecification) {
     let spec = data.data_specification();
     let context_sorts = data.context_sorts();
     let encoding = data.number_encoding();
@@ -841,6 +858,7 @@ pub fn instantiate_used_templates(data: &DataSpecification) -> (TypeCheckContext
         context_sorts,
         &generated,
         encoding,
+        extra_sorts,
     );
     instantiations.extend(more_instantiations);
 

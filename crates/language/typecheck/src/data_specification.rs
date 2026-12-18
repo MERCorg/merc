@@ -693,11 +693,11 @@ fn flatten_function_domain_rec(sort: &SortExpression, domain: &mut Vec<SortExpre
 pub struct TypedExpression {
     /// The expression, with its variables resolved and its built-in operator nodes rewritten
     /// into applications.
-    expr: DataExpr,
+    pub(crate) expr: DataExpr,
     /// The inferred sort of every node of `expr`, and the resolution of every name.
-    typing: EquationTyping,
+    pub(crate) typing: EquationTyping,
     /// The span-keyed typing of `expr`.
-    info: TypingInfo,
+    pub(crate) info: TypingInfo,
 }
 
 impl TypedExpression {
