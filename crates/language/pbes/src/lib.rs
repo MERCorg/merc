@@ -14,9 +14,9 @@ mod well_typed;
 
 pub(crate) use pbes_expression::fmt_variables;
 
+pub use counter_example::CounterExampleKind;
 pub use counter_example::counter_example_index;
-pub use counter_example::is_counter_example_name;
-pub use counter_example::is_counter_example_positive;
+pub use counter_example::has_counter_example_information;
 pub use equation_system::EquationSystem;
 pub use equation_system::ExprNode;
 pub use equation_system::ExprNodeMut;
@@ -67,7 +67,9 @@ pub use transformations::is_srf;
 pub use transformations::one_point_rule_rewrite;
 pub use transformations::pbes_to_pre_srf;
 pub use transformations::pbes_to_srf;
+pub use transformations::pre_srf_to_srf;
 pub use transformations::quantifiers_inside;
+pub use transformations::remove_counter_example_info;
 pub use transformations::replace_instantiations;
 pub use transformations::simplify;
 pub use transformations::simplify_pbes;
