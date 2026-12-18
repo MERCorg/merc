@@ -711,13 +711,20 @@ pub(crate) fn is_internal_sort(sort: &DataSortExpression) -> bool {
 /// When `sort` contains an internal sort of the standard sorts, whose name starts with `@`.
 pub fn raise_sort(sort: &DataSortExpression) -> SortExpression {
     assert!(!is_internal_sort(sort), "the internal sort {sort} cannot be raised");
+    raise_any_sort(sort)
+}
+
+/// See [raise_sort], for a sort that may contain sorts whose name starts with `@`, such as the
+/// `@struct0` that type checking declares for an anonymous structured sort. These become references
+/// to that name, so the result is not always specification text.
+pub(crate) fn raise_any_sort(sort: &DataSortExpression) -> SortExpression {
     if is_structured_sort(sort) {
         raise_structured_sort(&StructuredSort::from(ATerm::from(sort.clone())))
     } else if is_function_sort(sort) {
         let arrow = SortArrow::from(ATerm::from(sort.clone()));
         SortExpressionKind::FlattenedFunction {
-            domain: arrow.domain().iter().map(|domain| raise_sort(&domain)).collect(),
-            range: Box::new(raise_sort(&arrow.codomain().protect())),
+            domain: arrow.domain().iter().map(|domain| raise_any_sort(&domain)).collect(),
+            range: Box::new(raise_any_sort(&arrow.codomain().protect())),
         }
         .into()
     } else if is_container_sort(sort) {
@@ -729,7 +736,7 @@ pub fn raise_sort(sort: &DataSortExpression) -> SortExpression {
             ContainerSortKind::FSet => ComplexSort::FSet,
             ContainerSortKind::FBag => ComplexSort::FBag,
         };
-        SortExpressionKind::Complex(kind, Box::new(raise_sort(&container.element_sort().protect()))).into()
+        SortExpressionKind::Complex(kind, Box::new(raise_any_sort(&container.element_sort().protect()))).into()
     } else {
         let name = sort.name();
         match [Sort::Bool, Sort::Pos, Sort::Nat, Sort::Int, Sort::Real]
@@ -752,7 +759,7 @@ fn raise_structured_sort(sort: &StructuredSort) -> SortExpression {
             args: constructor
                 .arguments
                 .iter()
-                .map(|(projection, sort)| (projection.clone().map(Spanned::from), raise_sort(sort)))
+                .map(|(projection, sort)| (projection.clone().map(Spanned::from), raise_any_sort(sort)))
                 .collect(),
             recogniser: constructor.recogniser.map(Spanned::from),
         })
