@@ -1,4 +1,5 @@
 use std::collections::HashMap;
+use std::collections::HashSet;
 use std::convert::Infallible;
 use std::ops::ControlFlow;
 
@@ -28,8 +29,6 @@ use merc_typecheck::internal::checking::resolve_single_candidate;
 use merc_typecheck::internal::collect_sort_name_references;
 use merc_typecheck::internal::declared_span;
 use merc_typecheck::internal::display_sort;
-use merc_typecheck::internal::is_materializable;
-use merc_typecheck::internal::join_sorts;
 use merc_typecheck::internal::push_resolved_name;
 use merc_typecheck::internal::push_sort_references;
 use merc_typecheck::internal::real_sort;
@@ -73,7 +72,7 @@ pub(super) fn check_process_specification(
         &mut typing,
         &spec.global_variables,
         tables.global_sorts.iter().copied(),
-    );
+    )?;
 
     for process in &tables.processes {
         let declaration = process.declaration;
@@ -81,7 +80,7 @@ pub(super) fn check_process_specification(
         // A process's own parameters are in scope throughout its body.
         let mut scope = globals.clone();
         let sorts = process.parameter_sorts.iter().copied();
-        declare_variables(data, &mut scope, &mut typing, &declaration.params, sorts);
+        declare_variables(data, &mut scope, &mut typing, &declaration.params, sorts)?;
 
         collect_scope(data, &declaration.body, &mut scope, &mut sort_references, &mut typing)?;
         check_process_expr(data, tables, Some(process), &scope, &declaration.body, &mut typing)?;
@@ -177,6 +176,7 @@ fn check_process_expr(
                 check_comm_set(comm)?;
             }
             ProcessExprKind::Rename { renames, .. } => {
+                check_rename_set(renames)?;
                 for r in renames {
                     check_action_names(tables, std::slice::from_ref(&r.from), typing)?;
                     check_action_names(tables, std::slice::from_ref(&r.to), typing)?;
@@ -295,17 +295,19 @@ fn check_arguments(
     Ok(())
 }
 
-/// Resolves `P(x = e, ...)` (the assignment form of process instantiation) against every
-/// same-named process declaration whose parameters cover every assigned identifier, requiring
-/// exactly one to succeed. Unlike [`check_action_or_process`], this is not arity-filtered: an
-/// assignment list may legally leave some parameters unassigned.
+/// Checks `P(d_1 = t_1, ...)` and `P()`, the assignment form of process instantiation, in the
+/// body of `caller`. A parameter that `assignments` leaves out keeps its current value.
 ///
-/// Merges only the single successful candidate's `TypingInfo` into `typing`, plus a
-/// [`ResolvedName::Process`] at `name`'s own span.
+/// Merges the typing of the instance into `typing`, plus a [`ResolvedName::Process`] at `name`'s
+/// own span.
 ///
-/// A parameter that `assignments` leaves out keeps the value of the parameter of `caller` with
-/// the same name, so `caller` must have a parameter with that name and sort, as in mCRL2; `init`
-/// (a `caller` of `None`) must assign every parameter.
+/// # Errors
+///
+/// Following Groote & Mousavi, Definitions 15.2.9.13 and 15.2.9.14:
+/// - [`ProcessError::AssignmentOutsideOwnBody`] unless `caller` is a declaration of `P`;
+/// - [`ProcessError::AssignmentToOverloadedProcess`] unless `P` has exactly one declaration;
+/// - an error if some `d_j` is not a parameter of `P`, is assigned twice, or `t_j` does not
+///   check against the sort of `d_j`.
 #[expect(
     clippy::too_many_arguments,
     reason = "the checks share the declaration tables and typing"
@@ -333,6 +335,20 @@ fn check_instantiation(
                 .chain(tables.processes_by_name.keys())
                 .cloned()
                 .collect(),
+        });
+    }
+
+    if caller.is_none_or(|caller| caller.declaration.identifier.node != name.node) {
+        return Err(ProcessError::AssignmentOutsideOwnBody {
+            process: name.node.clone(),
+            span: span.clone(),
+        });
+    }
+    if indices.len() > 1 {
+        return Err(ProcessError::AssignmentToOverloadedProcess {
+            process: name.node.clone(),
+            count: indices.len(),
+            span: span.clone(),
         });
     }
 
@@ -369,20 +385,6 @@ fn check_instantiation(
         },
     );
     typing.merge(matched_typing);
-
-    let process = &tables.processes[index];
-    for (parameter, &sort) in process.declaration.params.iter().zip(&process.parameter_sorts) {
-        let name = &parameter.identifier.node;
-        let assigned = assignments.iter().any(|assignment| assignment.identifier == *name);
-        let inherited = caller.and_then(|caller| caller.parameter_sort(name)) == Some(sort);
-        if !assigned && !inherited {
-            return Err(ProcessError::UnassignedProcessParameter {
-                process: process.declaration.identifier.node.clone(),
-                name: name.clone(),
-                span: span.clone(),
-            });
-        }
-    }
     Ok(())
 }
 
@@ -451,7 +453,8 @@ fn check_action_names(
     Ok(())
 }
 
-/// Checks that `comm`'s combined actions have a jointly compatible sort.
+/// Checks that the actions of `comm` and its result have one common declared sort list
+/// (Groote & Mousavi, Definition 15.2.9.7).
 ///
 /// Called after [`check_action_names`] has already confirmed every name `comm` mentions is
 /// declared, so every name here has at least one candidate overload.
@@ -561,7 +564,23 @@ fn try_from_overloads(
     false
 }
 
-/// The `rename` counterpart of [`check_comm_sorts`].
+/// Checks that every action label is renamed at most once (Groote & Mousavi,
+/// Definition 15.2.9.10); otherwise the result would depend on which renaming is applied.
+fn check_rename_set(renames: &[Rename]) -> Result<(), ProcessError> {
+    let mut seen = HashSet::new();
+    for rename in renames {
+        if !seen.insert(rename.from.as_str()) {
+            return Err(ProcessError::DuplicateRename {
+                name: rename.from.node.clone(),
+                span: rename.from.span.clone(),
+            });
+        }
+    }
+    Ok(())
+}
+
+/// The `rename` counterpart of [`check_comm_sorts`]: `from` and `to` have one common declared
+/// sort list (Groote & Mousavi, Definition 15.2.9.10).
 fn check_rename_sorts(
     data: &mut DataSpecification,
     tables: &DeclarationTables,
@@ -619,24 +638,16 @@ fn combined_sort_matches(
         });
     }
 
+    // Groote & Mousavi, Definitions 15.2.9.7 and 15.2.9.10: all actions share one declared sort
+    // list, so a subsort is not enough. Sorts are interned, so equal sorts have equal ids.
     let mut failure: Option<(usize, ResolvedSortId, ResolvedSortId)> = None;
     'positions: for (position, &expected) in to_domain.iter().enumerate() {
-        let mut joined = tables.actions.action_domains[from_indices[0]][position];
-        for &index in &from_indices[1..] {
-            let candidate = tables.actions.action_domains[index][position];
-            let next = join_sorts(data, joined, candidate)
-                .filter(|&sort| is_materializable(data, joined, sort) && is_materializable(data, candidate, sort));
-            joined = match next {
-                Some(sort) => sort,
-                None => {
-                    failure = Some((position, joined, candidate));
-                    break 'positions;
-                }
-            };
-        }
-        if !is_materializable(data, joined, expected) {
-            failure = Some((position, joined, expected));
-            break;
+        for &index in from_indices {
+            let found = tables.actions.action_domains[index][position];
+            if found != expected {
+                failure = Some((position, found, expected));
+                break 'positions;
+            }
         }
     }
 

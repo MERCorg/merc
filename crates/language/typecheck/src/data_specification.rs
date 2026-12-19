@@ -18,7 +18,6 @@ use merc_syntax::VarId;
 
 use crate::AliasError;
 use crate::EquationTyping;
-use crate::InferenceError;
 use crate::NumberEncoding;
 use crate::Roots;
 #[cfg(test)]
@@ -33,6 +32,8 @@ use crate::assign_declaration_ids;
 use crate::basic_sort_data_specification;
 use crate::build_signature;
 use crate::check_aliases;
+use crate::check_anonymous_constructor_targets;
+use crate::check_constructor_targets;
 use crate::check_equation_well_formedness;
 use crate::check_no_system_function_redeclaration;
 use crate::check_products_within_domains;
@@ -146,6 +147,7 @@ impl DataSpecification {
         resolve_data_specification_variables(&mut spec);
 
         // Hoist anonymous structured sorts into fresh named declarations.
+        check_anonymous_constructor_targets(&spec)?;
         hoist_anonymous_structs(&mut spec);
         debug!(
             "hoisted anonymous structs; {} sort declaration(s) remain",
@@ -207,6 +209,9 @@ impl DataSpecification {
                 },
             }
         })?;
+
+        // Structured and container sorts have exactly their own constructors.
+        check_constructor_targets(&spec)?;
 
         // Desugar structured sorts into abstract sorts plus their constructors,
         // recognisers and projections.
@@ -275,6 +280,21 @@ impl DataSpecification {
         // Resolve `system`'s own declarations.
         resolve_system_signature(&mut context, &spec, &system)?;
         debug!("resolved the system signature");
+
+        // No variable of a user equation has the name of a constructor or mapping.
+        {
+            let signature = context.signature.as_deref().expect("the signature was built");
+            for block in &spec.equation_declarations {
+                for variable in &block.variables {
+                    signature.check_variable_name(&variable.identifier.node, &variable.identifier.span)?;
+                }
+                for equation in &block.equations {
+                    for expr in equation.condition.iter().chain([&equation.lhs, &equation.rhs]) {
+                        signature.check_binder_names(expr)?;
+                    }
+                }
+            }
+        }
 
         debug!(
             "Signature: \n{}",
@@ -455,7 +475,19 @@ impl DataSpecification {
     ///
     /// Takes `&mut self` because inference interns the sorts it discovers into
     /// the shared context; the specification itself is not modified.
-    pub fn typecheck_expression(&mut self, expr: &DataExpr) -> Result<TypedExpression, InferenceError> {
+    ///
+    /// # Errors
+    ///
+    /// [WellTypedError::VariableNamedAsFunction] if a binder of `expr` has the name of a
+    /// constructor or mapping (Groote & Mousavi, Table 15.1), and [WellTypedError::Inference] if
+    /// `expr` has no least typing.
+    pub fn typecheck_expression(&mut self, expr: &DataExpr) -> Result<TypedExpression, WellTypedError> {
+        self.context()
+            .signature
+            .as_deref()
+            .expect("the signature was built")
+            .check_binder_names(expr)?;
+
         // Ties every occurrence of one of `expr`'s own binders to it.
         let mut expr = expr.clone();
         resolve_data_expr_variables(&mut expr);

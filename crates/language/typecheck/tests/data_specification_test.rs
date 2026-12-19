@@ -13,6 +13,7 @@ use merc_typecheck::WellTypedError;
 use merc_utilities::random_test;
 use rand::Rng;
 use rand::RngExt;
+use test_case::test_case;
 
 /// Type checks `text`, asserting it is accepted (`expect_ok`) or rejected.
 #[track_caller]
@@ -690,4 +691,86 @@ fn test_function_update_template_variables_do_not_collide_with_user_names() {
          g: Nat # Bool -> Nat;",
         true,
     );
+}
+
+/// The examples and definitions of Groote & Mousavi, Chapter 15.1, with the book's verdict:
+/// accepted iff well-typed. The book allows a few more, where merc is stricter on purpose
+/// (covariant containers, constants overloaded in two sorts); those are not listed.
+#[test_case("map f: Real # Nat -> Bool; g: Bool; eqn g = f(0,0);", true ; "ex_15_1_13")]
+#[test_case("map f: Real # Nat -> Bool; f: Nat # Real -> Bool; g: Bool; eqn g = f(0,0);", false ; "ex_15_1_14")]
+#[test_case("map f: Real # Nat -> Nat; f: Nat # Real -> Real; h: Real -> Bool; g: Bool; eqn g = h(f(0,0));", true ; "ex_15_1_15")]
+#[test_case("map f: Real -> Nat -> Bool; f: Nat -> Real -> Bool; g: Bool; eqn g = f(0)(0);", true ; "ex_15_1_16")]
+#[test_case("map f: Nat -> Bool; f: Real -> Bool; h: (Nat -> Bool) -> Bool; h: (Real -> Bool) -> Bool; g: Bool; eqn g = f(0) && h(f);", true ; "ex_15_1_17a")]
+#[test_case("map f: Nat -> Bool; f: Real -> Bool; h: (Nat -> Bool) -> Bool; h: (Real -> Bool) -> Bool; g: Bool; eqn g = x(0) && h(x) whr x = f end;", false ; "ex_15_1_17b")]
+#[test_case("map f: List(Nat) -> List(Nat); f: List(Bool) -> List(Bool); g: List(Nat); eqn g = f(x) whr x = 0 |> [] end;", true ; "ex_15_1_10a")]
+#[test_case("map f: List(Nat) -> List(Nat); f: List(Bool) -> List(Bool); g: Bool; eqn g = f([]) == f([]);", false ; "ex_15_1_10b")]
+#[test_case("map g: Real -> Real; var x: Real; eqn g(x) = x + (3 + 0);", true ; "ex_15_1_18a")]
+#[test_case("map s: Real -> Set(Real); var x: Real; eqn s(x) = {x, y, 5} whr y = 17 end;", true ; "ex_15_1_18b")]
+#[test_case("map g: Set(Real); eqn g = {0, 1, 2/3};", true ; "exc_15_1_19_2")]
+#[test_case("map g: Bool; eqn g = [] == [];", false ; "exc_15_1_19_3")]
+#[test_case("map g: Bool; eqn g = x == 0 whr x = head([]) end;", true ; "exc_15_1_19_5")]
+#[test_case("map g: Bool; eqn g = x == 0 && x != 5/2 whr x = head([]) end;", true ; "exc_15_1_19_6")]
+#[test_case("map f: List(Nat) -> List(Nat); eqn f([]) = [];", true ; "ex_15_1_27")]
+#[test_case("map f: List(Nat) -> List(Nat); f: List(Nat) -> List(Bool); eqn f([]) = [];", false ; "ex_15_1_28")]
+#[test_case("map f: List(Nat) -> List(Nat); f: List(Bool) -> List(Nat); eqn f([]) = [];", false ; "ex_15_1_29")]
+#[test_case("map h: (Nat -> Nat) -> Bool; k: Nat -> Pos; eqn h(k) = true;", true ; "def_15_1_8_function_range")]
+#[test_case("cons one: Real;", false ; "def_15_1_7_real")]
+#[test_case("cons c: List(Nat);", false ; "def_15_1_7_list")]
+#[test_case("cons c: Set(Nat);", false ; "def_15_1_7_set")]
+#[test_case("cons c: Bag(Nat);", false ; "def_15_1_7_bag")]
+#[test_case("cons c: FSet(Nat);", false ; "def_15_1_7_fset")]
+#[test_case("sort L = List(Nat); cons c: L;", false ; "def_15_1_7_list_alias")]
+#[test_case("sort D = struct a | b; cons c: D;", false ; "def_15_1_7_struct")]
+#[test_case("sort D = struct a; E = D; cons c: E;", false ; "def_15_1_7_struct_alias")]
+#[test_case("sort N = Nat; cons c: N;", false ; "def_15_1_7_nat_alias")]
+#[test_case("sort N = Pos; cons c: Pos -> N;", false ; "def_15_1_7_pos_alias")]
+#[test_case("sort F = Nat -> Nat; cons c: F;", false ; "def_15_1_7_function_alias")]
+#[test_case("cons c: Nat -> Nat -> Nat;", false ; "def_15_1_7_function")]
+#[test_case("sort D; cons c: D; map c: D;", false ; "def_15_1_7_cons_and_map")]
+#[test_case("sort D; cons c: D; map c: Nat -> D;", true ; "def_15_1_7_cons_and_map_overloaded")]
+#[test_case("sort D; cons f: D -> D;", false ; "ex_15_1_6")]
+#[test_case("sort D = struct f(x: D);", false ; "def_15_1_5_struct")]
+#[test_case("sort D = struct f(x: E); E = struct g(y: D);", false ; "def_15_1_5_mutual")]
+#[test_case("sort D; cons f: List(D) -> D;", true ; "def_15_1_5_list")]
+#[test_case("sort D; cons f: (Nat -> D) -> D;", true ; "def_15_1_5_function")]
+#[test_case("map x: Nat; var x: Nat; eqn x = x;", false ; "table_15_1_variable")]
+#[test_case("map f: Nat; g: Nat -> Nat; eqn g = lambda f: Nat. f;", false ; "table_15_1_lambda")]
+#[test_case("map f: Nat; g: Bool; eqn g = forall f: Nat. f == f;", false ; "table_15_1_forall")]
+#[test_case("map g: Nat; eqn g = x whr x = x + 1 end;", false ; "table_15_1_whr_unbound")]
+#[test_case("map g: Nat -> Nat; var x: Nat; eqn g(x) = x whr x = x + 1 end;", true ; "table_15_1_whr_outer")]
+#[test_case("map b: Bag(Nat); eqn b = {1: -1};", false ; "table_15_1_bag_count_int")]
+#[test_case("map b: Bag(Nat); eqn b = {1: 2};", true ; "table_15_1_bag_count_pos")]
+#[test_case("map b: Bag(Nat); eqn b = {x: Nat | x - 1};", false ; "table_15_1_bag_comprehension_int")]
+#[test_case("map b: Bag(Nat); eqn b = {x: Nat | x};", true ; "table_15_1_bag_comprehension_nat")]
+#[cfg_attr(miri, ignore)] // Test is too slow under miri
+fn test_book_chapter_15_1(text: &str, well_typed: bool) {
+    check(text, well_typed);
+}
+
+#[test]
+#[cfg_attr(miri, ignore)] // Test is too slow under miri
+fn test_constructor_for_an_anonymous_struct_is_rejected() {
+    // An anonymous `struct` is a structured sort, which has exactly the constructors of its
+    // declaration (Groote & Mousavi, Definitions 15.1.2 and 15.1.7).
+    for spec in ["cons c: struct a | b;", "cons c: Nat -> struct a | b;"] {
+        check_err(spec);
+    }
+}
+
+#[test]
+#[cfg_attr(miri, ignore)] // Test is too slow under miri
+fn test_typecheck_expression_rejects_a_binder_named_as_a_mapping() {
+    // Groote & Mousavi, Table 15.1: a bound variable may not have the name of a mapping, also in
+    // an expression checked on its own.
+    let mut spec = DataSpecification::from_untyped(UntypedDataSpecification::parse("map f: Nat;").unwrap()).unwrap();
+    for text in [
+        "exists f: Nat. f == 1",
+        "lambda f: Nat. f",
+        "{ f: Nat | f == 1 }",
+        "1 whr f = 2 end",
+        "exists max: Nat. max == 1",
+    ] {
+        let expr = merc_syntax::DataExpr::parse(text).unwrap();
+        assert!(spec.typecheck_expression(&expr).is_err(), "accepted: {text}");
+    }
 }

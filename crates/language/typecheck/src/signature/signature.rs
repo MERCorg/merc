@@ -1,10 +1,15 @@
 use std::collections::HashMap;
+use std::convert::Infallible;
 use std::fmt;
+use std::ops::ControlFlow;
 use std::sync::Arc;
 
+use merc_syntax::DataExpr;
+use merc_syntax::DataExprKind;
 use merc_syntax::SortExpression;
 use merc_syntax::SortExpressionKind;
 use merc_syntax::Span;
+use merc_syntax::Traverse;
 use merc_syntax::UntypedDataSpecification;
 
 use crate::BUILTIN_SCHEME_TEMPLATE;
@@ -27,7 +32,7 @@ pub(crate) struct PolySortScheme {
     pub(crate) sort: ResolvedSortId,
 }
 
-/// The (S, C, M) signature of a specification (Definition 15.1.5): the resolved
+/// The (S, C, M) signature of a specification (Definition 15.1.1): the resolved
 /// overload set of every constructor and mapping name, the lookup table for
 /// overload resolution.
 ///
@@ -42,6 +47,56 @@ pub(crate) struct Signature {
 }
 
 impl Signature {
+    /// Whether `name` is a constructor or mapping of this signature, user-declared or
+    /// system-defined (including the polymorphic ones of Appendix B), of any sort.
+    pub(crate) fn declares_function(&self, name: &str) -> bool {
+        self.constructors.contains_key(name) || self.mappings.contains_key(name) || self.schemes.contains_key(name)
+    }
+
+    /// Checks that a data variable declared as `name` at `span` does not have the name of a
+    /// constructor or mapping.
+    ///
+    /// # Errors
+    ///
+    /// [WellTypedError::VariableNamedAsFunction] if it does: Groote & Mousavi, Section 15.1.2,
+    /// "It is also not allowed that a variable takes the same name as a mapping or a constructor,
+    /// independent of its type" (the premises of the variable and binder rules of Table 15.1),
+    /// and Definition 15.2.10.3 and .6 for process parameters and global variables.
+    pub(crate) fn check_variable_name(&self, name: &str, span: &Span) -> Result<(), WellTypedError> {
+        if self.declares_function(name) {
+            return Err(WellTypedError::VariableNamedAsFunction {
+                name: name.to_string(),
+                span: span.clone(),
+            });
+        }
+        Ok(())
+    }
+
+    /// Checks [Signature::check_variable_name] for every variable that `expr` binds: by `lambda`,
+    /// a quantifier, a set or bag comprehension, or `whr`.
+    pub(crate) fn check_binder_names(&self, expr: &DataExpr) -> Result<(), WellTypedError> {
+        expr.try_visit(|node| {
+            match &node.node {
+                DataExprKind::Lambda { variables, .. } | DataExprKind::Quantifier { variables, .. } => {
+                    for variable in variables {
+                        self.check_variable_name(&variable.identifier.node, &variable.identifier.span)?;
+                    }
+                }
+                DataExprKind::SetBagComp { variable, .. } => {
+                    self.check_variable_name(&variable.identifier.node, &variable.identifier.span)?;
+                }
+                DataExprKind::Whr { assignments, .. } => {
+                    for assignment in assignments {
+                        self.check_variable_name(&assignment.identifier, &assignment.span)?;
+                    }
+                }
+                _ => {}
+            }
+            Ok(ControlFlow::<Infallible>::Continue(()))
+        })
+        .map(|_| ())
+    }
+
     /// Renders `self` with every overload's [`ResolvedSortId`] resolved to its
     /// printable sort (via [`DisplaySortContext`]), sorted by name so the
     /// output is deterministic.
@@ -145,7 +200,7 @@ fn compute_signature(ctx: &mut TypeCheckContext, spec: &UntypedDataSpecification
 }
 
 /// Checks and collects `decl_spec`'s own constructor/mapping declarations into `signature`,
-/// running every signature-level well-typedness rule of Definition 15.1.5/15.1.7 `is_well_typed`
+/// running every signature-level well-typedness rule of Definition 15.1.7 `is_well_typed`
 /// doesn't already cover post-normalization:
 ///
 /// - no product sort outside a function domain,
@@ -346,15 +401,20 @@ mod tests {
         // The signature is resolved before normalization and the declaration
         // sorts after; both must agree on the interned ids, also through an
         // alias chain onto a struct representative.
-        let spec = typecheck("sort D; A = B; B = struct s; cons c: A; map g: D -> Bool;");
+        let spec = typecheck("sort D; A = B; B = struct s | c; map g: D -> Bool; h: A -> Bool;");
         let signature = spec.signature();
+        // The desugared constructors of `B`, in declaration order: `s` and `c`.
         assert_eq!(
             signature.constructors["c"],
-            vec![spec.sort_of_constructor(merc_syntax::ConstructorId::new(0))]
+            vec![spec.sort_of_constructor(merc_syntax::ConstructorId::new(1))]
         );
         assert_eq!(
             signature.mappings["g"],
             vec![spec.sort_of_map(merc_syntax::MapId::new(0))]
+        );
+        assert_eq!(
+            signature.mappings["h"],
+            vec![spec.sort_of_map(merc_syntax::MapId::new(1))]
         );
     }
 

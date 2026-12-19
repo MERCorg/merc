@@ -55,10 +55,12 @@ pub enum ProcessError {
 
     #[error("'{name}' is not a parameter of process '{process}'")]
     UnknownProcessParameter { process: String, name: String, span: Span },
-    /// A process instance in assignment notation leaves out a parameter that the calling process
-    /// does not have, with the same sort, to take the value from.
-    #[error("the parameter '{name}' of process '{process}' is not assigned a value")]
-    UnassignedProcessParameter { process: String, name: String, span: Span },
+    /// `P(d = t)` or `P()` occurs outside the body of `P`.
+    #[error("the assignment form '{process}(...)' may only be used in the body of '{process}'")]
+    AssignmentOutsideOwnBody { process: String, span: Span },
+    /// `P(d = t)` or `P()` refers to a process with more than one declaration.
+    #[error("the assignment form '{process}(...)' requires a single declaration of '{process}', but there are {count}")]
+    AssignmentToOverloadedProcess { process: String, count: usize, span: Span },
 
     #[error("the action '{name}' is not declared")]
     UndeclaredAction {
@@ -69,10 +71,8 @@ pub enum ProcessError {
         candidates: Vec<String>,
     },
 
-    /// No way to pick one declared overload per action in a `comm` rule's
-    /// left-hand side and one for its right-hand side makes every left-hand
-    /// action's sort combine into something assignable to the right-hand
-    /// action's declared sort.
+    /// No choice of one declared overload per action in a `comm` rule's left-hand side and one
+    /// for its right-hand side gives all of them the same sort list.
     #[error("the communication '{lhs} -> {result}' cannot be type checked: {reason}")]
     IncompatibleCommunication {
         /// The left-hand actions, already joined with `|` (e.g. `"a|b"`).
@@ -88,8 +88,8 @@ pub enum ProcessError {
     /// communication of the same `comm`.
     #[error("the action '{name}' occurs at the left and the right of a communication")]
     CommunicationResultCommunicates { name: String, span: Span },
-    /// The `rename` counterpart: no declared overload of `from` has a sort
-    /// assignable to any declared overload of `to`.
+    /// The `rename` counterpart: no declared overload of `from` has the sort of a declared
+    /// overload of `to`.
     #[error("the rename '{from} -> {to}' cannot be type checked: {reason}")]
     IncompatibleRename {
         from: String,
@@ -97,6 +97,9 @@ pub enum ProcessError {
         reason: SortMismatch,
         span: Span,
     },
+    /// An action label is renamed more than once in one `rename`.
+    #[error("the action '{name}' is renamed more than once")]
+    DuplicateRename { name: String, span: Span },
 }
 
 /// Why the action sorts of a `comm` or `rename` rule do not fit together, reported for the first
@@ -109,9 +112,9 @@ pub enum SortMismatch {
     /// Two of the actions take a different number of parameters.
     #[error("one action takes {found} parameter(s), another takes {expected}")]
     Arity { found: usize, expected: usize },
-    /// The sorts at the 1-based parameter `position` cannot be joined, or the joined sort is not
-    /// assignable to the result action's sort.
-    #[error("parameter {position} has sort '{lhs}', which is not compatible with '{rhs}'")]
+    /// The sort at the 1-based parameter `position` of one action differs from the result
+    /// action's sort there.
+    #[error("parameter {position} has sort '{lhs}', which differs from '{rhs}'")]
     Parameter { position: usize, lhs: String, rhs: String },
 }
 
@@ -130,12 +133,14 @@ impl ProcessError {
             | ProcessError::NoMatchingOverload { span, .. }
             | ProcessError::AmbiguousActionOrProcess { span, .. }
             | ProcessError::UnknownProcessParameter { span, .. }
-            | ProcessError::UnassignedProcessParameter { span, .. }
+            | ProcessError::AssignmentOutsideOwnBody { span, .. }
+            | ProcessError::AssignmentToOverloadedProcess { span, .. }
             | ProcessError::UndeclaredAction { span, .. }
             | ProcessError::IncompatibleCommunication { span, .. }
             | ProcessError::AmbiguousCommunication { span, .. }
             | ProcessError::CommunicationResultCommunicates { span, .. }
-            | ProcessError::IncompatibleRename { span, .. } => Some(span),
+            | ProcessError::IncompatibleRename { span, .. }
+            | ProcessError::DuplicateRename { span, .. } => Some(span),
         }
     }
 

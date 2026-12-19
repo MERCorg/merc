@@ -113,17 +113,10 @@ const SNAPSHOT_VERSION: u32 = 4;
 #[test_case(include_str!("../../../../examples/mCRL2/industrial/1394/1394-fin.mcrl2"), "tests/snapshot/result_1394-fin.mcrl2" ; "1394-fin.mcrl2")]
 #[test_case(include_str!("../../../../examples/mCRL2/industrial/DIRAC/SMS.mcrl2"), "tests/snapshot/result_sms.mcrl2" ; "sms.mcrl2")]
 #[test_case(include_str!("../../../../examples/mCRL2/industrial/DIRAC/WMS.mcrl2"), "tests/snapshot/result_wms.mcrl2" ; "wms.mcrl2")]
-#[test_case(include_str!("../../../../examples/mCRL2/industrial/ERTMS/version1A/section_I/IU/ertms-hl3.mcrl2"), "tests/snapshot/result_ertms-hl3.mcrl2" ; "ertms-hl3.mcrl2")]
-#[test_case(include_str!("../../../../examples/mCRL2/industrial/ERTMS/version1A/section_II/IU/ertms-hl3.announce.mcrl2"), "tests/snapshot/result_ertms-hl3.announce.mcrl2" ; "ertms-hl3.announce.mcrl2")]
 // #[test_case(include_str!("../../../../examples/mCRL2/industrial/MLV/MLV.mcrl2"), "tests/snapshot/result_mlv.mcrl2" ; "mlv.mcrl2")]
 #[test_case(include_str!("../../../../examples/mCRL2/industrial/alma/alma.mcrl2"), "tests/snapshot/result_alma.mcrl2" ; "alma.mcrl2")]
 #[test_case(include_str!("../../../../examples/mCRL2/industrial/brp/brp.mcrl2"), "tests/snapshot/result_brp.mcrl2" ; "brp.mcrl2")]
 #[test_case(include_str!("../../../../examples/mCRL2/industrial/chatbox/chatbox.mcrl2"), "tests/snapshot/result_chatbox.mcrl2" ; "chatbox.mcrl2")]
-#[test_case(include_str!("../../../../examples/mCRL2/industrial/flexray/3_Ideal_trace.expanded.mcrl2"), "tests/snapshot/result_3_ideal_trace.expanded.mcrl2" ; "3_ideal_trace.expanded.mcrl2")]
-#[test_case(include_str!("../../../../examples/mCRL2/industrial/flexray/3_Mute_follower.expanded.mcrl2"), "tests/snapshot/result_3_mute_follower.expanded.mcrl2" ; "3_mute_follower.expanded.mcrl2")]
-#[test_case(include_str!("../../../../examples/mCRL2/industrial/flexray/3_Mute_leader.expanded.mcrl2"), "tests/snapshot/result_3_mute_leader.expanded.mcrl2" ; "3_mute_leader.expanded.mcrl2")]
-#[test_case(include_str!("../../../../examples/mCRL2/industrial/flexray/3_Regular.expanded.mcrl2"), "tests/snapshot/result_3_regular.expanded.mcrl2" ; "3_regular.expanded.mcrl2")]
-#[test_case(include_str!("../../../../examples/mCRL2/industrial/flexray/Big_Deaf_follower.expanded.mcrl2"), "tests/snapshot/result_big_deaf_follower.expanded.mcrl2" ; "big_deaf_follower.expanded.mcrl2")]
 // #[test_case(include_str!("../../../../examples/mCRL2/industrial/garage/garage-ver.mcrl2"), "tests/snapshot/result_garage-ver.mcrl2" ; "garage-ver.mcrl2")]
 #[test_case(include_str!("../../../../examples/mCRL2/industrial/ieee-11073/11073.mcrl2"), "tests/snapshot/result_11073.mcrl2" ; "11073.mcrl2")]
 #[test_case(include_str!("../../../../examples/mCRL2/industrial/lift/lift3-final.mcrl2"), "tests/snapshot/result_lift3-final.mcrl2" ; "lift3-final.mcrl2")]
@@ -173,7 +166,6 @@ const SNAPSHOT_VERSION: u32 = 4;
 #[test_case(include_str!("../../../../examples/mCRL2/software_models/Knuths_dancing_links/Dancing_links/Dancing_links_spec.mcrl2"), "tests/snapshot/result_dancing_links_spec.mcrl2" ; "dancing_links_spec.mcrl2")]
 #[test_case(include_str!("../../../../examples/mCRL2/software_models/Knuths_dancing_links/Dancing_links_no_stack/Dancing_links_no_stack_spec.mcrl2"), "tests/snapshot/result_dancing_links_no_stack_spec.mcrl2" ; "dancing_links_no_stack_spec.mcrl2")]
 #[test_case(include_str!("../../../../examples/mCRL2/software_models/Knuths_dancing_links/Dancing_links_remove_0/Dancing_links_remove_0_spec.mcrl2"), "tests/snapshot/result_dancing_links_remove_0_spec.mcrl2" ; "dancing_links_remove_0_spec.mcrl2")]
-#[test_case(include_str!("../../../../examples/mCRL2/software_models/Lamport_queue/Lamport_queue_spec.mcrl2"), "tests/snapshot/result_lamport_queue_spec.mcrl2" ; "lamport_queue_spec.mcrl2")]
 #[test_case(include_str!("../../../../examples/mCRL2/software_models/Petersons_mutex/Petersons_F_F/Petersons_F_F_spec.mcrl2"), "tests/snapshot/result_petersons_f_f_spec.mcrl2" ; "petersons_f_f_spec.mcrl2")]
 #[test_case(include_str!("../../../../examples/mCRL2/software_models/Petersons_mutex/Petersons_F_T/Petersons_F_T_spec.mcrl2"), "tests/snapshot/result_petersons_f_t_spec.mcrl2" ; "petersons_f_t_spec.mcrl2")]
 #[test_case(include_str!("../../../../examples/mCRL2/software_models/Petersons_mutex/Petersons_T_T/Petersons_T_T_spec.mcrl2"), "tests/snapshot/result_petersons_t_t_spec.mcrl2" ; "petersons_t_t_spec.mcrl2")]
@@ -224,6 +216,30 @@ fn test_typecheck_mcrl2_spec_rejected_by_pooled_struct_signature(input: &str) {
         Err(err) => assert!(
             err.to_string().contains("ambiguous"),
             "expected an ambiguity error, got: {err}"
+        ),
+    }
+}
+
+/// Corpus files that use `P(d = t)` outside the body of `P`, which Definition 15.2.9.13 of the
+/// mCRL2 book does not allow.
+#[test_case(include_str!("../../../../examples/mCRL2/industrial/ERTMS/version1A/section_I/IU/ertms-hl3.mcrl2") ; "ertms-hl3.mcrl2")]
+#[test_case(include_str!("../../../../examples/mCRL2/industrial/ERTMS/version1A/section_II/IU/ertms-hl3.announce.mcrl2") ; "ertms-hl3.announce.mcrl2")]
+#[test_case(include_str!("../../../../examples/mCRL2/industrial/flexray/3_Ideal_trace.expanded.mcrl2") ; "3_ideal_trace.expanded.mcrl2")]
+#[test_case(include_str!("../../../../examples/mCRL2/industrial/flexray/3_Mute_follower.expanded.mcrl2") ; "3_mute_follower.expanded.mcrl2")]
+#[test_case(include_str!("../../../../examples/mCRL2/industrial/flexray/3_Mute_leader.expanded.mcrl2") ; "3_mute_leader.expanded.mcrl2")]
+#[test_case(include_str!("../../../../examples/mCRL2/industrial/flexray/3_Regular.expanded.mcrl2") ; "3_regular.expanded.mcrl2")]
+#[test_case(include_str!("../../../../examples/mCRL2/industrial/flexray/Big_Deaf_follower.expanded.mcrl2") ; "big_deaf_follower.expanded.mcrl2")]
+#[test_case(include_str!("../../../../examples/mCRL2/software_models/Lamport_queue/Lamport_queue_spec.mcrl2") ; "lamport_queue_spec.mcrl2")]
+#[cfg_attr(miri, ignore)] // Test is too slow under miri
+fn test_typecheck_mcrl2_spec_rejected_by_assignment_outside_own_body(input: &str) {
+    test_logger();
+
+    let spec = UntypedProcessSpecification::parse(input).expect("the example corpus parses in merc_syntax");
+    match ProcessSpecification::from_untyped(spec) {
+        Ok(_) => panic!("expected an assignment outside the body of its process to be rejected"),
+        Err(err) => assert!(
+            err.to_string().contains("may only be used in the body of"),
+            "expected an assignment-outside-own-body error, got: {err}"
         ),
     }
 }

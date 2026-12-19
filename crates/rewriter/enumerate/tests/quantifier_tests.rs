@@ -22,9 +22,9 @@ use merc_utilities::random_test;
 use rand::RngExt;
 use rand::rngs::StdRng;
 
-/// Parses and type-checks `map b: Bool; eqn b = <goal>;`, returning the lowered spec.
+/// Parses and type-checks `map goal: Bool; eqn goal = <goal>;`, returning the lowered spec.
 fn lower(goal: &str) -> Mcrl2DataSpecification {
-    let source = format!("map b: Bool;\neqn b = {goal};");
+    let source = format!("map goal: Bool;\neqn goal = {goal};");
     let untyped = UntypedDataSpecification::parse(&source).unwrap();
     let data_spec = DataSpecification::from_untyped(untyped).unwrap();
     lower_data_specification(&data_spec)
@@ -34,7 +34,7 @@ fn lower(goal: &str) -> Mcrl2DataSpecification {
 fn goal_body(spec: &Mcrl2DataSpecification) -> DataExpression {
     spec.equations()
         .iter()
-        .find(|eq| eq.lhs().data_function_symbol().name().value() == "b")
+        .find(|eq| eq.lhs().data_function_symbol().name().value() == "goal")
         .expect("no equation for b")
         .rhs()
         .protect()
@@ -128,10 +128,10 @@ fn test_a_quantifier_in_a_right_hand_side_is_decided() {
 
 // The tests below are ported from mCRL2's `libraries/data/test/quantifier_test.cpp`.
 
-/// Lowers `spec` extended with `b = <expr>` and `e = <expected>`, and checks
+/// Lowers `spec` extended with `goal = <expr>` and `outcome = <expected>`, and checks
 /// that rewriting `b` with an [Enumerator] yields `e`'s normal form.
 fn assert_rewrites_to(spec: &str, expr: &str, expected: &str) {
-    let source = format!("{spec}\nmap b, e: Bool;\neqn b = {expr};\n    e = {expected};");
+    let source = format!("{spec}\nmap goal, outcome: Bool;\neqn goal = {expr};\n    outcome = {expected};");
     let untyped = UntypedDataSpecification::parse(&source).unwrap();
     let data_spec = lower_data_specification(&DataSpecification::from_untyped(untyped).unwrap());
 
@@ -147,8 +147,8 @@ fn assert_rewrites_to(spec: &str, expr: &str, expected: &str) {
 
     let rewriter = rewriter_with_enumerator(&data_spec);
     let mut context = rewriter.create_context();
-    let result = rewriter.rewrite(&mut context, &rhs("b"));
-    let expected_result = rewriter.rewrite(&mut context, &rhs("e"));
+    let result = rewriter.rewrite(&mut context, &rhs("goal"));
+    let expected_result = rewriter.rewrite(&mut context, &rhs("outcome"));
     assert_eq!(result, expected_result, "{expr} should rewrite to {expected}");
 }
 

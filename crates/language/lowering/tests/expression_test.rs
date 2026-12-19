@@ -8,6 +8,7 @@ use merc_syntax::UntypedDataSpecification;
 use merc_typecheck::DataSpecification;
 use merc_typecheck::InferenceError;
 use merc_typecheck::NumberEncoding;
+use merc_typecheck::WellTypedError;
 
 /// Type checks `spec_text`, then type checks and lowers `expr_text` against it.
 #[track_caller]
@@ -36,7 +37,8 @@ fn lower_err(spec_text: &str, expr_text: &str) -> InferenceError {
     let expr = DataExpr::parse(expr_text).expect("the expression should parse");
 
     match spec.typecheck_expression(&expr) {
-        Err(err) => err,
+        Err(WellTypedError::Inference(err)) => err,
+        Err(other) => panic!("expected an inference error for '{expr_text}', got {other}"),
         Ok(typed) => panic!(
             "expected '{expr_text}' to be rejected, but it type checked as '{}'",
             typed.expression()
