@@ -46,6 +46,7 @@ use crate::apply_sorts_in_spec;
 use crate::assign_declaration_ids;
 use crate::basic_sort_own_template;
 use crate::container_templates;
+use crate::flatten_function_sorts;
 use crate::function_update_template;
 use crate::function_update_text;
 use crate::is_supported_binder_sort;
@@ -94,13 +95,16 @@ pub(crate) enum SortCollectionMode {
 /// which concrete instantiation an equation came from, so two instantiations'
 /// equations cannot collide. Records a [TemplateInstantiation]
 /// for each batch, so its equations can be specialized from the template's
-/// own proven typing rather than re-checked.
+/// own proven typing rather than re-checked. The sorts of the values that the
+/// generated content uses are added to `value_sorts`, see [collect_value_sorts].
+#[expect(clippy::too_many_arguments, reason = "the two passes share this function")]
 fn merge_generated<G, D>(
     sources: &mut SourceMap,
     result: &mut UntypedDataSpecification,
     worklist: Vec<SortExpression>,
     seen: &HashSet<SortExpression>,
     scan_mode: SortCollectionMode,
+    value_sorts: &mut Vec<SortExpression>,
     generate: G,
     extra_dependencies: D,
 ) -> Vec<TemplateInstantiation>
@@ -118,6 +122,7 @@ where
         generate,
         extra_dependencies,
         |mut generated, (template, substitution)| {
+            collect_value_sorts(&generated, value_sorts);
             lower_data_expressions(&mut generated);
 
             let start = result.equation_declarations.len();
@@ -283,11 +288,15 @@ pub(crate) fn comparison_operator_equations(
 /// Structured-sort equations are generated separately from the desugared
 /// declarations and merged in by `DataSpecification::from_untyped`.
 ///
-/// The comparison-operator pass runs independently, over its own worklist and
+/// The comparison-operator pass runs after it, over its own worklist and
 /// `seen` set: unlike containers/functions, `==`/`<`/`if` apply uniformly to
 /// any sort, so a sort can legitimately need both a container instantiation
 /// and a comparison instantiation, and the two passes must not block each
-/// other.
+/// other. Its worklist also holds the sorts that the generated container and
+/// function-update content uses, so `Bag(S)` gives the comparison operators of
+/// `FBag(S)` and `S -> Nat` as well, because its template uses them. Comparison
+/// content never needs another container, so one pass after the other reaches
+/// the fixpoint of both.
 ///
 /// The result is deliberately left unresolved: it uses the built-in `Simple`
 /// sorts and the Appendix-B operator names, and is not re-checked against the
@@ -317,17 +326,18 @@ pub(crate) fn build_system_defined_specification(
         &mut container_worklist,
         SortCollectionMode::ContainersAndFunctions,
     );
+    let mut comparison_worklist = Vec::new();
     let mut instantiations = merge_generated(
         sources,
         &mut result,
         container_worklist,
         &HashSet::new(),
         SortCollectionMode::ContainersOnly,
+        &mut comparison_worklist,
         |sources, sort| standard_sort(sources, sort, encoding),
         |_sort| Vec::new(),
     );
 
-    let mut comparison_worklist = Vec::new();
     collect_used_sorts(spec, context_sorts, &mut comparison_worklist, SortCollectionMode::Every);
     instantiations.extend(merge_generated(
         sources,
@@ -335,6 +345,7 @@ pub(crate) fn build_system_defined_specification(
         comparison_worklist,
         &HashSet::new(),
         SortCollectionMode::Every,
+        &mut Vec::new(),
         comparison_operator_equations,
         |sort| basic_sort_dependencies(sort, spec, encoding),
     ));
@@ -458,6 +469,9 @@ fn expand_sorts<T, G, D, O>(
     O: FnMut(UntypedDataSpecification, T),
 {
     while let Some(sort) = worklist.pop() {
+        // The templates write a function sort as `Function`, and inference gives a
+        // `FlattenedFunction`; both denote the same instance.
+        let sort = flatten_function_sorts(&sort);
         if !seen.insert(sort.clone()) {
             continue;
         }
@@ -510,6 +524,7 @@ pub(crate) fn extend_system_with_inferred_sorts(
     // Reconstruct the set of container sorts `system` already covers.
     let mut container_seen: HashSet<SortExpression> = HashSet::new();
     let mut container_covered = Vec::new();
+    let mut comparison_covered = Vec::new();
     collect_used_sorts(
         spec,
         context_sorts,
@@ -523,17 +538,21 @@ pub(crate) fn extend_system_with_inferred_sorts(
         SortCollectionMode::ContainersOnly,
         |sources, sort| (standard_sort(sources, sort, encoding).0, ()),
         |_sort| Vec::new(),
-        |_, ()| {},
+        |generated, ()| collect_value_sorts(&generated, &mut comparison_covered),
     );
 
     // Every container sort that shows up as the inferred sort of some
-    // expression node in a well-typed equation, not already covered above.
+    // expression node in a well-typed equation, and every function sort that
+    // is updated in one, not already covered above.
     let mut container_worklist = Vec::new();
     for typing in ctx.equation_typing.values().filter_map(|typing| typing.as_ref().ok()) {
         for &id in &typing.sorts {
-            if matches!(ctx.sorts.get(id), ResolvedSort::Container { .. })
-                && let Some(sort) = resolved_sort_to_syntax(ctx, spec, id)
-            {
+            let used = match ctx.sorts.get(id) {
+                ResolvedSort::Container { .. } => id,
+                ResolvedSort::Function { domain, range } if is_updated_sort(ctx, domain, *range) => *range,
+                _ => continue,
+            };
+            if let Some(sort) = resolved_sort_to_syntax(ctx, spec, used) {
                 container_worklist.push(sort);
             }
         }
@@ -544,12 +563,14 @@ pub(crate) fn extend_system_with_inferred_sorts(
     // every time.
     container_worklist.sort();
 
+    let mut comparison_worklist = Vec::new();
     let mut instantiations = merge_generated(
         sources,
         &mut result,
         container_worklist,
         &container_seen,
         SortCollectionMode::ContainersOnly,
+        &mut comparison_worklist,
         |sources, sort| standard_sort(sources, sort, encoding),
         |_sort| Vec::new(),
     );
@@ -558,7 +579,6 @@ pub(crate) fn extend_system_with_inferred_sorts(
     // `system` already covers for comparisons (every sort, not just
     // containers/functions)...
     let mut comparison_seen: HashSet<SortExpression> = HashSet::new();
-    let mut comparison_covered = Vec::new();
     collect_used_sorts(spec, context_sorts, &mut comparison_covered, SortCollectionMode::Every);
     expand_sorts(
         sources,
@@ -574,7 +594,6 @@ pub(crate) fn extend_system_with_inferred_sorts(
     // expression node in a well-typed equation — `resolved_sort_to_syntax`
     // already returns `None` for a `ResolvedSort::TypeVar`, which never denotes a
     // comparable data sort, so no extra filter is needed here beyond that.
-    let mut comparison_worklist = Vec::new();
     for typing in ctx.equation_typing.values().filter_map(|typing| typing.as_ref().ok()) {
         for &id in &typing.sorts {
             if let Some(sort) = resolved_sort_to_syntax(ctx, spec, id) {
@@ -590,6 +609,7 @@ pub(crate) fn extend_system_with_inferred_sorts(
         comparison_worklist,
         &comparison_seen,
         SortCollectionMode::Every,
+        &mut Vec::new(),
         comparison_operator_equations,
         |sort| basic_sort_dependencies(sort, spec, encoding),
     ));
@@ -601,6 +621,23 @@ pub(crate) fn extend_system_with_inferred_sorts(
     // is idempotent.
     lower_data_expressions(&mut result);
     (result, instantiations)
+}
+
+/// Returns true iff `domain -> range` is the sort of `@func_update` for the
+/// function sort `range = A1 # .. # An -> B`, that is
+/// `range # A1 # .. # An # B -> range`.
+///
+/// The function sorts that only occur as the sort of a symbol are left out this
+/// way: they are not updated, and generating their operations takes time.
+fn is_updated_sort(ctx: &TypeCheckContext, domain: &[ResolvedSortId], range: ResolvedSortId) -> bool {
+    let ResolvedSort::Function {
+        domain: indices,
+        range: value,
+    } = ctx.sorts.get(range)
+    else {
+        return false;
+    };
+    matches!(domain, [function, arguments @ .., last] if *function == range && arguments == &indices[..] && last == value)
 }
 
 /// Converts an inferred sort back into the `merc_syntax` sort-expression form
@@ -688,6 +725,34 @@ pub(crate) fn collect_system_sorts_in_spec(
 
     for equation in &spec.equation_declarations {
         collect_system_sorts_in_equation(equation, out, mode);
+    }
+}
+
+/// Collects the sorts of the values that `spec` uses into `out`: the argument
+/// and result sorts of its constructors and mappings, the sorts of its
+/// variables and binders, and the sorts that these consist of. The sort of a
+/// constructor or mapping itself, such as `S # Bag(S) -> Nat` of `count`, is
+/// left out, since in `spec` a symbol only occurs applied to its arguments.
+fn collect_value_sorts(spec: &UntypedDataSpecification, out: &mut Vec<SortExpression>) {
+    let constructors = spec.constructor_declarations.iter().map(|decl| &decl.sort);
+    let mappings = spec.map_declarations.iter().map(|decl| &decl.sort);
+    for sort in constructors.chain(mappings) {
+        collect_component_sorts(&flatten_function_sorts(sort), out);
+    }
+    for equation in &spec.equation_declarations {
+        collect_system_sorts_in_equation(equation, out, SortCollectionMode::Every);
+    }
+}
+
+/// Collects the sorts of the arguments and the result of a symbol of sort
+/// `sort`, whose function sorts are flattened, and the sorts these consist of.
+fn collect_component_sorts(sort: &SortExpression, out: &mut Vec<SortExpression>) {
+    if let SortExpressionKind::FlattenedFunction { domain, range } = &sort.node {
+        for sort in domain.iter().chain(std::iter::once(&**range)) {
+            collect_system_sorts(sort, out, SortCollectionMode::Every);
+        }
+    } else {
+        collect_system_sorts(sort, out, SortCollectionMode::Every);
     }
 }
 

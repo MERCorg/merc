@@ -655,24 +655,19 @@ pub(crate) fn argument_sorts(sort: &SortExpression) -> &[SortExpression] {
 /// process-body expression, the same way it's used below for every sort in the data
 /// specification proper (including equation-embedded binder sorts, via `apply_sorts_in_spec`).
 pub(crate) fn flatten_function_sorts(sort: &SortExpression) -> SortExpression {
-    sort.clone()
-        .apply(|expr| -> Result<_, Infallible> {
-            if let SortExpressionKind::Function { domain, range } = &expr.node {
-                let mut flattened_domain = Vec::new();
-                flatten_function_domain_rec(domain, &mut flattened_domain);
-
-                return Ok(Some(
-                    SortExpressionKind::FlattenedFunction {
-                        domain: flattened_domain,
-                        range: range.clone(),
-                    }
-                    .into(),
-                ));
+    let mut sort = sort.clone();
+    sort.transform(|expr| {
+        if let SortExpressionKind::Function { domain, range } = &expr.node {
+            let mut flattened_domain = Vec::new();
+            flatten_function_domain_rec(domain, &mut flattened_domain);
+            *expr = SortExpressionKind::FlattenedFunction {
+                domain: flattened_domain,
+                range: range.clone(),
             }
-
-            Ok(None)
-        })
-        .expect("flatten_function_sorts should not fail")
+            .into();
+        }
+    });
+    sort
 }
 
 /// Flattens a function sort of the form ((A_0 # A_1) # ... # A_n) -> B into a
