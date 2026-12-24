@@ -1060,7 +1060,11 @@ mod tests {
                 .filter(|symbol| !has_rule(&applied_to_variables(symbol), symbol.name().value()))
                 .map(|symbol| format!("{}: {}", symbol.name(), symbol.sort()))
                 .collect();
-            assert!(missing.is_empty(), "{encoding:?}: no raising rule for\n{}", missing.join("\n"));
+            assert!(
+                missing.is_empty(),
+                "{encoding:?}: no raising rule for\n{}",
+                missing.join("\n")
+            );
         }
     }
 

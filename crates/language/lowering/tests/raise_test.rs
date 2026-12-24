@@ -12,8 +12,8 @@ use merc_lowering::lower_data_specification;
 use merc_lowering::lower_expression;
 use merc_lowering::raise_data_expression;
 use merc_sabre::InnerRewriter;
-use merc_sabre::RewriteSpecification;
 use merc_sabre::InnermostRewriter;
+use merc_sabre::RewriteSpecification;
 use merc_syntax::DataExpr;
 use merc_syntax::SourceMap;
 use merc_syntax::UntypedDataSpecification;
@@ -159,7 +159,12 @@ impl Generator {
                 2 => format!("max({}, {})", e(Kind::Pos, rng), e(Kind::Pos, rng)),
                 3 => format!("min({}, {})", e(Kind::Pos, rng), e(Kind::Pos, rng)),
                 4 => format!("succ({})", e(Kind::Nat, rng)),
-                5 => format!("if({}, {}, {})", e(Kind::Bool, rng), e(Kind::Pos, rng), e(Kind::Pos, rng)),
+                5 => format!(
+                    "if({}, {}, {})",
+                    e(Kind::Bool, rng),
+                    e(Kind::Pos, rng),
+                    e(Kind::Pos, rng)
+                ),
                 6 => format!("({} + {})", e(Kind::Pos, rng), e(Kind::Nat, rng)),
                 _ => self.leaf(rng, kind),
             },
@@ -307,7 +312,8 @@ fn num_text_add(base: &str, offset: i64) -> String {
 #[track_caller]
 fn lowered_spec(maps: &str, equations: &str, encoding: NumberEncoding) -> Mcrl2DataSpecification {
     let text = format!("map {maps}\nvar p: Pos; n: Nat; i: Int; x: Real; b: Bool;\neqn {equations}");
-    let untyped = UntypedDataSpecification::parse(&text).unwrap_or_else(|error| panic!("{text}\nshould parse: {error}"));
+    let untyped =
+        UntypedDataSpecification::parse(&text).unwrap_or_else(|error| panic!("{text}\nshould parse: {error}"));
     let spec = DataSpecification::from_untyped_with(untyped, encoding, &mut SourceMap::new())
         .unwrap_or_else(|error| panic!("{text}\nshould type check under {encoding:?}: {error}"));
     lower_data_specification(&spec)
@@ -354,7 +360,13 @@ fn random_arguments<R: Rng>(rng: &mut R, generator: &Generator) -> String {
 /// - Q3: for closed arguments, it has the same normal form as `expr`. Sets and bags are compared
 ///   through `in` and `count` in the Boolean and natural-number expressions instead.
 #[track_caller]
-fn check_raise_properties<R: Rng>(rng: &mut R, expr: &str, kind: Kind, encoding: NumberEncoding, generator: &Generator) {
+fn check_raise_properties<R: Rng>(
+    rng: &mut R,
+    expr: &str,
+    kind: Kind,
+    encoding: NumberEncoding,
+    generator: &Generator,
+) {
     let sort = kind.sort();
     let spec = lowered_spec(
         &format!("q1: {PARAMETERS} -> {sort};"),
@@ -364,7 +376,10 @@ fn check_raise_properties<R: Rng>(rng: &mut R, expr: &str, kind: Kind, encoding:
     let [normal_form] = <[DataExpression; 1]>::try_from(normal_forms_of(&spec, &["q1".to_string()]))
         .expect("one name gives one normal form");
     let raised = Pretty::from(&normal_form).to_string();
-    assert!(!raised.contains('@'), "{encoding:?}: {expr}\nhas the normal form {normal_form}\nraised to {raised}");
+    assert!(
+        !raised.contains('@'),
+        "{encoding:?}: {expr}\nhas the normal form {normal_form}\nraised to {raised}"
+    );
 
     if !matches!(kind, Kind::Bool | Kind::Pos | Kind::Nat | Kind::Int | Kind::Real) {
         // Q2 only: a function-valued container has no unique normal form to compare.
@@ -381,7 +396,9 @@ fn check_raise_properties<R: Rng>(rng: &mut R, expr: &str, kind: Kind, encoding:
     let mut equations = format!("q1(p, n, i, x, b) = {expr};\n q2(p, n, i, x, b) = {raised};");
     for (index, arguments) in arguments.iter().enumerate() {
         maps.push_str(&format!(" c1_{index}, c2_{index}: {sort};"));
-        equations.push_str(&format!("\n c1_{index} = q1({arguments});\n c2_{index} = q2({arguments});"));
+        equations.push_str(&format!(
+            "\n c1_{index} = q1({arguments});\n c2_{index} = q2({arguments});"
+        ));
     }
     let spec = lowered_spec(&maps, &equations, encoding);
     let names: Vec<String> = (0..arguments.len())
@@ -446,7 +463,13 @@ const BOUNDARY_VALUES: [&str; 8] = [
 /// encodings, for `n` and, at `Int` and `Real`, for `-n`.
 #[track_caller]
 fn check_numeral_round_trip(n: &str) {
-    let mut inputs = vec![format!("f({n})"), format!("g({n})"), format!("h({n})"), format!("g(-{n})"), format!("h(-{n})")];
+    let mut inputs = vec![
+        format!("f({n})"),
+        format!("g({n})"),
+        format!("h({n})"),
+        format!("g(-{n})"),
+        format!("h(-{n})"),
+    ];
     if n != "0" {
         inputs.push(format!("k({n})"));
     }
@@ -472,7 +495,9 @@ fn test_raise_boundary_numerals() {
 fn test_random_numerals_raise_to_themselves() {
     random_test(100, |rng| {
         let length = rng.random_range(1..=100usize);
-        let mut n: String = (0..length).map(|_| char::from(b'0' + rng.random_range(0..10u8))).collect();
+        let mut n: String = (0..length)
+            .map(|_| char::from(b'0' + rng.random_range(0..10u8)))
+            .collect();
         n = n.trim_start_matches('0').to_string();
         if n.is_empty() {
             n.push('0');
@@ -546,9 +571,16 @@ fn standard_symbol(name: &str, encoding: NumberEncoding) -> DataFunctionSymbol {
 fn test_raising_a_variable_of_an_internal_sort_panics() {
     let digit = standard_symbol("@most_significant_digit_pos", NumberEncoding::MachineWord);
     let sort = digit.sort().protect();
-    let word = SortArrow::from(merc_aterm::ATerm::from(sort)).domain().iter().next().expect("one argument");
+    let word = SortArrow::from(merc_aterm::ATerm::from(sort))
+        .domain()
+        .iter()
+        .next()
+        .expect("one argument");
     let variable: DataExpression = DataVariable::with_sort("w", word.copy()).into();
-    raise_data_expression(&DataApplication::with_args(&digit, &[variable]).into(), &RaiseContext::default());
+    raise_data_expression(
+        &DataApplication::with_args(&digit, &[variable]).into(),
+        &RaiseContext::default(),
+    );
 }
 
 /// `@powerlog2` means something only inside the pattern of the square root, so outside it P3 is
@@ -559,7 +591,14 @@ fn test_raising_a_variable_of_an_internal_sort_panics() {
 fn test_raising_a_helper_outside_its_pattern_panics() {
     let powerlog2 = standard_symbol("@powerlog2", NumberEncoding::Binary);
     let sort = powerlog2.sort().protect();
-    let pos = SortArrow::from(merc_aterm::ATerm::from(sort)).domain().iter().next().expect("one argument");
+    let pos = SortArrow::from(merc_aterm::ATerm::from(sort))
+        .domain()
+        .iter()
+        .next()
+        .expect("one argument");
     let variable: DataExpression = DataVariable::with_sort("p", pos.copy()).into();
-    raise_data_expression(&DataApplication::with_args(&powerlog2, &[variable]).into(), &RaiseContext::default());
+    raise_data_expression(
+        &DataApplication::with_args(&powerlog2, &[variable]).into(),
+        &RaiseContext::default(),
+    );
 }
