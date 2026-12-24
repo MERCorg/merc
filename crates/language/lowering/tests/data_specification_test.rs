@@ -1,9 +1,23 @@
 //! Lowering a whole type checked data specification, including its system-defined equations.
 
+use std::collections::HashMap;
+use std::collections::HashSet;
+
+use merc_aterm::ATerm;
 use merc_data::Mcrl2DataSpecification;
+use merc_data::SortArrow;
+use merc_data::SortCons;
+use merc_data::SortExpression;
+use merc_data::is_container_sort;
+use merc_data::is_function_sort;
 use merc_lowering::lower_data_specification;
+use merc_syntax::SourceMap;
 use merc_syntax::UntypedDataSpecification;
+use merc_syntax::random_data_specification;
 use merc_typecheck::DataSpecification;
+use merc_typecheck::NumberEncoding;
+use merc_utilities::random_test;
+use rand::RngExt;
 
 #[test]
 #[cfg_attr(miri, ignore)] // Test is too slow under miri
@@ -316,4 +330,106 @@ fn test_multiple_element_sorts_of_the_same_container_do_not_collide() {
         "'@zero_ == @one_ = false' should survive once per instantiation: {:#?}",
         equation_strings(&mcrl2)
     );
+}
+
+/// The sorts that `sort` consists of, itself included.
+fn subsorts(sort: SortExpression) -> Vec<SortExpression> {
+    let mut found = Vec::new();
+    let mut stack = vec![sort];
+    while let Some(sort) = stack.pop() {
+        if is_function_sort(&sort) {
+            let function = SortArrow::from(ATerm::from(sort.clone()));
+            stack.extend(function.domain().iter());
+            stack.push(function.codomain().protect());
+        } else if is_container_sort(&sort) {
+            stack.push(SortCons::from(ATerm::from(sort.clone())).element_sort().protect());
+        }
+        found.push(sort);
+    }
+    found
+}
+
+/// Checks that every sort of an argument or result of a system-defined operation on containers or
+/// functions in `spec` has the equation `if(true, x, y) = x` exactly once, so that a term of these
+/// operations never gets stuck on an `if`. The operations of the basic sorts alone are left out:
+/// `Real` is always declared, and has the equation only when it is used.
+fn check_used_sorts_have_if_equations(spec: &Mcrl2DataSpecification, text: &str) {
+    let mut if_equations: HashMap<SortExpression, usize> = HashMap::new();
+    for equation in spec.equations() {
+        if equation.lhs().to_string() == "if(true, x, y)" {
+            let sort = equation
+                .variables()
+                .iter()
+                .next()
+                .expect("x is declared")
+                .sort()
+                .protect();
+            *if_equations.entry(sort).or_default() += 1;
+        }
+    }
+
+    let mut used: HashSet<SortExpression> = HashSet::new();
+    for symbol in spec.constructors().iter().chain(spec.mappings()) {
+        let sort = symbol.sort().protect();
+        let components = if is_function_sort(&sort) {
+            let function = SortArrow::from(ATerm::from(sort));
+            let mut components: Vec<SortExpression> = function.domain().iter().collect();
+            components.push(function.codomain().protect());
+            components
+        } else {
+            vec![sort]
+        };
+        if components
+            .iter()
+            .any(|sort| is_function_sort(sort) || is_container_sort(sort))
+        {
+            used.extend(components.into_iter().flat_map(subsorts));
+        }
+    }
+
+    for sort in used {
+        assert_eq!(
+            if_equations.get(&sort).copied().unwrap_or(0),
+            1,
+            "the number of equations 'if(true, x, y) = x' of {sort}, for\n{text}"
+        );
+    }
+}
+
+/// A `Bag(S)` brings in the comparison operators of the sorts that its operations use.
+#[test]
+#[cfg_attr(miri, ignore)] // pest calls into psm, which miri does not support.
+fn test_used_sorts_have_if_equations() {
+    for text in [
+        "map f: Bag(Pos);",
+        "map f: Set(Bool -> Nat);",
+        "map f: Nat; eqn f = count(1, {1: 2} + {3: 4});",
+        "map f: Bool; eqn f = 1 in { n: Pos | n < 3 };",
+        "map f: List(Nat # Bool -> Pos);",
+    ] {
+        for encoding in [NumberEncoding::Binary, NumberEncoding::MachineWord] {
+            let spec = DataSpecification::from_untyped_with(
+                UntypedDataSpecification::parse(text).unwrap(),
+                encoding,
+                &mut SourceMap::new(),
+            )
+            .unwrap();
+            check_used_sorts_have_if_equations(&lower_data_specification(&spec), text);
+        }
+    }
+}
+
+#[test]
+#[cfg_attr(miri, ignore)] // Test is too slow under miri
+fn test_random_used_sorts_have_if_equations() {
+    random_test(50, |rng| {
+        let sort_count = rng.random_range(1..4);
+        let untyped = random_data_specification(rng, sort_count, 3);
+        let text = untyped.to_string();
+        // A random structured sort may be empty, which the type checker rejects.
+        let Ok(spec) = DataSpecification::from_untyped(untyped) else {
+            return;
+        };
+        check_used_sorts_have_if_equations(&lower_data_specification(&spec), &text);
+    });
 }

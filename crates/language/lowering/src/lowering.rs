@@ -607,6 +607,19 @@ impl Lowering<'_> {
         from: ResolvedSortId,
         to: ResolvedSortId,
     ) -> Option<DataExpression> {
+        self.coerce_below(id, term, from, to, 0)
+    }
+
+    /// Like [Self::coerce], where `term` is inside eta-expansions that bind the first `eta_count`
+    /// variables `@eta0`, `@eta1`, .., which can occur in it.
+    fn coerce_below(
+        &self,
+        id: ExprId,
+        term: DataExpression,
+        from: ResolvedSortId,
+        to: ResolvedSortId,
+        eta_count: usize,
+    ) -> Option<DataExpression> {
         if from == to {
             return Some(term);
         }
@@ -639,14 +652,14 @@ impl Lowering<'_> {
                     .enumerate()
                     .map(|(i, &sort)| {
                         DataVariable::with_sort(
-                            format!("@eta{i}").as_str(),
+                            format!("@eta{}", eta_count + i).as_str(),
                             lower_sort(self.ctx, self.spec, sort).copy(),
                         )
                     })
                     .collect();
                 let args: Vec<DataExpression> = vars.iter().map(|v| v.clone().into()).collect();
                 let applied = DataApplication::with_args(&term, &args).into();
-                let coerced = self.coerce(id, applied, from_range, to_range)?;
+                let coerced = self.coerce_below(id, applied, from_range, to_range, eta_count + vars.len())?;
                 Some(DataAbstraction::new(BinderType::Lambda, &vars, coerced).into())
             }
             _ => None,
