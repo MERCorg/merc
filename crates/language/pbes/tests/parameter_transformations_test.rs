@@ -46,6 +46,7 @@ use merc_pbes::IndexedPbes;
 use merc_pbes::Pbes;
 use merc_pbes::PbesExpression;
 use merc_pbes::PbesExpressionRef;
+use merc_pbes::PbesFold;
 use merc_pbes::PbesKind;
 use merc_pbes::PbesShadowingError;
 use merc_pbes::PbesSpecification;
@@ -56,8 +57,10 @@ use merc_pbes::SrfPbes;
 use merc_pbes::TransformedPbes;
 use merc_pbes::explore_pbes;
 use merc_pbes::explore_pbes_parallel;
+use merc_pbes::fold_pbes_expr;
 use merc_pbes::is_simple_expression;
 use merc_pbes::is_srf;
+use merc_pbes::normalise_pbes;
 use merc_pbes::one_point_rule_rewrite;
 use merc_pbes::pbes_to_pre_srf;
 use merc_pbes::pbes_to_srf;
@@ -259,6 +262,8 @@ where
 enum Bes {
     Constant(bool),
     Variable(usize),
+    /// The negation of a variable, which does not remain in the formula of a monotone PBES.
+    Negated(usize),
     And(Vec<Bes>),
     Or(Vec<Bes>),
 }
@@ -269,8 +274,20 @@ impl Bes {
         match self {
             Bes::Constant(value) => *value,
             Bes::Variable(index) => values[*index],
+            Bes::Negated(_) => panic!("the PBES is monotone, but an instantiation is negated"),
             Bes::And(operands) => operands.iter().all(|operand| operand.evaluate(values)),
             Bes::Or(operands) => operands.iter().any(|operand| operand.evaluate(values)),
+        }
+    }
+
+    /// The negation of the formula.
+    fn negated(self) -> Bes {
+        match self {
+            Bes::Constant(value) => Bes::Constant(!value),
+            Bes::Variable(index) => Bes::Negated(index),
+            Bes::Negated(index) => Bes::Variable(index),
+            Bes::And(operands) => Bes::Or(operands.into_iter().map(Bes::negated).collect()),
+            Bes::Or(operands) => Bes::And(operands.into_iter().map(Bes::negated).collect()),
         }
     }
 
@@ -338,9 +355,17 @@ impl Solver<'_, '_> {
                 Bes::Constant(is_bool_literal(&value, true))
             }
             PbesKind::Instantiation(instantiation) => Bes::Variable(self.instance(&instantiation.protect(), sigma)),
-            PbesKind::Not(body) => Bes::Constant(!self.constant(&body, sigma)),
-            PbesKind::Imp(lhs, _) if !self.constant(&lhs, sigma) => Bes::Constant(true),
-            PbesKind::Imp(_, rhs) => self.formula(&rhs, sigma),
+            PbesKind::Not(body) => self.formula(&body, sigma).negated(),
+            PbesKind::Imp(lhs, rhs) => {
+                let operands = [(lhs, true), (rhs, false)];
+                Bes::combine(
+                    false,
+                    operands.iter().map(|(operand, is_negated)| {
+                        let operand = self.formula(operand, sigma);
+                        if *is_negated { operand.negated() } else { operand }
+                    }),
+                )
+            }
             PbesKind::And(lhs, rhs) => {
                 Bes::combine(true, [lhs, rhs].iter().map(|operand| self.formula(operand, sigma)))
             }
@@ -353,14 +378,6 @@ impl Solver<'_, '_> {
             PbesKind::Exists(variables, body) => {
                 self.quantifier(false, &variables.iter().collect::<Vec<_>>(), &body, sigma)
             }
-        }
-    }
-
-    /// The value of a formula without propositional variables.
-    fn constant(&mut self, formula: &PbesExpressionRef<'_>, sigma: &VecSubstitution) -> bool {
-        match self.formula(formula, sigma) {
-            Bes::Constant(value) => value,
-            _ => panic!("the PBES is monotone, but {formula} is negated"),
         }
     }
 
@@ -634,6 +651,67 @@ fn test_random_exploration_agrees_with_the_solution() {
             }
         }
     });
+}
+
+/// Writes the connectives and quantifiers of `expr` with negations and implications, which keeps the
+/// solution. Every instantiation still occurs under an even number of negations.
+fn denormalise<R: Rng>(rng: &mut R, expr: &PbesExpression) -> PbesExpression {
+    let not = |expr: PbesExpression| PbesExpression::not(&expr);
+    fold_pbes_expr(&expr.copy(), &mut HashMap::new(), |expr, node| match node {
+        PbesFold::And(lhs, rhs) => not(PbesExpression::imp(&lhs, &not(rhs))),
+        PbesFold::Or(lhs, rhs) if rng.random() => PbesExpression::imp(&not(lhs), &rhs),
+        PbesFold::Or(lhs, rhs) => not(PbesExpression::and(&not(lhs), &not(rhs))),
+        PbesFold::Forall(variables, body) => not(PbesExpression::exists(&variables.to_vec(), &not(body))),
+        PbesFold::Exists(variables, body) => not(PbesExpression::forall(&variables.to_vec(), &not(body))),
+        PbesFold::Not(body) => not(body),
+        PbesFold::Imp(lhs, rhs) => PbesExpression::imp(&lhs, &rhs),
+        PbesFold::True | PbesFold::False | PbesFold::Data(_) | PbesFold::Instantiation(_) => expr.protect(),
+    })
+}
+
+/// Normalising keeps the solution, and leaves negations of data expressions only.
+#[test]
+#[cfg_attr(miri, ignore)] // Too slow under miri.
+fn test_random_normalise_keeps_the_solution() {
+    random_setting_test(5, 20, |rng, setting, rewriter| {
+        let mut input = setting.random_pbes(rng, false);
+        let expected = solution(&input, setting, rewriter);
+        for equation in &mut input.equations {
+            equation.formula = denormalise(rng, &equation.formula);
+        }
+        assert_eq!(
+            solution(&input, setting, rewriter),
+            expected,
+            "denormalise is wrong for\n{input}"
+        );
+
+        let result = normalise_pbes(&input).expect("the PBES is monotone");
+        assert_eq!(
+            solution(&result, setting, rewriter),
+            expected,
+            "normalising\n{input}\ngives\n{result}"
+        );
+        for equation in &result.equations {
+            let violated = equation.formula.copy().any(|node| match node.kind() {
+                PbesKind::Not(body) => body.as_data().is_none(),
+                PbesKind::Imp(..) => true,
+                _ => false,
+            });
+            assert!(!violated, "normalising\n{input}\ngives\n{result}");
+        }
+    });
+}
+
+/// `X0 = !X0` is not monotone, and `X0 = !X0 => X0` is.
+#[test]
+#[cfg_attr(miri, ignore)] // Too slow under miri.
+fn test_normalise_rejects_a_negated_instantiation() {
+    let system = |formula: &str| parse(&format!("pbes nu X0 = {formula}; init X0;"));
+
+    assert!(normalise_pbes(&system("!X0")).is_err());
+    assert!(normalise_pbes(&system("X0 => X0")).is_err());
+    let result = normalise_pbes(&system("!X0 => X0")).unwrap();
+    assert_eq!(result.equations, system("X0").equations, "both operands are the same");
 }
 
 /// Both quantifiers become a quantifier over one variable, and with the conjunct or disjunct that
