@@ -26,6 +26,7 @@ pub use data_specification::DataSpecification;
 pub use data_specification::TypedDataSpecification;
 pub use data_specification::TypedExpression;
 pub use inference::InferenceError;
+pub use ir::StructuredSort;
 pub use number_encoding::NumberEncoding;
 pub use signature::WellTypedError;
 pub use typing_info::ResolvedName;
