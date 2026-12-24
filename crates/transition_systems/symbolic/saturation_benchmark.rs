@@ -3,8 +3,7 @@
 //! Node-wise saturation's whole point is that the *peak* number of live manager nodes over a
 //! reachability run stays close to the *final* reachable-set diagram, unlike the whole-set fixpoint
 //! schedules (`BreadthFirst`, `Chaining`, `Fixpoint`, `FixpointChaining`), which keep large
-//! intermediate frontier diagrams alive simultaneously with the growing state set. See
-//! `docs/saturation-implementation-plan.md`, Phase 3.
+//! intermediate frontier diagrams alive simultaneously with the growing state set.
 //!
 //! Peak node counts are *not* tracked or asserted on here: getting a precise peak would mean
 //! instrumenting `LDDFunction::saturate` itself, inside the `oxidd` fork, which isn't something worth
@@ -24,10 +23,8 @@
 //! only the op-counter lines actually appear. Run the same fixture through `merc-lps`/`merc-sym`
 //! (which do configure a logger) with `--features metrics` and `RUST_LOG=info` to see both.
 //!
-//! This deliberately deviates from the plan's Phase 3 "done when", which called for an always-run
-//! regression test asserting `Saturation`'s peak strictly below `BreadthFirst`'s: without a fork
-//! change there is nothing precise enough to assert on, and adding one for a benchmark's sake was
-//! judged not worth carrying upstream. The evidence for the claim is this printed table instead.
+//! No test asserts that the peak of `Saturation` is below that of `BreadthFirst`, since without a
+//! change to `oxidd` there is nothing precise enough to assert on. The evidence is the printed table.
 //!
 //! `final_nodes` in the printed table comes from [`oxidd::Function::node_count`] (pre-existing
 //! upstream API, unrelated to the peak logging above): the size of the diagram rooted at the final

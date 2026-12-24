@@ -1,4 +1,4 @@
-//! Symbolic parallel composition of symbolic LTSs, see `docs/symbolic-composition-plan.md`.
+//! Symbolic parallel composition of symbolic LTSs.
 //!
 //! The composition `hide(H, allow(A, comm(C, P_0 || ... || P_n)))` is computed on the transition groups of the
 //! components, without enumerating composed states. The state vector of the composition is the concatenation of the
