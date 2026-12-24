@@ -35,6 +35,10 @@ let data_expr = to_untyped_data_expression(term, Some(&AHashSet::from_iter(["x".
 
 ## Changelog
 
+### 4.0.0
+
+Added the terms of structured sorts (`StructuredSort`).
+
 ### 3.0.0
 
 The placeholder `DataSpecification` has been replaced by

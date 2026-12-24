@@ -4,9 +4,12 @@ use std::fmt;
 use log::debug;
 
 use merc_collections::IndexedSet;
+use merc_syntax::ConstructorId;
 use merc_syntax::DataExpr;
 use merc_syntax::EqnSpecId;
 use merc_syntax::EquationId;
+use merc_syntax::IdDecl;
+use merc_syntax::MapId;
 use merc_syntax::SortExpression;
 use merc_syntax::SortExpressionKind;
 use merc_syntax::SortId;
@@ -23,6 +26,7 @@ use crate::NumberEncoding;
 use crate::Roots;
 #[cfg(test)]
 use crate::Signature;
+use crate::StructuredSort;
 use crate::TypeCheckContext;
 use crate::TypedRoots;
 use crate::TypingInfo;
@@ -82,6 +86,13 @@ pub struct DataSpecification {
     sort_references: Vec<typing_info::SortReference>,
     /// The reverse lookup from a name occurrence to its declaration.
     declaration_index: typing_info::DeclarationIndex,
+
+    /// The structured sorts, which are declared in `spec` as sorts with constructors and mappings.
+    structured_sorts: Vec<StructuredSort>,
+    /// The number of constructors and mappings in `spec` that do not come from a structured sort.
+    /// They come first.
+    written_constructors: usize,
+    written_maps: usize,
 }
 
 impl DataSpecification {
@@ -210,11 +221,13 @@ impl DataSpecification {
 
         // Desugar structured sorts into abstract sorts plus their constructors,
         // recognisers and projections.
+        let written_constructors = spec.constructor_declarations.len();
+        let written_maps = spec.map_declarations.len();
         let structs = desugar_structured_sorts(&mut spec);
         debug!(
             "desugared {} structured sort(s) into {} constructor(s)",
             structs.len(),
-            structs.iter().map(Vec::len).sum::<usize>()
+            structs.iter().map(|sort| sort.constructors.len()).sum::<usize>()
         );
 
         // Assign ids to desugared declarations.
@@ -252,8 +265,8 @@ impl DataSpecification {
 
         // The defining equations of each structured sort (Appendix B.10) join the system-defined
         // part, checked the same way as every other system equation.
-        for constructors in &structs {
-            system.merge(&structured_sort_equations(sources, constructors).map_err(WellTypedError::Custom)?);
+        for sort in &structs {
+            system.merge(&structured_sort_equations(sources, &sort.constructors).map_err(WellTypedError::Custom)?);
         }
 
         // A struct's own equations are generated as fresh source text, and so
@@ -335,6 +348,9 @@ impl DataSpecification {
             encoding,
             sort_references,
             declaration_index,
+            structured_sorts: structs,
+            written_constructors,
+            written_maps,
         })
     }
 
@@ -352,6 +368,24 @@ impl DataSpecification {
     /// The resolved data specification.
     pub fn data_specification(&self) -> &UntypedDataSpecification {
         &self.spec
+    }
+
+    /// The structured sorts of the specification. [`Self::data_specification`] declares each of them
+    /// as a sort without a right-hand side, with its constructors, recognisers and projections.
+    pub fn structured_sorts(&self) -> &[StructuredSort] {
+        &self.structured_sorts
+    }
+
+    /// The constructors of [`Self::data_specification`] that were declared as such, and not by a
+    /// structured sort. They are the first ones.
+    pub fn written_constructors(&self) -> &[IdDecl<ConstructorId>] {
+        &self.spec.constructor_declarations[..self.written_constructors]
+    }
+
+    /// The mappings of [`Self::data_specification`] that were declared as such, and are not a
+    /// recogniser or projection of a structured sort. They are the first ones.
+    pub fn written_maps(&self) -> &[IdDecl<MapId>] {
+        &self.spec.map_declarations[..self.written_maps]
     }
 
     /// Maps each declared sort name to the [`SortId`] assigned during name

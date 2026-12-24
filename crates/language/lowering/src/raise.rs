@@ -187,7 +187,8 @@ impl RaiseContext {
         }
     }
 
-    /// The context with the sort, constructor and mapping names of the user defined part of `spec`.
+    /// The context with the sort, constructor and mapping names of the user defined part of `spec`,
+    /// including those that its structured sorts declare.
     pub fn from_data_specification(spec: &Mcrl2DataSpecification) -> Self {
         let data = spec.user_defined();
         let sorts = data.sorts().iter().map(|sort| sort.name().to_string());
@@ -197,7 +198,12 @@ impl RaiseContext {
             .iter()
             .chain(data.mappings().iter())
             .map(|symbol| symbol.name().value().to_string());
-        RaiseContext::new(sorts.chain(aliases).chain(symbols))
+        let structured = data
+            .aliases()
+            .iter()
+            .filter(|alias| is_structured_sort(&alias.reference()))
+            .flat_map(|alias| structured_sort_identifiers(&alias.reference().protect()));
+        RaiseContext::new(sorts.chain(aliases).chain(symbols).chain(structured))
     }
 
     /// Adds the identifiers in `identifiers`, such as the global variables of a process.
@@ -729,13 +735,29 @@ pub fn raise_sort(sort: &DataSortExpression) -> SortExpression {
     }
 }
 
+/// The name that an identifier `term` of a structured sort stores, or `None` for the marker of an
+/// absent name.
+fn structured_identifier(term: &ATerm) -> Option<String> {
+    let symbol = term.get_head_symbol();
+    (!symbol.name().is_empty() && !is_no_value(term)).then(|| symbol.name().to_string())
+}
+
+/// The names of the constructors, recognisers and projections of a structured sort.
+fn structured_sort_identifiers(sort: &DataSortExpression) -> Vec<String> {
+    let mut names = Vec::new();
+    for constructor in ATermList::<ATerm>::from(sort.arg(0).protect()).iter() {
+        names.extend(structured_identifier(&constructor.arg(0).protect()));
+        names.extend(structured_identifier(&constructor.arg(2).protect()));
+        for projection in ATermList::<ATerm>::from(constructor.arg(1).protect()).iter() {
+            names.extend(structured_identifier(&projection.arg(0).protect()));
+        }
+    }
+    names
+}
+
 /// Raises a `SortStruct([StructCons(name, [StructProj(projection, sort), …], recogniser), …])`.
 fn raise_structured_sort(sort: &DataSortExpression) -> SortExpression {
-    // The identifier that `term` stores, or `None` for the marker of an absent name.
-    let identifier = |term: ATerm| {
-        let name = term.get_head_symbol().name();
-        (!name.is_empty() && !is_no_value(&term)).then(|| Spanned::from(name.to_string()))
-    };
+    let identifier = |term: ATerm| structured_identifier(&term).map(Spanned::from);
 
     let mut constructors = Vec::new();
     for constructor in ATermList::<ATerm>::from(sort.arg(0).protect()).iter() {

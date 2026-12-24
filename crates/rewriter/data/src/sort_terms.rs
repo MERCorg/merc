@@ -11,6 +11,7 @@ use merc_aterm::ATermRef;
 use merc_aterm::ATermString;
 use merc_aterm::Markable;
 use merc_aterm::Symb;
+use merc_aterm::Symbol;
 use merc_aterm::SymbolRef;
 use merc_aterm::Term;
 use merc_aterm::TermIterator;
@@ -26,6 +27,16 @@ use crate::is_container_sort;
 use crate::is_function_sort;
 use crate::is_sort_alias;
 use crate::is_sort_expression;
+use crate::is_structured_sort;
+
+/// A constructor `name(p: S, ...)?recogniser` of a [StructuredSort].
+#[derive(Clone, Debug)]
+pub struct StructuredConstructor {
+    pub name: String,
+    /// The arguments: the name of the projection, if any, and the sort.
+    pub arguments: Vec<(Option<String>, SortExpression)>,
+    pub recogniser: Option<String>,
+}
 
 /// This module is only used internally to run the proc macro.
 #[merc_derive_terms]
@@ -238,6 +249,47 @@ mod inner {
         }
     }
 
+    /// A structured sort `struct c1(p: S)?r | c2`, which is only used as the reference of a
+    /// [SortAlias]. Everywhere else the sort is its name.
+    #[merc_term(is_structured_sort)]
+    pub struct StructuredSort {
+        term: ATerm,
+    }
+
+    impl StructuredSort {
+        /// Builds the structured sort with the given constructors, in the form in which mCRL2 stores
+        /// one that it has parsed: `SortStruct([StructCons(c, [StructProj(p, S), ...], r), ...])`,
+        /// with the empty identifier for a projection or recogniser that has no name.
+        #[merc_ignore]
+        pub fn new(constructors: &[StructuredConstructor]) -> StructuredSort {
+            let name = |name: Option<&str>| -> ATerm { ATermString::new(name.unwrap_or_default()).into() };
+            let list = |terms: Vec<ATerm>| -> ATerm { ATermList::from_double_iter(terms.into_iter()).into() };
+
+            let constructors = constructors
+                .iter()
+                .map(|constructor| {
+                    let arguments = constructor
+                        .arguments
+                        .iter()
+                        .map(|(projection, sort)| {
+                            let args = [name(projection.as_deref()), sort.clone().into()];
+                            ATerm::with_args(&Symbol::new("StructProj", 2), &args).protect()
+                        })
+                        .collect();
+                    let args = [
+                        name(Some(&constructor.name)),
+                        list(arguments),
+                        name(constructor.recogniser.as_deref()),
+                    ];
+                    ATerm::with_args(&Symbol::new("StructCons", 3), &args).protect()
+                })
+                .collect();
+            DATA_SYMBOLS.with_borrow(|ds| StructuredSort {
+                term: ATerm::with_args(ds.structured_sort_symbol.deref(), &[list(constructors)]).protect(),
+            })
+        }
+    }
+
     /// A sort alias `name = reference` (mCRL2's `SortRef`), e.g. `sort D = List(Nat);`.
     #[merc_term(is_sort_alias)]
     pub struct SortAlias {
@@ -288,6 +340,13 @@ mod inner {
     }
 
     #[merc_ignore]
+    impl From<StructuredSort> for SortExpression {
+        fn from(value: StructuredSort) -> Self {
+            value.term.into()
+        }
+    }
+
+    #[merc_ignore]
     impl From<SortCons> for SortExpression {
         fn from(value: SortCons) -> Self {
             value.term.into()
@@ -305,6 +364,8 @@ pub use inner::SortCons;
 pub use inner::SortConsRef;
 pub use inner::SortExpression;
 pub use inner::SortExpressionRef;
+pub use inner::StructuredSort;
+pub use inner::StructuredSortRef;
 
 #[cfg(test)]
 mod tests {
