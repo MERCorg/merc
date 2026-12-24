@@ -84,38 +84,13 @@ where
     S: BuildHasher,
     F: FnMut(&DataExpressionRef<'_>, &[T]) -> T,
 {
-    // A post-order traversal: a node is pushed again, marked as expanded, below its children, so
-    // that it is folded once all of them have been.
-    let mut stack = vec![(expr.copy(), false)];
-    let mut children = Vec::new();
-    while let Some((node, expanded)) = stack.pop() {
-        let key = node.protect();
-        if cache.contains_key(&key) {
-            continue;
-        }
-
-        children.clear();
-        node.push_children(node.classify(), (), (), &mut children);
-        if !expanded && !children.is_empty() {
-            stack.push((node, true));
-            stack.extend(children.drain(..).map(|(child, ())| (child, false)));
-            continue;
-        }
-
-        let values: Vec<T> = children
-            .iter()
-            .map(|(child, ())| {
-                cache
-                    .get(&child.protect())
-                    .expect("the children of a node are folded before it")
-                    .clone()
-            })
-            .collect();
-        let value = fold(&node, &values);
-        cache.insert(key, value);
-    }
-
-    cache.get(&expr.protect()).expect("the root is folded last").clone()
+    expr.copy().fold_with(
+        (),
+        cache,
+        |node, ()| node.protect(),
+        |_, ()| (),
+        |node, _, (), values| fold(node, values.as_slice()),
+    )
 }
 
 #[cfg(test)]
@@ -123,6 +98,7 @@ mod tests {
     use std::collections::HashMap;
     use std::convert::Infallible;
     use std::ops::ControlFlow;
+    use std::vec::Drain;
 
     use ahash::AHashSet;
     use merc_aterm::Term;
@@ -194,6 +170,44 @@ mod tests {
             children.first().map_or(0, |depth| depth + 1)
         });
         assert_eq!(depth, 100_000);
+    }
+
+    /// A subterm is folded once for every context in which it occurs, and the values of a where
+    /// clause get its outer context.
+    #[test]
+    fn test_fold_with_context_follows_the_scopes() {
+        let x = DataVariable::with_sort("x", SortExpression::bool().copy());
+        let clause: DataExpression =
+            DataWhereClause::new(x.clone().into(), &[DataWhrDecl::new(x.clone(), x.clone().into())]).into();
+        let term: DataExpression =
+            DataApplication::with_args(&DataFunctionSymbol::new("f"), &[clause.clone(), x.into()]).into();
+
+        // The context counts the scopes around a node.
+        let mut folded = Vec::new();
+        let size = term.copy().fold_with(
+            0,
+            &mut HashMap::new(),
+            |node, scopes| (node.protect(), *scopes),
+            |kind, scopes| match kind {
+                DataExpressionKind::Abstraction(_) | DataExpressionKind::WhereClause(_) => scopes + 1,
+                _ => *scopes,
+            },
+            |node, _, scopes, values: Drain<'_, usize>| {
+                folded.push((node.to_string(), scopes));
+                1 + values.sum::<usize>()
+            },
+        );
+
+        assert_eq!(size, 5, "the value is that of the unfolded tree");
+        assert_eq!(
+            folded,
+            [
+                ("x".to_string(), 0),
+                ("x".to_string(), 1),
+                (clause.to_string(), 0),
+                (term.to_string(), 0),
+            ]
+        );
     }
 
     #[test]

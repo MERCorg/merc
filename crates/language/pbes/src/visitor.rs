@@ -1,6 +1,7 @@
 use std::collections::HashMap;
 use std::hash::BuildHasher;
 use std::hash::Hash;
+use std::vec::Drain;
 
 use merc_aterm::ATermList;
 use merc_data::DataExpressionRef;
@@ -72,13 +73,12 @@ where
     S: BuildHasher,
     F: FnMut(&PbesExpressionRef<'_>, PbesFold<'_, T>) -> T,
 {
-    fold_in(
-        expr,
+    expr.copy().fold_with(
         (),
         cache,
-        |expr, _| expr.protect(),
+        |expr, ()| expr.protect(),
         |_, ()| (),
-        |expr, node, ()| fold(expr, node),
+        |expr, kind, (), values| fold(expr, with_operands(kind, values)),
     )
 }
 
@@ -97,8 +97,8 @@ pub fn fold_pbes_expr_in_context<C, T, S, E, F>(
     expr: &PbesExpressionRef<'_>,
     context: C,
     cache: &mut HashMap<(PbesExpression, C), T, S>,
-    enter: E,
-    fold: F,
+    mut enter: E,
+    mut fold: F,
 ) -> T
 where
     C: Clone + Eq + Hash,
@@ -107,86 +107,30 @@ where
     E: FnMut(&PbesKind<'_>, C) -> C,
     F: FnMut(&PbesExpressionRef<'_>, PbesFold<'_, T>, C) -> T,
 {
-    fold_in(
-        expr,
+    expr.copy().fold_with(
         context,
         cache,
         |expr, context| (expr.protect(), context.clone()),
-        enter,
-        fold,
+        |kind, context| enter(kind, context.clone()),
+        |expr, kind, context, values| fold(expr, with_operands(kind, values), context),
     )
 }
 
-/// The single fold behind [fold_pbes_expr] and [fold_pbes_expr_in_context], which memoises the
-/// value of a subexpression in a context under `key` of both.
-fn fold_in<C, K, T, S, G, E, F>(
-    expr: &PbesExpressionRef<'_>,
-    context: C,
-    cache: &mut HashMap<K, T, S>,
-    key: G,
-    mut enter: E,
-    mut fold: F,
-) -> T
-where
-    C: Clone,
-    K: Eq + Hash,
-    T: Clone,
-    S: BuildHasher,
-    G: Fn(&PbesExpressionRef<'_>, &C) -> K,
-    E: FnMut(&PbesKind<'_>, C) -> C,
-    F: FnMut(&PbesExpressionRef<'_>, PbesFold<'_, T>, C) -> T,
-{
-    // A post-order traversal with an explicit stack: a node is pushed again, with the context of
-    // its operands, below its operands, so that it is folded once all of them have been.
-    let mut stack = vec![(expr.copy(), context.clone(), None)];
-    while let Some((expr, context, inner)) = stack.pop() {
-        let node_key = key(&expr, &context);
-        if cache.contains_key(&node_key) {
-            continue;
-        }
-
-        // A leaf has no operands to wait for, so it is folded right away.
-        if inner.is_none()
-            && let [Some(lhs), rhs] = operands(expr.kind())
-        {
-            let inner = enter(&expr.kind(), context.clone());
-            stack.push((expr, context, Some(inner.clone())));
-            stack.extend(rhs.map(|rhs| (rhs, inner.clone(), None)));
-            stack.push((lhs, inner, None));
-            continue;
-        }
-
-        let value = |operand: PbesExpressionRef<'_>| {
-            let inner = inner
-                .as_ref()
-                .expect("a node with operands is folded after expanding them");
-            cache[&key(&operand, inner)].clone()
-        };
-        let node = match expr.kind() {
-            PbesKind::True => PbesFold::True,
-            PbesKind::False => PbesFold::False,
-            PbesKind::Data(data) => PbesFold::Data(data),
-            PbesKind::Instantiation(instantiation) => PbesFold::Instantiation(instantiation),
-            PbesKind::Not(body) => PbesFold::Not(value(body)),
-            PbesKind::And(lhs, rhs) => PbesFold::And(value(lhs), value(rhs)),
-            PbesKind::Or(lhs, rhs) => PbesFold::Or(value(lhs), value(rhs)),
-            PbesKind::Imp(lhs, rhs) => PbesFold::Imp(value(lhs), value(rhs)),
-            PbesKind::Forall(variables, body) => PbesFold::Forall(variables, value(body)),
-            PbesKind::Exists(variables, body) => PbesFold::Exists(variables, value(body)),
-        };
-        let value = fold(&expr, node, context);
-        cache.insert(node_key, value);
-    }
-
-    cache[&key(expr, &context)].clone()
-}
-
-/// The PBES operands directly below a node of the given shape, left to right.
-fn operands(kind: PbesKind<'_>) -> [Option<PbesExpressionRef<'_>>; 2] {
+/// Returns the shape of a node of the given `kind`, whose operands have the given `values`.
+fn with_operands<'a, T>(kind: PbesKind<'a>, mut values: Drain<'_, T>) -> PbesFold<'a, T> {
+    let mut value = || values.next().expect("every operand has a value");
+    // The arguments of a constructor are evaluated from left to right, which is their order.
     match kind {
-        PbesKind::True | PbesKind::False | PbesKind::Data(_) | PbesKind::Instantiation(_) => [None, None],
-        PbesKind::Not(body) | PbesKind::Forall(_, body) | PbesKind::Exists(_, body) => [Some(body), None],
-        PbesKind::And(lhs, rhs) | PbesKind::Or(lhs, rhs) | PbesKind::Imp(lhs, rhs) => [Some(lhs), Some(rhs)],
+        PbesKind::True => PbesFold::True,
+        PbesKind::False => PbesFold::False,
+        PbesKind::Data(data) => PbesFold::Data(data),
+        PbesKind::Instantiation(instantiation) => PbesFold::Instantiation(instantiation),
+        PbesKind::Not(_) => PbesFold::Not(value()),
+        PbesKind::And(..) => PbesFold::And(value(), value()),
+        PbesKind::Or(..) => PbesFold::Or(value(), value()),
+        PbesKind::Imp(..) => PbesFold::Imp(value(), value()),
+        PbesKind::Forall(variables, _) => PbesFold::Forall(variables, value()),
+        PbesKind::Exists(variables, _) => PbesFold::Exists(variables, value()),
     }
 }
 

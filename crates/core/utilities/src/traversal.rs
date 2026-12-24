@@ -1,8 +1,10 @@
+use std::collections::HashMap;
 use std::collections::HashSet;
 use std::convert::Infallible;
 use std::hash::BuildHasher;
 use std::hash::Hash;
 use std::ops::ControlFlow;
+use std::vec::Drain;
 
 /// What a traversal does below the node that its callback has just seen.
 ///
@@ -51,6 +53,9 @@ pub type Visit<N, C, T, E> = Result<ControlFlow<T, Step<N, C>>, E>;
 /// callback whose work per node is not trivial remembers the nodes it has seen and prunes the
 /// repeats, which keeps the traversal linear in the size of the term graph rather than of the
 /// tree it unfolds to. [TermTraverse::visit_distinct] does this for a callback without a context.
+///
+/// [TermTraverse::fold_with] is the bottom-up counterpart, which computes a value for a term from
+/// the values of its children, once per distinct subterm.
 pub trait TermTraverse: Sized {
     /// The top-level shape of a term, which the callbacks and [TermTraverse::push_children]
     /// match on.
@@ -166,5 +171,87 @@ pub trait TermTraverse: Sized {
             Ok(result) => result,
             Err(error) => match error {},
         }
+    }
+
+    /// Computes a value for `self` bottom-up: `fold` is called with a node, its kind, its context
+    /// and the values of its children, in the order of [TermTraverse::push_children].
+    ///
+    /// `enter` returns the inner context of a node that has children, from its kind and the context
+    /// it is folded in; the children get it as described at [TermTraverse::push_children]. Unlike
+    /// the contexts of the other traversals, this one only has to be [Clone].
+    ///
+    /// The values are memoised in `cache` under the `key` of a node and its context, so `fold` is
+    /// called once for every distinct key, also over several calls with the same cache. This keeps
+    /// the work linear in the number of distinct subterms (and contexts they occur in), rather than
+    /// in the size of the tree they unfold to.
+    ///
+    /// # Preconditions
+    ///
+    /// - Two nodes with their contexts have the same `key` only if `fold` gives them the same value.
+    /// - Every value in `cache` was computed by an earlier call with a `key`, an `enter` and a
+    ///   `fold` that give the same results as these. Clear the cache before using it with others.
+    fn fold_with<C, K, T, H, G, E, F>(
+        self,
+        context: C,
+        cache: &mut HashMap<K, T, H>,
+        key: G,
+        mut enter: E,
+        mut fold: F,
+    ) -> T
+    where
+        C: Clone,
+        K: Eq + Hash,
+        T: Clone,
+        H: BuildHasher,
+        G: Fn(&Self, &C) -> K,
+        E: FnMut(&Self::Kind, &C) -> C,
+        F: FnMut(&Self, Self::Kind, C, Drain<'_, T>) -> T,
+    {
+        /// Whether a child gets the inner context of its parent, rather than the outer one.
+        #[derive(Clone, Copy)]
+        struct Inner(bool);
+
+        let root = key(&self, &context);
+
+        // A post-order traversal: a node with children is pushed again below them, with its inner
+        // context, so that it is folded once all of them have been.
+        let mut stack = vec![(self, context, None)];
+        let mut children = Vec::new();
+        let mut values: Vec<T> = Vec::new();
+        while let Some((node, outer, expanded)) = stack.pop() {
+            let node_key = key(&node, &outer);
+            if cache.contains_key(&node_key) {
+                continue;
+            }
+
+            node.push_children(node.classify(), Inner(false), Inner(true), &mut children);
+            match (children.is_empty(), expanded) {
+                (true, _) => {}
+                (false, None) => {
+                    let inner = enter(&node.classify(), &outer);
+                    let first = stack.len() + 1;
+                    stack.push((node, outer.clone(), Some(inner.clone())));
+                    stack.extend(children.drain(..).map(|(child, Inner(is_inner))| {
+                        let context = if is_inner { inner.clone() } else { outer.clone() };
+                        (child, context, None)
+                    }));
+                    // Reversed, so that the first child is folded first.
+                    stack[first..].reverse();
+                    continue;
+                }
+                (false, Some(inner)) => values.extend(children.drain(..).map(|(child, Inner(is_inner))| {
+                    cache
+                        .get(&key(&child, if is_inner { &inner } else { &outer }))
+                        .expect("the children of a node are folded before it")
+                        .clone()
+                })),
+            }
+
+            let kind = node.classify();
+            let value = fold(&node, kind, outer, values.drain(..));
+            cache.insert(node_key, value);
+        }
+
+        cache.get(&root).expect("the root is folded last").clone()
     }
 }
