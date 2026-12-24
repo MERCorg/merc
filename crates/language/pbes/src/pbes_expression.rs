@@ -26,6 +26,8 @@ use merc_data::is_data_function_symbol;
 use merc_data::is_data_machine_number;
 use merc_data::is_data_variable;
 use merc_data::is_data_where_clause;
+use merc_lowering::Pretty;
+use merc_lowering::raise_sort;
 use merc_macros::merc_derive_terms;
 use merc_macros::merc_term;
 use merc_utilities::BinaryChain;
@@ -477,7 +479,7 @@ pub fn distribute_not_over_and(expr: &PbesExpressionRef<'_>) -> PbesExpression {
     optimized_disjunction(split_and(expr).iter().map(|clause| optimized_not(clause.protect())))
 }
 
-/// Writes `x₁: D₁, …, xₙ: Dₙ`.
+/// Writes `x₁: D₁, …, xₙ: Dₙ`, with the sorts raised as by [raise_sort].
 pub(crate) fn fmt_variables<'a, I>(f: &mut fmt::Formatter<'_>, variables: I) -> fmt::Result
 where
     I: IntoIterator<Item = &'a DataVariable>,
@@ -486,7 +488,7 @@ where
         if index > 0 {
             write!(f, ", ")?;
         }
-        write!(f, "{}: {}", variable, variable.sort())?;
+        write!(f, "{}: {}", variable.name(), raise_sort(&variable.sort().protect()))?;
     }
     Ok(())
 }
@@ -523,7 +525,7 @@ impl fmt::Display for PropositionalVariableInstantiationRef<'_> {
                 if index > 0 {
                     write!(f, ", ")?;
                 }
-                write!(f, "{argument}")?;
+                write!(f, "{}", Pretty::from(&argument))?;
             }
             write!(f, ")")?;
         }
@@ -539,7 +541,13 @@ impl fmt::Display for PropositionalVariableInstantiation {
 
 impl fmt::Display for PbesExpressionRef<'_> {
     /// Writes the expression in mCRL2's textual syntax, with every compound operand in
-    /// parentheses so that no precedence rules are needed to read it back.
+    /// parentheses so that no precedence rules are needed to read it back. The data expressions
+    /// and sorts are raised to specification text, see [Pretty].
+    ///
+    /// # Panics
+    ///
+    /// On the data expressions and sorts that cannot be raised, see
+    /// [merc_lowering::raise_data_expression] and [raise_sort].
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         let operand = |f: &mut fmt::Formatter<'_>, expr: &PbesExpressionRef<'_>| match expr.kind() {
             PbesKind::True | PbesKind::False | PbesKind::Data(_) | PbesKind::Instantiation(_) | PbesKind::Not(_) => {
@@ -562,7 +570,7 @@ impl fmt::Display for PbesExpressionRef<'_> {
         match self.kind() {
             PbesKind::True => write!(f, "true"),
             PbesKind::False => write!(f, "false"),
-            PbesKind::Data(expr) => write!(f, "val({})", expr.protect()),
+            PbesKind::Data(expr) => write!(f, "val({})", Pretty(expr)),
             PbesKind::Instantiation(inst) => write!(f, "{inst}"),
             PbesKind::Not(body) => {
                 write!(f, "!")?;

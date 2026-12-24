@@ -5,7 +5,8 @@ the [mCRL2](https://www.mcrl2.org/) toolset. It contains two representations.
 The `PbesSpecification` is a type checked PBES in its textual syntax, as parsed
 by `merc_syntax`. The `Pbes` is the term-based representation that the mCRL2
 toolset uses, which can be read from and written to mCRL2's binary `.pbes`
-format, and transformed into standard recursive form (SRF).
+format, and transformed into standard recursive form (SRF). A
+`PbesSpecification` is lowered to a `Pbes` by `Pbes::from_specification`.
 
 ## Usage
 
@@ -27,10 +28,28 @@ let pbes = PbesSpecification::from_untyped(untyped).unwrap();
 assert_eq!(pbes.equations().len(), 1);
 ```
 
+The checked PBES is lowered to terms with `Pbes::from_specification`, and
+`Pbes::from_text` parses, type checks and lowers in one step. The result has a
+complete data specification, so a rewriter can be built from it, and its
+formulas are the terms of the text: nothing is simplified.
+
+```rust
+use merc_pbes::Pbes;
+
+let pbes = Pbes::from_text("
+    pbes
+        nu X(n: Nat) = val(n < 10) && X(n + 1);
+    init
+        X(0);
+").unwrap();
+assert_eq!(pbes.equations.len(), 1);
+```
+
 A PBES in mCRL2's binary format can be read with `read_pbes`, which also
 normalises its sorts, adds the system defined part of its data specification,
-and checks that it is well typed. A `Pbes` that is built in memory is assumed to
-be normalised and complete as well. It can then be converted into SRF, in which
+and checks that it is well typed. A `Pbes` that is lowered from text is
+normalised and complete in the same way; one that is built term by term is
+assumed to be. It can then be converted into SRF, in which
 every equation is a disjunction (or conjunction) of summands of the shape
 `exists e. c && X(f)`.
 

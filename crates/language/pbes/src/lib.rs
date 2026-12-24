@@ -4,6 +4,7 @@ mod equation_system;
 mod error;
 mod explore;
 mod io_pbes;
+mod lower;
 mod parameterised_system;
 mod pbes;
 mod pbes_expression;

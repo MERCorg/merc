@@ -96,6 +96,22 @@ pub mod internal {
         expr.typing()
     }
 
+    /// The sort that `expr` was checked against, of which its own sort is a subsort, if any.
+    pub fn expected_sort(expr: &crate::TypedExpression) -> Option<ResolvedSortId> {
+        expr.expected
+    }
+
+    /// Makes the lowering of `data` include the system-defined operations of the sorts of
+    /// `variables`, of the sorts that `expressions` use, and of the sorts these need.
+    /// `expressions` were checked against `data`.
+    pub fn add_context_sorts(
+        data: &mut DataSpecification,
+        variables: impl IntoIterator<Item = ResolvedSortId>,
+        expressions: &[crate::TypedExpression],
+    ) -> Result<(), crate::InferenceError> {
+        data.add_context_sorts(variables, expressions)
+    }
+
     /// Records that the occurrence at `span` resolves to `name`.
     pub fn push_resolved_name(typing: &mut TypingInfo, span: Span, name: ResolvedName) {
         typing.push(span, name);
@@ -131,5 +147,6 @@ pub mod internal {
         pub use crate::checking::declare_variables;
         pub use crate::checking::resolve_declared_sort;
         pub use crate::checking::resolve_single_candidate;
+        pub use crate::checking::typecheck_expression_against;
     }
 }
