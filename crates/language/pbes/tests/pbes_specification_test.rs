@@ -1,6 +1,41 @@
+use std::collections::HashMap;
+use std::fs::File;
+use std::ops::ControlFlow;
+use std::path::PathBuf;
+use std::process::Command;
+
+use merc_data::DataExpression;
+use merc_data::Mcrl2DataSpecification;
+use merc_data::RepresentativeGenerator;
+use merc_data::free_variables;
+use merc_io::temp_dir;
+use merc_io::traced_command;
+use merc_pbes::Pbes;
+use merc_pbes::PbesEquation;
 use merc_pbes::PbesError;
+use merc_pbes::PbesExpression;
+use merc_pbes::PbesFold;
+use merc_pbes::PbesKind;
 use merc_pbes::PbesSpecification;
+use merc_pbes::PropositionalVariableInstantiation;
+use merc_pbes::PropositionalVariableInstantiationRef;
+use merc_pbes::fold_pbes_expr;
+use merc_pbes::read_pbes;
+use merc_pbes::write_pbes;
+use merc_sabre::BoundRewriter;
+use merc_sabre::InnerRewriter;
+use merc_sabre::InnermostRewriter;
+use merc_sabre::RewriteSpecification;
+use merc_sabre::Rewriter;
+use merc_sabre::utilities::VecSubstitution;
+use merc_syntax::BooleanPbesConfig;
 use merc_syntax::UntypedPbes;
+use merc_syntax::random_boolean_pbes;
+use merc_syntax::random_pbes;
+use merc_typecheck::NumberEncoding;
+use merc_utilities::TermTraverse;
+use merc_utilities::random_test;
+use rand::RngExt;
 
 /// Type checks `text`, asserting it is accepted.
 #[track_caller]
@@ -187,4 +222,293 @@ fn test_anonymous_struct_in_equation_parameter_is_rejected() {
         matches!(error, PbesError::AnonymousStructInDeclaration { .. }),
         "got {error:?}"
     );
+}
+
+/// Lowering keeps every connective, the shadowing quantifier and the literals `true` and `false`,
+/// and widens the argument `1` of the `Nat` parameter of `Y` to `Nat`, which printing leaves out.
+#[test]
+#[cfg_attr(miri, ignore)] // pest calls into psm, which miri does not support.
+fn test_lowered_pbes_is_the_image_of_the_text() {
+    let pbes = Pbes::from_text(
+        "glob g: Bool;
+         pbes nu X(b: Bool, n: Nat) = (forall b: Bool . val(b && g) || Y(1)) && (!val(b) => X(false, n)) && true;
+              mu Y(n: Nat) = exists m: Nat . val(m < n) && Y(m) || false;
+         init X(true, 0);",
+    )
+    .unwrap();
+
+    assert_eq!(
+        pbes.to_string(),
+        "glob g: Bool;
+pbes
+  nu X(b: Bool, n: Nat) = (forall b: Bool . (val(b && g) || Y(1))) && ((!val(b) => X(false, n)) && true);
+  mu Y(n: Nat) = exists m: Nat . ((val(m < n) && Y(m)) || false);
+init X(true, 0);
+"
+    );
+    let mut arguments = Vec::new();
+    pbes.equations[0].formula.copy().visit(|_, kind| {
+        if let PbesKind::Instantiation(instantiation) = kind {
+            arguments.extend(instantiation.arguments().iter().map(|argument| argument.to_string()));
+        }
+        ControlFlow::<()>::Continue(())
+    });
+    assert_eq!(arguments, ["@cNat(@c1)", "false", "n"]);
+    assert!(pbes.check_well_typed().is_ok());
+}
+
+/// The declarations of the text are the user defined part of the data specification. A structured
+/// sort is an alias there, and what it declares is system defined.
+#[test]
+#[cfg_attr(miri, ignore)] // pest calls into psm, which miri does not support.
+fn test_lowered_data_specification_declares_the_text_as_user_defined() {
+    let pbes = Pbes::from_text(
+        "sort D = struct d1 | d2;
+         map f: D -> Bool;
+         var d: D;
+         eqn f(d) = d == d1;
+         pbes nu X(d: D) = val(f(d)); init X(d2);",
+    )
+    .unwrap();
+
+    let user = pbes.data_specification.user_defined();
+    let names = |symbols: &[merc_data::DataFunctionSymbol]| -> Vec<String> {
+        symbols.iter().map(|symbol| symbol.name().value().to_string()).collect()
+    };
+    assert!(user.sorts().is_empty());
+    assert_eq!(user.aliases().len(), 1);
+    assert!(user.constructors().is_empty());
+    assert_eq!(names(user.mappings()), ["f"]);
+    assert_eq!(user.equations().len(), 1);
+    assert!(
+        pbes.data_specification.equations().len() > 1,
+        "the equations of D and Bool are system defined"
+    );
+    assert!(names(pbes.data_specification.constructors()).starts_with(&["d1".to_string(), "d2".to_string()]));
+}
+
+/// A structured sort is printed as it was written, and a file keeps it, so a reader of either has
+/// its constructors, recognisers, projections and equations.
+#[test]
+#[cfg_attr(miri, ignore)] // pest calls into psm, which miri does not support.
+fn test_structured_sorts_survive_printing_and_files() {
+    let pbes = Pbes::from_text(
+        "sort D = struct leaf?is_leaf | node(left: D, Items);
+              Items = List(Nat);
+         cons unit: Unit;
+         sort Unit;
+         pbes nu X(d: D) = val(is_leaf(left(node(d, [])))) && val(node(leaf, [1]) < d); init X(node(leaf, []));",
+    )
+    .unwrap();
+    let printed = pbes.to_string();
+    assert!(
+        printed.contains("D = struct leaf?is_leaf | node(left : D, List(Nat));"),
+        "for\n{printed}"
+    );
+    assert!(
+        !printed.contains("map") && !printed.contains("leaf: D"),
+        "for\n{printed}"
+    );
+
+    let mut file = Vec::new();
+    write_pbes(&pbes, &mut file).unwrap();
+    let read = read_pbes(&file[..]).unwrap();
+    assert_eq!(read.to_string(), printed);
+
+    let expected = normal_form(&pbes, &pbes.data_specification);
+    assert_eq!(expected.0[0].formula.to_string(), "true && false");
+    for other in [read, Pbes::from_text(&printed).unwrap()] {
+        assert_eq!(normal_form(&other, &pbes.data_specification), expected);
+    }
+}
+
+/// The equations and initial instantiation of `pbes`, where every data expression is replaced by
+/// its normal form when its free variables have the representative of their sort in
+/// `representatives` as value. An open expression would have several normal forms.
+fn normal_form(
+    pbes: &Pbes,
+    representatives: &Mcrl2DataSpecification,
+) -> (Vec<PbesEquation>, PropositionalVariableInstantiation) {
+    let inner = InnermostRewriter::new(&RewriteSpecification::from_data_specification(&pbes.data_specification));
+    let mut context = inner.create_context();
+    let mut rewriter = BoundRewriter::new(&inner, &mut context);
+    let mut generator = RepresentativeGenerator::new(representatives);
+    let mut evaluate = |expression: &DataExpression| -> DataExpression {
+        let sigma: VecSubstitution = free_variables(expression)
+            .into_iter()
+            .filter_map(|variable| {
+                let value = generator.representative(&variable.sort().protect())?;
+                Some((variable, value))
+            })
+            .collect();
+        rewriter.rewrite_with(expression, &sigma)
+    };
+    let instantiation = |evaluate: &mut dyn FnMut(&DataExpression) -> DataExpression,
+                         instantiation: PropositionalVariableInstantiationRef<'_>| {
+        let arguments: Vec<DataExpression> = instantiation
+            .arguments()
+            .iter()
+            .map(|argument| evaluate(&argument))
+            .collect();
+        PropositionalVariableInstantiation::new(&instantiation.name().to_string(), &arguments)
+    };
+    let mut cache = HashMap::new();
+    let equations = pbes
+        .equations
+        .iter()
+        .map(|equation| {
+            let formula = fold_pbes_expr(&equation.formula.copy(), &mut cache, |_, node| match node {
+                PbesFold::True => PbesExpression::true_constant(),
+                PbesFold::False => PbesExpression::false_constant(),
+                PbesFold::Data(data) => evaluate(&data.protect()).into(),
+                PbesFold::Instantiation(inst) => instantiation(&mut evaluate, inst).into(),
+                PbesFold::Not(body) => PbesExpression::not(&body),
+                PbesFold::And(lhs, rhs) => PbesExpression::and(&lhs, &rhs),
+                PbesFold::Or(lhs, rhs) => PbesExpression::or(&lhs, &rhs),
+                PbesFold::Imp(lhs, rhs) => PbesExpression::imp(&lhs, &rhs),
+                PbesFold::Forall(variables, body) => PbesExpression::forall(&variables.to_vec(), &body),
+                PbesFold::Exists(variables, body) => PbesExpression::exists(&variables.to_vec(), &body),
+            });
+            PbesEquation::new(equation.symbol, equation.variable.clone(), formula)
+        })
+        .collect();
+    let init = instantiation(&mut evaluate, pbes.initial_state.copy());
+    (equations, init)
+}
+
+/// The data specification of a lowered PBES has the operations of the sorts that occur only in the
+/// PBES, written or inferred, and of the sorts these need, so its data expressions have a normal
+/// form without `if`, `+` and `count`.
+#[test]
+#[cfg_attr(miri, ignore)] // pest calls into psm, which miri does not support.
+fn test_sorts_of_the_equations_have_their_operations() {
+    let bag = |text: &str| format!("pbes nu X(b: Bag(Pos)) = X({text}); init X({{:}});");
+    let evaluate = |pbes: &Pbes| normal_form(pbes, &pbes.data_specification).0;
+    let expected = evaluate(&Pbes::from_text(&bag("{ 2: 1, 3: 1 }")).unwrap());
+    for text in [
+        "{ 3: 1, 2: 1 }",
+        "{ 2: 1 } + { 3: 1 }",
+        "if(1 == 0, {:}, { 2: 1, 3: 1 })",
+        "if(1 == 1, { 2: 1 }, {:}) + { 3: 1 }",
+    ] {
+        let pbes = Pbes::from_text(&bag(text)).unwrap();
+        assert_eq!(evaluate(&pbes), expected, "for {text}");
+    }
+
+    let inferred = Pbes::from_text("pbes nu X = val(count(1, { 1: 2 } + { 1: 1 }) == 3); init X;").unwrap();
+    assert_eq!(evaluate(&inferred)[0].formula, PbesExpression::true_constant());
+
+    let update = Pbes::from_text(
+        "pbes nu X(f: Nat -> Pos) = X(f[0 -> 2]);
+         init X(lambda n: Nat. 1);",
+    )
+    .unwrap();
+    assert!(
+        update
+            .data_specification
+            .mappings()
+            .iter()
+            .any(|symbol| symbol.name() == "@func_update"),
+        "the sort of f has a function update"
+    );
+
+    let applied = Pbes::from_text("pbes nu X = val((lambda n: Nat. n)[0 -> 2](0) == 2); init X;").unwrap();
+    assert_eq!(evaluate(&applied)[0].formula, PbesExpression::true_constant());
+}
+
+/// Printing a lowered random PBES gives text that lowers to a PBES with the same declarations and
+/// the same values: raising keeps the value of a data expression, not its term, so the data
+/// expressions are compared by their [normal_form]. A
+/// PBES is only type checked with a finite set or bag whose normal form still inserts an element, since that is not unique.
+/// The elements are kept in an order, which is undecided for functions and for terms without a
+/// value, such as `Int2Nat(-2)`.
+#[test]
+#[cfg_attr(miri, ignore)] // pest calls into psm, which miri does not support.
+fn test_printed_lowered_pbes_lowers_to_itself() {
+    random_test(50, |rng| {
+        let untyped = if rng.random_bool(0.5) {
+            let config = BooleanPbesConfig {
+                variables: &["a", "b", "c", "d"],
+                equations: &["X0", "X1", "X2"],
+                depth: 3,
+                normalised: rng.random_bool(0.5),
+            };
+            random_boolean_pbes(rng, &config)
+        } else {
+            let use_quantifiers = rng.random_bool(0.5);
+            let use_integers = rng.random_bool(0.5);
+            random_pbes(rng, 2, 1, 3, 3, 2, use_quantifiers, use_integers)
+        };
+        let text = untyped.to_string();
+        let spec = PbesSpecification::from_untyped(untyped)
+            .unwrap_or_else(|error| panic!("the random PBES type checks:\n{text}\n{error}"));
+        let pbes = Pbes::from_specification(&spec);
+        let printed = format!("\n{pbes}");
+        let reread = Pbes::from_text(&printed).unwrap_or_else(|error| panic!("{error}, for\n{printed}"));
+
+        assert_eq!(reread.global_variables, pbes.global_variables, "for\n{printed}");
+        let actual = normal_form(&reread, &pbes.data_specification);
+        let expected = normal_form(&pbes, &pbes.data_specification);
+        let is_unique = |normal_form| {
+            let text = format!("{normal_form:?}");
+            !text.contains("@fset_insert") && !text.contains("@fbag_insert")
+        };
+        if is_unique(&actual) && is_unique(&expected) {
+            assert_eq!(actual, expected, "for\n{printed}");
+        }
+    });
+}
+
+/// The PBES that `txt2pbes` makes of `text`, read back.
+fn txt2pbes(mcrl2: &std::path::Path, text: &str) -> Pbes {
+    let work = temp_dir("test_pbes_lowering").expect("Failed to create a temporary directory");
+    let input = work.path().join("input.txt");
+    let output = work.path().join("output.pbes");
+    std::fs::write(&input, text).expect("Failed to write the input");
+    let status = traced_command(Command::new(mcrl2.join("txt2pbes")).arg(&input).arg(&output))
+        .unwrap_or_else(|error| panic!("Failed to execute txt2pbes: {error}"));
+    assert!(status.success(), "txt2pbes failed on:\n{text}");
+    read_pbes(File::open(&output).expect("txt2pbes wrote its output")).expect("txt2pbes wrote a PBES")
+}
+
+/// Apart from the data specification, the lowering of a random PBES is the term that `txt2pbes`
+/// gives, with the machine-word encoding of the toolset.
+#[test]
+#[cfg_attr(miri, ignore)] // Runs the toolset.
+fn test_mcrl2_lowered_pbes_is_the_toolset_pbes() {
+    let Ok(mcrl2) = std::env::var("MCRL2_PATH") else {
+        println!("Skipping test: MCRL2_PATH not set");
+        return;
+    };
+    let mcrl2 = PathBuf::from(mcrl2);
+    random_test(50, |rng| {
+        let untyped = if rng.random_bool(0.5) {
+            let config = BooleanPbesConfig {
+                variables: &["a", "b", "c", "d"],
+                equations: &["X0", "X1", "X2"],
+                depth: 3,
+                normalised: rng.random_bool(0.5),
+            };
+            random_boolean_pbes(rng, &config)
+        } else {
+            let use_quantifiers = rng.random_bool(0.5);
+            let use_integers = rng.random_bool(0.5);
+            random_pbes(rng, 2, 1, 3, 3, 2, use_quantifiers, use_integers)
+        };
+        let text = untyped.to_string();
+        let spec = PbesSpecification::from_untyped_with(untyped, NumberEncoding::MachineWord)
+            .unwrap_or_else(|error| panic!("the random PBES type checks:\n{text}\n{error}"));
+        let lowered = Pbes::from_specification(&spec);
+        let expected = txt2pbes(&mcrl2, &text);
+
+        assert_eq!(lowered.global_variables, expected.global_variables, "for\n{text}");
+        assert_eq!(lowered.initial_state, expected.initial_state, "for\n{text}");
+        assert_eq!(lowered.equations.len(), expected.equations.len(), "for\n{text}");
+        for (lowered, expected) in lowered.equations.iter().zip(&expected.equations) {
+            assert_eq!(lowered.to_string(), expected.to_string(), "for\n{text}");
+            assert_eq!(lowered.symbol, expected.symbol);
+            assert_eq!(lowered.variable, expected.variable);
+            assert_eq!(lowered.formula, expected.formula);
+        }
+    });
 }

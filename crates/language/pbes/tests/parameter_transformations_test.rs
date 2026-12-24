@@ -50,6 +50,7 @@ use merc_pbes::PbesExpression;
 use merc_pbes::PbesFold;
 use merc_pbes::PbesKind;
 use merc_pbes::PbesShadowingError;
+use merc_pbes::PbesSpecification;
 use merc_pbes::PbesTransformation;
 use merc_pbes::PropositionalVariable;
 use merc_pbes::PropositionalVariableInstantiation;
@@ -74,6 +75,8 @@ use merc_sabre::InnermostRewriter;
 use merc_sabre::RewriteSpecification;
 use merc_sabre::Rewriter;
 use merc_sabre::utilities::VecSubstitution;
+use merc_syntax::BooleanPbesConfig;
+use merc_syntax::random_boolean_pbes;
 use merc_utilities::TermTraverse;
 use merc_utilities::Timing;
 use merc_utilities::random_test;
@@ -82,7 +85,6 @@ use merc_vpg::Player;
 use merc_vpg::solve_zielonka;
 use rand::Rng;
 use rand::RngExt;
-use rand::seq::IndexedRandom;
 use rand::seq::SliceRandom;
 use test_case::test_case;
 
@@ -134,139 +136,19 @@ fn pbes(equations: Vec<PbesEquation>, initial: &[DataExpression]) -> Pbes {
     )
 }
 
-/// A random Boolean data expression over the variables of [NAMES] at the positions in `scope`.
-fn random_data<R: Rng>(rng: &mut R, scope: &[usize]) -> DataExpression {
-    let atom = |rng: &mut R| -> DataExpression {
-        if scope.is_empty() || rng.random_bool(0.3) {
-            DataExpression::bool_literal(rng.random_bool(0.5))
-        } else {
-            variable(scope[rng.random_range(0..scope.len())]).into()
-        }
-    };
-    match rng.random_range(0..6) {
-        0 => DataExpression::negation(&atom(rng)),
-        1 => DataExpression::and(&atom(rng), &atom(rng)),
-        2 => DataExpression::or(&atom(rng), &atom(rng)),
-        3 => DataExpression::equal(&SortExpression::bool(), &atom(rng), &atom(rng)),
-        _ => atom(rng),
-    }
-}
-
-/// A random argument for the parameter `parameter`: often a constant, or the variable of the same
-/// name, so that parameters are constant or only feed themselves.
-fn random_argument<R: Rng>(rng: &mut R, parameter: usize, scope: &[usize]) -> DataExpression {
-    match rng.random_range(0..5) {
-        0 | 1 => DataExpression::bool_literal(rng.random_bool(0.5)),
-        2 if scope.contains(&parameter) => variable(parameter).into(),
-        _ => random_data(rng, scope),
-    }
-}
-
-/// A random formula whose instantiations do not occur under a negation, so that the PBES is
-/// monotone. `parameters` holds the parameters of every equation, and `scope` the variables that
-/// may occur. If `normalised`, the formula has no `!` and `=>` outside of data expressions, and no
-/// quantifier that shadows a variable.
-fn random_formula<R: Rng>(
-    rng: &mut R,
-    parameters: &[Vec<usize>],
-    scope: &mut Vec<usize>,
-    depth: usize,
-    normalised: bool,
-) -> PbesExpression {
-    let data = |rng: &mut R, scope: &[usize]| PbesExpression::from(random_data(rng, scope));
-    if depth == 0 || rng.random_bool(0.2) {
-        return match rng.random_range(0..5) {
-            0 => data(rng, scope),
-            1 if !normalised => PbesExpression::not(&data(rng, scope)),
-            1 => data(rng, scope),
-            _ => {
-                let target = rng.random_range(0..parameters.len());
-                let arguments: Vec<DataExpression> = parameters[target]
-                    .iter()
-                    .map(|parameter| random_argument(rng, *parameter, scope))
-                    .collect();
-                instantiation(EQUATIONS[target], &arguments)
-            }
-        };
-    }
-
-    match rng.random_range(0..8) {
-        0 => PbesExpression::and(
-            &data(rng, scope),
-            &random_formula(rng, parameters, scope, depth - 1, normalised),
-        ),
-        1 => PbesExpression::or(
-            &random_formula(rng, parameters, scope, depth - 1, normalised),
-            &data(rng, scope),
-        ),
-        2 if !normalised => PbesExpression::imp(
-            &data(rng, scope),
-            &random_formula(rng, parameters, scope, depth - 1, normalised),
-        ),
-        2 | 3 => PbesExpression::and(
-            &random_formula(rng, parameters, scope, depth - 1, normalised),
-            &random_formula(rng, parameters, scope, depth - 1, normalised),
-        ),
-        4 => PbesExpression::or(
-            &random_formula(rng, parameters, scope, depth - 1, normalised),
-            &random_formula(rng, parameters, scope, depth - 1, normalised),
-        ),
-        5 => {
-            // A shared subformula, under different guards.
-            let shared = random_formula(rng, parameters, scope, depth - 1, normalised);
-            PbesExpression::or(&PbesExpression::and(&data(rng, scope), &shared), &shared)
-        }
-        _ => {
-            let candidates: Vec<usize> = (0..NAMES.len())
-                .filter(|index| !normalised || !scope.contains(index))
-                .collect();
-            let Some(&bound) = candidates.choose(rng) else {
-                return data(rng, scope);
-            };
-            scope.push(bound);
-            let body = random_formula(rng, parameters, scope, depth - 1, normalised);
-            scope.pop();
-            if rng.random_bool(0.5) {
-                PbesExpression::forall(&[variable(bound)], &body)
-            } else {
-                PbesExpression::exists(&[variable(bound)], &body)
-            }
-        }
-    }
-}
-
-/// A random PBES with one to three equations, named by [EQUATIONS], over Boolean parameters, whose
-/// initial instantiation has closed arguments. See [random_formula] for `normalised`.
+/// A random PBES of [random_boolean_pbes] with up to three equations, named by [EQUATIONS], over
+/// the Boolean variables of [NAMES], lowered to terms. If `normalised`, the formulas have no `!` and
+/// `=>` outside of data expressions, and no quantifier that shadows a variable.
 fn random_pbes<R: Rng>(rng: &mut R, normalised: bool) -> Pbes {
-    let count = rng.random_range(1..=3);
-    // Equations without parameters are common, since constant elimination has to propagate
-    // through them as well.
-    let parameters: Vec<Vec<usize>> = (0..count)
-        .map(|_| {
-            let mut names: Vec<usize> = (0..NAMES.len()).collect();
-            names.shuffle(rng);
-            names.truncate(rng.random_range(0..=2));
-            names
-        })
-        .collect();
-    let equations = (0..count)
-        .map(|index| {
-            let mut scope = parameters[index].clone();
-            let formula = random_formula(rng, &parameters, &mut scope, 3, normalised);
-            let symbol = if rng.random_bool(0.5) {
-                FixpointSymbol::Nu
-            } else {
-                FixpointSymbol::Mu
-            };
-            let variables: Vec<DataVariable> = parameters[index].iter().map(|index| variable(*index)).collect();
-            equation(symbol, EQUATIONS[index], &variables, formula)
-        })
-        .collect();
-    let initial: Vec<DataExpression> = parameters[0]
-        .iter()
-        .map(|_| DataExpression::bool_literal(rng.random_bool(0.5)))
-        .collect();
-    pbes(equations, &initial)
+    let config = BooleanPbesConfig {
+        variables: &NAMES,
+        equations: &EQUATIONS,
+        depth: 3,
+        normalised,
+    };
+    let spec = PbesSpecification::from_untyped(random_boolean_pbes(rng, &config))
+        .expect("the PBESs of random_boolean_pbes type check");
+    Pbes::from_specification(&spec)
 }
 
 /// A Boolean equation system formula, over the variables `(equation, valuation)`.

@@ -23,6 +23,7 @@ use crate::AliasError;
 use crate::EquationTyping;
 use crate::InferenceError;
 use crate::NumberEncoding;
+use crate::ResolvedSortId;
 use crate::Roots;
 #[cfg(test)]
 use crate::Signature;
@@ -42,6 +43,7 @@ use crate::check_no_system_function_redeclaration;
 use crate::check_products_within_domains;
 use crate::check_system_specification;
 use crate::desugar_structured_sorts;
+use crate::expression_sorts;
 use crate::find_anonymous_struct;
 use crate::function_update_arities;
 use crate::hoist_anonymous_structs;
@@ -58,6 +60,7 @@ use crate::resolve_sort_id;
 use crate::resolve_sort_ids;
 use crate::resolve_system_signature;
 use crate::resolve_type_variables;
+use crate::resolved_sort_to_syntax;
 use crate::structured_sort_equations;
 use crate::typecheck_equations;
 use crate::typecheck_function_update_template;
@@ -365,6 +368,42 @@ impl DataSpecification {
         &self.context_sorts
     }
 
+    /// Adds the sorts of `variables` and the sorts that `expressions` use to the context sorts, as
+    /// if they had been given to [`Self::with_context_sorts`]. These are the sorts of the
+    /// declarations and expressions that are checked against this specification without being part
+    /// of it, such as the equations of a PBES.
+    ///
+    /// # Postconditions
+    ///
+    /// The instances that lowering generates include those of every added sort and of the sorts
+    /// these need. Everything else is unchanged.
+    #[cfg_attr(
+        not(feature = "internal"),
+        expect(dead_code, reason = "only the `internal` API uses it")
+    )]
+    pub(crate) fn add_context_sorts(
+        &mut self,
+        variables: impl IntoIterator<Item = ResolvedSortId>,
+        expressions: &[TypedExpression],
+    ) -> Result<(), InferenceError> {
+        let mut sorts = expression_sorts(&self.context, &self.spec, expressions);
+        sorts.extend(
+            variables
+                .into_iter()
+                .filter_map(|sort| resolved_sort_to_syntax(&self.context, &self.spec, sort)),
+        );
+        // Sorted, so that lowering generates the instances in the same order every time.
+        sorts.append(&mut self.context_sorts);
+        sorts.sort();
+        sorts.dedup();
+        self.context_sorts = sorts;
+
+        for arity in function_update_arities(&self.spec, &self.context_sorts) {
+            typecheck_function_update_template(&mut self.context, &mut SourceMap::new(), arity)?;
+        }
+        Ok(())
+    }
+
     /// The resolved data specification.
     pub fn data_specification(&self) -> &UntypedDataSpecification {
         &self.spec
@@ -501,7 +540,12 @@ impl DataSpecification {
 
         let typing = infer_expression(&mut self.context, &self.spec, &expr)?;
         let info = typing_info::build(self, Roots::Expression(&expr), &typing);
-        Ok(TypedExpression { expr, typing, info })
+        Ok(TypedExpression {
+            expr,
+            typing,
+            info,
+            expected: None,
+        })
     }
 
     /// The typing of one user equation, span-keyed so hover/go-to-definition can look up a
@@ -722,11 +766,18 @@ fn flatten_function_domain_rec(sort: &SortExpression, domain: &mut Vec<SortExpre
 pub struct TypedExpression {
     /// The expression, with its variables resolved and its built-in operator nodes rewritten
     /// into applications.
-    expr: DataExpr,
+    pub(crate) expr: DataExpr,
     /// The inferred sort of every node of `expr`, and the resolution of every name.
-    typing: EquationTyping,
+    pub(crate) typing: EquationTyping,
     /// The span-keyed typing of `expr`.
-    info: TypingInfo,
+    pub(crate) info: TypingInfo,
+    /// The sort `expr` was checked against, of which its own sort is a subsort; `None` when it
+    /// was typed on its own.
+    #[cfg_attr(
+        not(feature = "internal"),
+        expect(dead_code, reason = "only the `internal` API uses it")
+    )]
+    pub(crate) expected: Option<ResolvedSortId>,
 }
 
 impl TypedExpression {

@@ -45,6 +45,7 @@ use merc_typecheck::internal::ResolvedSort;
 use merc_typecheck::internal::ResolvedSortId;
 use merc_typecheck::internal::TypeCheckContext;
 use merc_typecheck::internal::context;
+use merc_typecheck::internal::expected_sort;
 use merc_typecheck::internal::expression_typing;
 use merc_typecheck::internal::instantiate_used_templates;
 use merc_typecheck::internal::is_system_generated_name;
@@ -483,6 +484,12 @@ pub(crate) fn lower_equation(
 /// Lowers the expression `expr`, type checked against `data`, to a term that a rewriter built
 /// from [`lower_data_specification`] of `data` accepts.
 ///
+/// # Postconditions
+///
+/// - When `expr` was checked against an expected sort, the term has that sort.
+/// - A variable of the scope that `expr` was checked in is lowered to the free variable with its
+///   name and its lowered sort.
+///
 /// # Panics
 ///
 /// When lowering does not support a construct that type checking accepted, which is a bug.
@@ -492,6 +499,7 @@ pub fn lower_expression(data: &DataSpecification, expr: &TypedExpression) -> Dat
         data.data_specification(),
         expression_typing(expr),
         expr.expression(),
+        expected_sort(expr),
         data.number_encoding(),
     )
     .unwrap_or_else(|| {
@@ -502,13 +510,23 @@ pub fn lower_expression(data: &DataSpecification, expr: &TypedExpression) -> Dat
     })
 }
 
-/// Lowers a single expression with its `typing`, as [lower_equation] does for the sides of an
-/// equation. Returns `None` when the expression contains an unsupported construct.
+/// Converts the sort `sort`, resolved by type checking against `data`, into the aterm sort it
+/// denotes, such as the sort of a parameter or a quantified variable.
+///
+/// # Panics
+///
+/// When `sort` is `Unit` or a type variable, which no variable has as its sort.
+pub fn lower_resolved_sort(data: &DataSpecification, sort: ResolvedSortId) -> DataSortExpression {
+    lower_sort(context(data), data.data_specification(), sort)
+}
+
+/// Lowers the standalone expression `expr` with `typing`, widened to `expected` if given.
 pub(crate) fn lower_typed_expression(
     ctx: &TypeCheckContext,
     spec: &UntypedDataSpecification,
     typing: &EquationTyping,
     expr: &DataExpr,
+    expected: Option<ResolvedSortId>,
     encoding: NumberEncoding,
 ) -> Option<DataExpression> {
     let EquationTyping { sorts, names } = typing;
@@ -522,9 +540,13 @@ pub(crate) fn lower_typed_expression(
         encoding,
         literals: HashMap::new(),
     };
+    let root = walker.peek_id();
     let lowered = walker.lower(expr)?;
     walker.debug_assert_walked_all();
-    Some(lowered)
+    match expected {
+        Some(expected) => walker.coerce(root, lowered, sorts[*root], expected),
+        None => Some(lowered),
+    }
 }
 
 /// Lowers expressions node by node, reading each node's sort and name target from the typing
