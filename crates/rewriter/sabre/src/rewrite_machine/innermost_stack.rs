@@ -6,11 +6,13 @@ use merc_aterm::Protected;
 use merc_aterm::SymbolRef;
 use merc_aterm::Transmutable;
 use merc_aterm::storage::Marker;
+use merc_data::DataAbstractionRef;
 use merc_data::DataExpressionRef;
 use merc_data::DataFunctionSymbolRef;
 
 use super::Scheduler;
-use super::TermStackId;
+use crate::higher_order::Bindings;
+use crate::strategies::TermStackId;
 
 /// The stacks of the rewriting machine: what to do next, and the terms computed so far.
 ///
@@ -33,8 +35,21 @@ impl<S: Scheduler> Default for InnermostStack<S> {
 
 /// A configuration of the rewriting machine.
 pub(crate) enum Config<'a, S: Scheduler> {
-    /// Pushes the normal form of `term`.
-    Rewrite { term: DataExpressionRef<'a> },
+    /// Pushes the normal form of `term`, whose free variables stand for what `bindings` says.
+    Rewrite {
+        term: DataExpressionRef<'a>,
+        bindings: Bindings,
+    },
+    /// Applies the term on top to the `arity` terms below it, see
+    /// [apply_value](crate::higher_order::apply_value).
+    ApplyValue { arity: usize },
+    /// Replaces the arguments of `lambda`, which are the terms from slot `base` on, by the normal
+    /// form of its body, which is on top of them. While the body is rewritten, this is the
+    /// [LambdaFrame](crate::higher_order::LambdaFrame) of `lambda`.
+    Body {
+        lambda: DataAbstractionRef<'a>,
+        base: usize,
+    },
     /// Replaces `symbol` applied to the `arity` terms on top by its normal form.
     Construct {
         symbol: DataFunctionSymbolRef<'a>,
@@ -73,38 +88,41 @@ impl<V> Evaluate<V> {
 impl<S: Scheduler> Markable for Config<'_, S> {
     fn mark(&self, marker: &mut Marker<'_>) {
         match self {
-            Config::Rewrite { term } => term.mark(marker),
+            Config::Rewrite { term, .. } => term.mark(marker),
+            Config::Body { lambda, .. } => lambda.mark(marker),
             Config::Construct { symbol, .. } => symbol.mark(marker),
-            Config::Evaluate(_) | Config::Resume(_) | Config::Return => {}
+            Config::ApplyValue { .. } | Config::Evaluate(_) | Config::Resume(_) | Config::Return => {}
         }
     }
 
     fn contains_term(&self, term: &ATermRef<'_>) -> bool {
         match self {
-            Config::Rewrite { term: t } => t.contains_term(term),
+            Config::Rewrite { term: t, .. } => t.contains_term(term),
+            Config::Body { lambda, .. } => lambda.contains_term(term),
             Config::Construct { symbol, .. } => symbol.contains_term(term),
-            Config::Evaluate(_) | Config::Resume(_) | Config::Return => false,
+            Config::ApplyValue { .. } | Config::Evaluate(_) | Config::Resume(_) | Config::Return => false,
         }
     }
 
     fn contains_symbol(&self, symbol: &SymbolRef<'_>) -> bool {
         match self {
-            Config::Rewrite { term } => term.contains_symbol(symbol),
+            Config::Rewrite { term, .. } => term.contains_symbol(symbol),
+            Config::Body { lambda, .. } => lambda.contains_symbol(symbol),
             Config::Construct { symbol: s, .. } => s.contains_symbol(symbol),
-            Config::Evaluate(_) | Config::Resume(_) | Config::Return => false,
+            Config::ApplyValue { .. } | Config::Evaluate(_) | Config::Resume(_) | Config::Return => false,
         }
     }
 
     fn len(&self) -> usize {
         match self {
-            Config::Rewrite { .. } | Config::Construct { .. } => 1,
-            Config::Evaluate(_) | Config::Resume(_) | Config::Return => 0,
+            Config::Rewrite { .. } | Config::Body { .. } | Config::Construct { .. } => 1,
+            Config::ApplyValue { .. } | Config::Evaluate(_) | Config::Resume(_) | Config::Return => 0,
         }
     }
 }
 
-// SAFETY: `Config` only borrows the term pool through its `DataFunctionSymbolRef`
-// / `DataExpressionRef` fields, which are themselves lifetime-erasable handles
+// SAFETY: `Config` only borrows the term pool through its `DataFunctionSymbolRef`,
+// `DataAbstractionRef` and `DataExpressionRef` fields, which are themselves lifetime-erasable handles
 // into the global term pool, and the types of the scheduler hold no borrows. Transmuting only changes the
 // lifetime parameter, so the layout is identical.
 unsafe impl<S: Scheduler> Transmutable for Config<'static, S> {
@@ -126,7 +144,9 @@ unsafe impl<S: Scheduler> Transmutable for Config<'static, S> {
 impl<S: Scheduler> fmt::Display for Config<'_, S> {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
-            Config::Rewrite { term } => write!(f, "Rewrite({term})"),
+            Config::Rewrite { term, bindings } => write!(f, "Rewrite({term}, {bindings:?})"),
+            Config::ApplyValue { arity } => write!(f, "ApplyValue({arity})"),
+            Config::Body { lambda, base } => write!(f, "Body({lambda}, {base})"),
             Config::Construct { symbol, arity } => write!(f, "Construct({symbol}, {arity})"),
             Config::Evaluate(evaluate) => write!(f, "{evaluate:?}"),
             Config::Resume(continuation) => write!(f, "Resume({continuation:?})"),

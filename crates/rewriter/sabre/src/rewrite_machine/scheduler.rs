@@ -1,14 +1,16 @@
 use std::fmt;
 
 use merc_data::DataExpressionRef;
+use merc_data::DataFunctionSymbolRef;
 
-use super::Annotation;
 use super::Head;
 use super::MachineView;
-use super::TermStackId;
 use super::Walk;
+use crate::higher_order::Bindings;
 use crate::set_automaton::MatchResult;
 use crate::set_automaton::SetAutomaton;
+use crate::strategies::Annotation;
+use crate::strategies::TermStackId;
 use crate::utilities::DataPosition;
 
 /// Decides when the rewriting machine rewrites the arguments of a function symbol, and what the
@@ -55,6 +57,7 @@ use crate::utilities::DataPosition;
 /// | Method | [Innermost] | Jitty |
 /// |---|---|---|
 /// | [Scheduler::decompose] | declines, so arguments are rewritten first | starts the strategy of a lazy symbol |
+/// | [Scheduler::apply] | declines, so the machine matches | starts the strategy of a lazy symbol |
 /// | [Scheduler::enter] | nothing | creates an environment if the right-hand side has hooks |
 /// | [Scheduler::variable] | reads the arguments on the stack | also reads an environment |
 /// | [Scheduler::hook] | there are none | suspends an argument, or starts a strategy |
@@ -72,10 +75,26 @@ pub(crate) trait Scheduler: Sized + 'static {
     /// What the scheduler changes while rewriting.
     type State: Default;
 
-    /// Called when the machine takes `term` apart. Returns `false`, with the stacks unchanged, to
-    /// have its arguments rewritten, from left to right, before it is matched. Otherwise the
-    /// scheduler is responsible for pushing its normal form, in the end.
-    fn decompose(&self, machine: &mut MachineView<'_, '_, '_, Self>, term: &DataExpressionRef<'_>) -> bool;
+    /// Called when the machine takes `term`, a function symbol or an application of one, apart.
+    /// Returns `false`, with the stacks unchanged, to have its arguments rewritten, from left to
+    /// right, before it is matched. Otherwise the scheduler is responsible for pushing its normal
+    /// form, in the end. The free variables of `term` stand for what `bindings` says.
+    fn decompose(
+        &self,
+        machine: &mut MachineView<'_, '_, '_, Self>,
+        term: &DataExpressionRef<'_>,
+        bindings: Bindings,
+    ) -> bool;
+
+    /// Called when `symbol` is applied to the `arity` normal forms on top. Returns `false`, with
+    /// the stacks unchanged, to have them matched. Otherwise the scheduler is responsible for
+    /// replacing them by the normal form of the application, in the end.
+    fn apply(
+        &self,
+        machine: &mut MachineView<'_, '_, '_, Self>,
+        symbol: &DataFunctionSymbolRef<'_>,
+        arity: usize,
+    ) -> bool;
 
     /// Returns the scope for evaluating `right_hand_side`, of a rule that matches the redex with
     /// the `arity` arguments on top. The scheduler may remove those arguments.

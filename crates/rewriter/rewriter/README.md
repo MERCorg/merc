@@ -4,7 +4,7 @@ Rewrites the data expressions of an mCRL2 data specification to normal form, wit
 that is selected at run time, and enumerates the solutions of conditions.
 
 This crate combines the engines of `merc_sabre`, the compiling rewriter of `merc_sabre-compiling`
-(with the feature `compiling`) and the enumerator of `merc_enumerate`. The innermost and jitty
+(with the feature `compiling`) and the enumerator of `merc_enumerate`. The innermost, jitty and Sabre
 engines use the enumerator to decide quantifiers, up to the default limits of the enumerator.
 
 ## Usage

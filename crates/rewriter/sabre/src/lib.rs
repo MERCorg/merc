@@ -13,7 +13,9 @@ mod sabre_rewriter;
 mod set_automaton;
 mod subject;
 
+pub mod higher_order;
 pub mod matching;
+pub mod strategies;
 pub mod test_utility;
 pub mod utilities;
 
@@ -36,4 +38,6 @@ pub use rewriter::Rewriter;
 pub use sabre_rewriter::SabreContext;
 pub use sabre_rewriter::SabreRewriter;
 pub use set_automaton::SetAutomaton;
+pub use set_automaton::Transition;
+pub use set_automaton::is_first_order_rule;
 pub use set_automaton::is_supported_rule;

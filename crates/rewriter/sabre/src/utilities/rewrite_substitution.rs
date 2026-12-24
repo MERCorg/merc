@@ -18,6 +18,8 @@ use merc_data::DataVariableRef;
 use merc_data::collect_variables;
 use merc_data::is_closed;
 
+use crate::binder::substitute_scope;
+
 /// Maps free variables to their replacement while rewriting.
 ///
 /// Implementations are usually taken as a generic parameter, so that the variable lookup is
@@ -62,6 +64,24 @@ pub trait RewriteSubstitution {
             });
         }
         Cow::Owned(range)
+    }
+}
+
+impl<S: RewriteSubstitution + ?Sized> RewriteSubstitution for &S {
+    fn is_empty(&self) -> bool {
+        (**self).is_empty()
+    }
+
+    fn get<'a>(&'a self, variable: &DataVariableRef<'_>) -> Option<DataExpressionRef<'a>> {
+        (**self).get(variable)
+    }
+
+    fn for_each_binding(&self, f: &mut dyn FnMut(&DataVariableRef<'_>, &DataExpressionRef<'_>)) {
+        (**self).for_each_binding(f);
+    }
+
+    fn range(&self) -> Cow<'_, AHashSet<DataVariable>> {
+        (**self).range()
     }
 }
 
@@ -265,10 +285,8 @@ impl<S: RewriteSubstitution + ?Sized> RewriteSubstitution for Shadowed<'_, S> {
 /// The result is not normalised: rewrite rules can fire across the substitution boundary, so
 /// callers must still rewrite the result.
 ///
-/// # Panics
-///
-/// Panics if `t` contains a binder or where clause, whose bound variables would need
-/// capture-avoiding renaming.
+/// A binder or a where clause does not capture the variables of an image: its bound variables are
+/// renamed when that would happen.
 pub fn apply_substitution<S: RewriteSubstitution + ?Sized>(t: &DataExpression, sigma: &S) -> DataExpression {
     // A closed term has no free variables, so no substitution can change it.
     if sigma.is_empty() || is_closed(t) {
@@ -297,7 +315,7 @@ pub fn apply_substitution<S: RewriteSubstitution + ?Sized>(t: &DataExpression, s
                         Ok(Yield::Construct(t.get_head_symbol().protect()))
                     }
                     DataExpressionKind::Abstraction(_) | DataExpressionKind::WhereClause(_) => {
-                        panic!("apply_substitution is not defined for binders and where clauses: {t}");
+                        Ok(Yield::Term(substitute_scope(&t.into(), &sigma).into()))
                     }
                 },
                 |tp, symbol, args| Ok(tp.create_term_iter(&symbol, args)),

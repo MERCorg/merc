@@ -21,6 +21,7 @@ use merc_sabre::JittyRewriter;
 use merc_sabre::NaiveRewriter;
 use merc_sabre::RewriteSpecification;
 use merc_sabre::Rewriter;
+use merc_sabre::SabreRewriter;
 use merc_sabre::test_utility::assert_contexts_are_independent;
 use merc_sabre::test_utility::create_rewrite_rule;
 use merc_sabre::utilities::SliceSubstitution;
@@ -31,7 +32,7 @@ use rand::RngExt;
 use rand::rngs::StdRng;
 
 /// The kinds that decide quantifiers.
-const DECIDING: [RewriterKind; 2] = [RewriterKind::Innermost, RewriterKind::Jitty];
+const DECIDING: [RewriterKind; 3] = [RewriterKind::Innermost, RewriterKind::Jitty, RewriterKind::Sabre];
 
 /// Returns a specification that defines a constant for each of the `expressions`, with the given
 /// sort, and the lowered expressions.
@@ -126,13 +127,19 @@ fn test_random_rewriters_agree_with_their_engine() {
         let mut jitty_context = jitty.create_context();
         let mut jitty = BoundRewriter::new(&jitty, &mut jitty_context);
         assert_agrees(RewriterKind::Jitty, &data_spec, &mut jitty, &terms);
+        let sabre = SabreRewriter::new(&spec);
+        let mut sabre_context = sabre.create_context();
+        let mut sabre = BoundRewriter::new(&sabre, &mut sabre_context);
+        assert_agrees(RewriterKind::Sabre, &data_spec, &mut sabre, &terms);
+        for term in &terms {
+            assert_eq!(sabre.rewrite(term), innermost.rewrite(term), "sabre on {term}");
+        }
         #[cfg(feature = "compiling")]
         assert_agrees(RewriterKind::InnermostCompiling, &data_spec, &mut innermost, &terms);
     });
 }
 
-/// Every kind can be built from rules only. This includes Sabre, for which building the set automaton
-/// of the system defined equations takes too long.
+/// Every kind can be built from rules only.
 #[test]
 fn test_rewriters_from_rules() {
     let spec = RewriteSpecification::new(vec![
@@ -166,7 +173,7 @@ const QUANTIFIERS: [(&str, bool); 8] = [
     ("!(exists p: Pos . p < 1) && (exists p: Pos . p == 1)", true),
 ];
 
-/// The innermost and jitty kinds decide quantifiers, and also when threads share the rewriter.
+/// The innermost, jitty and Sabre kinds decide quantifiers, and also when threads share the rewriter.
 #[test]
 #[cfg_attr(miri, ignore)] // Test is too slow under miri
 fn test_quantifiers_are_decided() {

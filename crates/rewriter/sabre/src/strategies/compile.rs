@@ -4,6 +4,7 @@ use ahash::AHashMap;
 use ahash::HashMap;
 use log::debug;
 use log::info;
+use merc_aterm::Term;
 use merc_data::DataExpression;
 use merc_data::DataExpressionKind;
 use merc_data::DataExpressionRef;
@@ -13,6 +14,9 @@ use merc_data::DataVariable;
 use merc_data::is_data_application;
 use merc_data::is_data_function_symbol;
 
+use super::Annotation;
+use super::TermStackId;
+use super::TermStacks;
 use super::strategy::ArgumentSet;
 use super::strategy::Laziness;
 use super::strategy::LazySymbol;
@@ -20,29 +24,50 @@ use super::strategy::Strategy;
 use super::strategy::StrategyStep;
 use crate::RewriteSpecification;
 use crate::Rule;
-use crate::rewrite_machine::Annotation;
-use crate::rewrite_machine::TermStackId;
-use crate::rewrite_machine::TermStacks;
+use crate::higher_order::HigherOrder;
 use crate::set_automaton::SetAutomaton;
-use crate::set_automaton::is_supported_rule_with;
-use crate::set_automaton::remove_rules_with_conflicting_arities;
+use crate::set_automaton::is_supported_rule;
 use crate::utilities::DataPosition;
 use crate::utilities::Replacement;
 use crate::utilities::TermStack;
 use crate::utilities::create_var_map;
 
 /// The strategies of the lazy symbols: those whose strategy tries a rule before all their
-/// arguments are rewritten. It is the scheduler of the [super::JittyRewriter].
-pub(crate) struct Strategies {
-    pub(super) strategies: Vec<LazyStrategy>,
+/// arguments are rewritten. It is the scheduler of the [JittyRewriter](crate::JittyRewriter).
+pub struct Strategies {
+    strategies: Vec<LazyStrategy>,
     /// The index of the strategy of each lazy symbol, by operation id.
-    pub(super) index: AHashMap<usize, usize>,
+    index: AHashMap<usize, usize>,
     /// Where the suspended arguments of the lazy occurrences come from.
-    pub(super) occurrences: Vec<Box<[LazyArgument]>>,
+    occurrences: Vec<Box<[LazyArgument]>>,
+}
+
+/// The rules of a specification, compiled for a rewriter that follows [Strategies].
+pub struct CompiledRules {
+    /// Matches the rules of the eager symbols, for arguments that are normal forms.
+    pub automaton: SetAutomaton<Annotation>,
+    /// What the ids in the annotations and the strategies refer to.
+    pub term_stacks: TermStacks<LazyHook>,
+    pub strategies: Strategies,
+}
+
+impl CompiledRules {
+    /// Compiles the rules of `spec` without lazy symbols: every argument is rewritten before a rule is
+    /// tried, and no term stack has a hook. `spec` and `higher_order` are what [HigherOrder::prepare]
+    /// returns.
+    pub fn innermost(spec: &RewriteSpecification, higher_order: &HigherOrder) -> CompiledRules {
+        Strategies::build(spec, higher_order, |_| Vec::new())
+    }
+
+    /// Compiles the rules of `spec` with the strategies of [Strategy::generate]. `spec` and
+    /// `higher_order` are what [HigherOrder::prepare] returns.
+    pub fn jitty(spec: &RewriteSpecification, higher_order: &HigherOrder) -> CompiledRules {
+        Strategies::build(spec, higher_order, |rules| lazy_strategies(spec, rules, higher_order))
+    }
 }
 
 /// The strategy of one lazy symbol, with what executing it needs.
-pub(super) struct LazyStrategy {
+pub struct LazyStrategy {
     pub symbol: DataFunctionSymbol,
     pub strategy: Strategy,
     /// The arguments rewritten before each step, and after the last one.
@@ -55,7 +80,7 @@ pub(super) struct LazyStrategy {
 
 /// A hook in a right-hand side compiled for laziness.
 #[derive(Clone, Debug)]
-pub(crate) enum LazyHook {
+pub enum LazyHook {
     /// A suspended variable of the rule, the argument with this index, whose normal form is
     /// needed here.
     Variable(usize),
@@ -72,11 +97,11 @@ pub(crate) enum LazyHook {
 
 /// The index of the arguments of a lazy occurrence in [Strategies].
 #[derive(Clone, Copy, Debug)]
-pub(super) struct ArgumentsId(u32);
+pub struct ArgumentsId(u32);
 
 /// Where an argument of a lazy occurrence comes from.
 #[derive(Clone, Copy, Debug)]
-pub(super) enum LazyArgument {
+pub enum LazyArgument {
     /// Rewritten before the strategy starts, so it is a normal form on the stack.
     Compiled,
     /// The term stack that builds it, as a closure.
@@ -87,26 +112,23 @@ pub(super) enum LazyArgument {
 }
 
 impl Strategies {
-    /// Generates the strategies of `spec`, and returns them with the automaton for the rules of
-    /// the eager symbols. The right-hand sides are added to `term_stacks`.
+    /// Compiles the rules of `spec` for the strategies that `lazy_strategies` returns for them, those of
+    /// the lazy symbols with their rules as indices.
     ///
     /// The rules of a lazy symbol are left out of that automaton, so that matching a lazy
     /// symbol in it finds nothing: the scheduler relies on that to construct its normal form
     /// once its strategy is done.
-    pub fn build(
-        spec: &RewriteSpecification,
-        term_stacks: &RefCell<TermStacks<LazyHook>>,
-    ) -> (SetAutomaton<Annotation>, Strategies) {
-        let mut rules: Vec<Rule> = spec
+    fn build<F>(spec: &RewriteSpecification, higher_order: &HigherOrder, lazy_strategies: F) -> CompiledRules
+    where
+        F: FnOnce(&[Rule]) -> Vec<(DataFunctionSymbol, Strategy, Vec<usize>)>,
+    {
+        let rules: Vec<Rule> = spec
             .rewrite_rules()
             .iter()
-            .filter(|rule| is_supported_rule_with(rule, true))
+            .filter(|rule| is_supported_rule(rule))
             .cloned()
             .collect();
-        // The rules are divided over several automata, each of which only sees the conflicts among
-        // its own rules.
-        remove_rules_with_conflicting_arities(spec, &mut rules);
-        let lazy = lazy_strategies(spec, &rules);
+        let lazy = lazy_strategies(&rules);
         let symbols = lazy_symbols(&lazy);
 
         let eager_rules: Vec<Rule> = rules
@@ -114,42 +136,61 @@ impl Strategies {
             .filter(|rule| head(rule).is_none_or(|symbol| !symbols.contains_key(&symbol.operation_id())))
             .cloned()
             .collect();
+        // The automata annotate the rules through shared references.
+        let term_stacks = RefCell::new(TermStacks::default());
         let occurrences = RefCell::new(Vec::new());
         let laziness = Laziness {
             symbols: Some(&symbols),
             suspended: ArgumentSet::default(),
         };
-        let automaton = SetAutomaton::with_binders(&spec.with_rules(eager_rules), |rule| {
-            annotate(rule, &laziness, term_stacks, &occurrences)
-        });
+        let automaton = SetAutomaton::new(
+            &spec.with_rules(eager_rules),
+            |rule| annotate(rule, &laziness, higher_order, &term_stacks, &occurrences),
+            true,
+        );
 
         let strategies: Vec<LazyStrategy> = lazy
             .into_iter()
             .map(|(symbol, strategy, members)| {
-                LazyStrategy::new(symbol, strategy, &members, &rules, &symbols, term_stacks, &occurrences)
+                LazyStrategy::new(
+                    symbol,
+                    strategy,
+                    &members,
+                    &rules,
+                    &symbols,
+                    higher_order,
+                    &term_stacks,
+                    &occurrences,
+                )
             })
             .collect();
         info!("{} of the symbols with rules are lazy", strategies.len());
 
-        (
+        CompiledRules {
             automaton,
-            Strategies {
+            strategies: Strategies {
                 strategies,
                 index: symbols.into_iter().map(|(id, lazy)| (id, lazy.strategy)).collect(),
                 occurrences: occurrences.into_inner(),
             },
-        )
+            term_stacks: term_stacks.into_inner(),
+        }
+    }
+
+    /// Returns the strategies, which [LazyHook::Occurrence] and [Strategies::lookup] refer to by index.
+    pub fn as_slice(&self) -> &[LazyStrategy] {
+        &self.strategies
     }
 
     /// Returns the index of the strategy of `symbol` applied to `arity` arguments, if it is a
     /// lazy symbol.
-    pub(super) fn lookup(&self, symbol: &DataFunctionSymbolRef<'_>, arity: usize) -> Option<usize> {
+    pub fn lookup(&self, symbol: &DataFunctionSymbolRef<'_>, arity: usize) -> Option<usize> {
         let strategy = *self.index.get(&symbol.operation_id())?;
         (self.strategies[strategy].strategy.arity == arity).then_some(strategy)
     }
 
     /// Returns where the arguments of a lazy occurrence come from.
-    pub(super) fn arguments(&self, id: ArgumentsId) -> &[LazyArgument] {
+    pub fn arguments(&self, id: ArgumentsId) -> &[LazyArgument] {
         &self.occurrences[id.0 as usize]
     }
 }
@@ -180,7 +221,11 @@ fn rules_by_head(rules: &[Rule]) -> Vec<(DataFunctionSymbol, Vec<usize>)> {
 
 /// Generates the strategy of every head symbol, and returns the lazy ones with their rules, as
 /// indices in `rules`.
-fn lazy_strategies(spec: &RewriteSpecification, rules: &[Rule]) -> Vec<(DataFunctionSymbol, Strategy, Vec<usize>)> {
+fn lazy_strategies(
+    spec: &RewriteSpecification,
+    rules: &[Rule],
+    higher_order: &HigherOrder,
+) -> Vec<(DataFunctionSymbol, Strategy, Vec<usize>)> {
     let native: Vec<usize> = spec
         .native_symbols()
         .iter()
@@ -192,8 +237,9 @@ fn lazy_strategies(spec: &RewriteSpecification, rules: &[Rule]) -> Vec<(DataFunc
         let arity = rules[members[0]].lhs.data_arguments().len();
 
         // A native symbol stays eager, as does one whose rules apply it to different numbers of
-        // arguments (higher-order).
+        // arguments, or that is only matched with arguments that are normal forms.
         if arity == 0
+            || higher_order.is_applied_as_value(symbol.operation_id())
             || native.contains(&symbol.operation_id())
             || members
                 .iter()
@@ -234,12 +280,17 @@ impl LazyStrategy {
     /// Prepares `strategy` of `symbol` for execution. Every step that tries rules gets an
     /// automaton for those rules, whose right-hand sides are compiled with the arguments that the
     /// step has not rewritten yet suspended.
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "all strategies share what is compiled for them"
+    )]
     fn new(
         symbol: DataFunctionSymbol,
         strategy: Strategy,
         members: &[usize],
         rules: &[Rule],
         symbols: &AHashMap<usize, LazySymbol>,
+        higher_order: &HigherOrder,
         term_stacks: &RefCell<TermStacks<LazyHook>>,
         occurrences: &RefCell<Vec<Box<[LazyArgument]>>>,
     ) -> LazyStrategy {
@@ -261,9 +312,10 @@ impl LazyStrategy {
                     symbols: Some(symbols),
                     suspended: !rewritten[step].clone(),
                 };
-                Some(SetAutomaton::with_binders(
+                Some(SetAutomaton::new(
                     &RewriteSpecification::new(step_rules),
-                    |rule| annotate(rule, &laziness, term_stacks, occurrences),
+                    |rule| annotate(rule, &laziness, higher_order, term_stacks, occurrences),
+                    true,
                 ))
             })
             .collect();
@@ -282,11 +334,18 @@ impl LazyStrategy {
 fn annotate(
     rule: &Rule,
     laziness: &Laziness<'_>,
+    higher_order: &HigherOrder,
     term_stacks: &RefCell<TermStacks<LazyHook>>,
     occurrences: &RefCell<Vec<Box<[LazyArgument]>>>,
 ) -> Annotation {
     let mut term_stacks = term_stacks.borrow_mut();
-    let term_stack = compile(rule, laziness, &mut term_stacks, &mut occurrences.borrow_mut());
+    let term_stack = compile(
+        rule,
+        laziness,
+        higher_order,
+        &mut term_stacks,
+        &mut occurrences.borrow_mut(),
+    );
     term_stacks.annotate(rule, term_stack)
 }
 
@@ -295,6 +354,7 @@ fn annotate(
 fn compile(
     rule: &Rule,
     laziness: &Laziness<'_>,
+    higher_order: &HigherOrder,
     term_stacks: &mut TermStacks<LazyHook>,
     occurrences: &mut Vec<Box<[LazyArgument]>>,
 ) -> TermStack<LazyHook> {
@@ -306,6 +366,7 @@ fn compile(
     let mut compiler = Compiler {
         var_map: &var_map,
         laziness,
+        higher_order,
         term_stacks,
         occurrences,
         deferred: &mut deferred,
@@ -322,6 +383,7 @@ fn compile(
 struct Compiler<'a> {
     var_map: &'a HashMap<DataVariable, DataPosition>,
     laziness: &'a Laziness<'a>,
+    higher_order: &'a HigherOrder,
     term_stacks: &'a mut TermStacks<LazyHook>,
     occurrences: &'a mut Vec<Box<[LazyArgument]>>,
     /// The suspended arguments that still have to be compiled.
@@ -337,6 +399,7 @@ impl Compiler<'_> {
     fn term_stack(&mut self, term: &DataExpressionRef<'_>) -> TermStack<LazyHook> {
         let var_map = self.var_map;
         let laziness = self.laziness;
+        let higher_order = self.higher_order;
         let suspended_variable = |term: &DataExpressionRef<'_>| match term.kind() {
             DataExpressionKind::Variable(variable) => var_map
                 .get(&variable.protect())
@@ -349,8 +412,14 @@ impl Compiler<'_> {
                 return Some(vec![Replacement::Hook(LazyHook::Variable(argument))]);
             }
 
-            if !is_data_application(term) {
+            let DataExpressionKind::Application(application) = term.kind() else {
                 return None;
+            };
+            if !is_data_function_symbol(&application.arg(0)) {
+                return None;
+            }
+            if let Some(replacement) = higher_order.replacement(term) {
+                return Some(replacement);
             }
             let lazy = laziness.lazy_symbol(&term.data_function_symbol(), term.data_arguments().len())?;
 

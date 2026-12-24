@@ -6,6 +6,7 @@ use merc_lowering::lower_data_specification;
 use merc_sabre::InnerRewriter;
 use merc_sabre::InnermostRewriter;
 use merc_sabre::RewriteSpecification;
+use merc_sabre::SabreRewriter;
 use merc_syntax::UntypedDataSpecification;
 use merc_typecheck::DataSpecification;
 
@@ -33,7 +34,14 @@ fn rewrite(expr: &str, sort: &str) -> String {
 
     let rules = RewriteSpecification::from_data_specification(&lowered);
     let rewriter = InnermostRewriter::new(&rules);
-    rewriter.rewrite(&mut rewriter.create_context(), &query).to_string()
+    let result = rewriter.rewrite(&mut rewriter.create_context(), &query);
+    let sabre = SabreRewriter::new(&rules);
+    assert_eq!(
+        sabre.rewrite(&mut sabre.create_context(), &query),
+        result,
+        "sabre on `{expr}`"
+    );
+    result.to_string()
 }
 
 #[track_caller]

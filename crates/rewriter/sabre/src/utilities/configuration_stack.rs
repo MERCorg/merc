@@ -11,8 +11,9 @@ use crate::matching::conditions::EMACondition;
 use crate::matching::conditions::extend_conditions;
 use crate::matching::nonlinear::EquivalenceClass;
 use crate::matching::nonlinear::derive_equivalence_classes;
+use crate::set_automaton::LazyAutomaton;
+use crate::set_automaton::LazyState;
 use crate::set_automaton::MatchAnnouncement;
-use crate::set_automaton::SetAutomaton;
 
 use super::DataPosition;
 use super::DataPositionIndexed;
@@ -57,12 +58,11 @@ impl AnnouncementSabre {
     }
 }
 
-/// A node of the configuration stack/tree: the index of a set automaton state, and the position
+/// A node of the configuration stack/tree: a state of the set automaton, and the position
 /// of its subterm relative to the parent configuration's subterm. The associated subterm is not
 /// stored here but at the same index in the [SharedTermStack].
-#[derive(Debug)]
 pub(crate) struct Configuration<'a> {
-    pub state: usize,
+    pub state: &'a LazyState<AnnouncementSabre>,
     pub position: ConfigurationPosition<'a>,
 }
 
@@ -74,7 +74,7 @@ pub(crate) enum ConfigurationPosition<'a> {
     /// A position listed on one of the automaton's transitions.
     Transition(&'a DataPosition),
     /// The argument with the given (1-based) index of the term at the given label, whose head
-    /// symbol has no transition; see [SetAutomaton::fallback_destinations].
+    /// symbol has no transition; see [LazyAutomaton::fallback].
     Argument(&'a DataPosition, usize),
 }
 
@@ -183,8 +183,9 @@ impl Default for SharedTermStack {
 /// index `terms_base` in that shared storage. All other indices (`current_node`,
 /// `oldest_reliable_subterm`, `leaf_index`, `depth`, ...) are frame-local, so
 /// the shared storage is indexed at `terms_base + local_index`.
-#[derive(Debug)]
 pub(crate) struct ConfigurationStack<'a> {
+    automaton: &'a LazyAutomaton<AnnouncementSabre>,
+
     pub stack: Vec<Configuration<'a>>,
 
     /// Separate stack with extra information on some configurations
@@ -204,7 +205,11 @@ pub(crate) struct ConfigurationStack<'a> {
 
 impl<'a> ConfigurationStack<'a> {
     /// Initialise the stack with one Configuration containing 'term' and the initial state of the set automaton
-    pub(crate) fn new(pool: &mut SharedTermStack, state: usize, term: &DataExpression) -> ConfigurationStack<'a> {
+    pub(crate) fn new(
+        pool: &mut SharedTermStack,
+        automaton: &'a LazyAutomaton<AnnouncementSabre>,
+        term: &DataExpression,
+    ) -> ConfigurationStack<'a> {
         let terms_base = pool.terms.write(|write_terms| {
             let terms_base = write_terms.len();
             write_terms.push(term.copy());
@@ -212,6 +217,7 @@ impl<'a> ConfigurationStack<'a> {
         });
 
         let mut conf_list = ConfigurationStack {
+            automaton,
             stack: Vec::with_capacity(8),
             side_branch_stack: vec![],
             current_node: Some(0),
@@ -219,7 +225,7 @@ impl<'a> ConfigurationStack<'a> {
             terms_base,
         };
         conf_list.stack.push(Configuration {
-            state,
+            state: automaton.state(0),
             position: ConfigurationPosition::Root,
         });
 
@@ -286,7 +292,10 @@ impl<'a> ConfigurationStack<'a> {
             write_terms.push(t.into());
         });
 
-        self.stack.push(Configuration { state, position });
+        self.stack.push(Configuration {
+            state: self.automaton.state(state),
+            position,
+        });
         self.current_node = Some(c + 1);
     }
 
@@ -296,7 +305,6 @@ impl<'a> ConfigurationStack<'a> {
         &mut self,
         pool: &mut SharedTermStack,
         tp: &ThreadTermPool,
-        automaton: &SetAutomaton<AnnouncementSabre>,
         depth: usize,
         new_subterm: DataExpression,
     ) {
@@ -320,7 +328,7 @@ impl<'a> ConfigurationStack<'a> {
                     tp,
                     &write_terms[base + depth],
                     new_subterm,
-                    automaton.states()[self.stack[depth].state].label(),
+                    self.stack[depth].state.label(),
                 ))
             };
             write_terms[base + depth] = subterm.into();
@@ -448,7 +456,7 @@ impl fmt::Display for ConfigurationStack<'_> {
         )?;
         for (i, c) in self.stack.iter().enumerate() {
             writeln!(f, "Configuration {i} ")?;
-            writeln!(f, "    State: {:?}", c.state)?;
+            writeln!(f, "    Label: {}", c.state.label())?;
             writeln!(
                 f,
                 "    Position: {}",

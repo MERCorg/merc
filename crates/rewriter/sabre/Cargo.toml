@@ -21,6 +21,7 @@ metrics = []
 
 [dependencies]
 merc_aterm.workspace = true
+merc_collections.workspace = true
 merc_data.workspace = true
 merc_utilities.workspace = true
 

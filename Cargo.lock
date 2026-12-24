@@ -1680,6 +1680,7 @@ dependencies = [
  "itertools 0.15.0",
  "log",
  "merc_aterm",
+ "merc_collections",
  "merc_data",
  "merc_lowering",
  "merc_sabre",

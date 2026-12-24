@@ -5,20 +5,20 @@ use std::fmt;
 use itertools::Itertools;
 use merc_data::DataExpression;
 use merc_data::DataFunctionSymbol;
-use merc_data::MachineWordOp;
 use merc_data::Mcrl2DataSpecification;
+use merc_data::NativeOperation;
 
 /// A rewrite specification is a set of rewrite rules, given by [Rule], plus
-/// the machine-word (`@word`) operations available natively.
+/// the operations that are evaluated natively.
 #[derive(Debug, Default, Clone)]
 pub struct RewriteSpecification {
     rewrite_rules: Vec<Rule>,
-    native_symbols: Vec<(DataFunctionSymbol, MachineWordOp)>,
+    native_symbols: Vec<(DataFunctionSymbol, NativeOperation)>,
 }
 
 impl RewriteSpecification {
     /// Create a new rewrite specification from the given rewrite rules, with
-    /// no native machine-word operations available.
+    /// no native operations available.
     pub fn new(rewrite_rules: Vec<Rule>) -> RewriteSpecification {
         RewriteSpecification {
             rewrite_rules,
@@ -35,7 +35,7 @@ impl RewriteSpecification {
     /// literal `true`, matching how the mCRL2 rewriter treats equation
     /// conditions.
     ///
-    /// The machine-word operations among `spec.constructors()` (`@zero_word`,
+    /// The native operations among `spec.constructors()` (`@zero_word`,
     /// `@succ_word`) and `spec.mappings()` (the rest) are carried along as
     /// [`RewriteSpecification::native_symbols`] — they have no equations of
     /// their own (they are `defined_by_code`), so they would otherwise be
@@ -56,7 +56,7 @@ impl RewriteSpecification {
             })
             .collect();
 
-        // Resolving a name to a `MachineWordOp` happens exactly once per native
+        // Resolving a name to a `NativeOperation` happens exactly once per native
         // symbol, here — every downstream consumer (the `SetAutomaton`, built
         // per state, per symbol) looks the operation up by the symbol's
         // identity instead of ever re-parsing its name.
@@ -64,7 +64,7 @@ impl RewriteSpecification {
             .constructors()
             .iter()
             .chain(spec.mappings())
-            .filter_map(|symbol| MachineWordOp::from_name(symbol.name().value()).map(|op| (symbol.clone(), op)))
+            .filter_map(|symbol| NativeOperation::from_name(symbol.name().value()).map(|op| (symbol.clone(), op)))
             .collect();
 
         RewriteSpecification {
@@ -73,8 +73,7 @@ impl RewriteSpecification {
         }
     }
 
-    /// Returns a specification with the given rules, and the native machine-word operations of
-    /// this one.
+    /// Returns a specification with the given rules, and the native operations of this one.
     pub(crate) fn with_rules(&self, rewrite_rules: Vec<Rule>) -> RewriteSpecification {
         RewriteSpecification {
             rewrite_rules,
@@ -87,9 +86,9 @@ impl RewriteSpecification {
         &self.rewrite_rules
     }
 
-    /// Returns the native machine-word operations available to this
+    /// Returns the native operations available to this
     /// specification, paired with their correctly-sorted function symbols.
-    pub fn native_symbols(&self) -> &[(DataFunctionSymbol, MachineWordOp)] {
+    pub fn native_symbols(&self) -> &[(DataFunctionSymbol, NativeOperation)] {
         &self.native_symbols
     }
 }

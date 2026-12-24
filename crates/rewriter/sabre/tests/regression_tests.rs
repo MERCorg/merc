@@ -9,10 +9,10 @@ use rand::RngExt;
 use merc_aterm::ATerm;
 use merc_data::BinderType;
 use merc_data::DataAbstraction;
+use merc_data::DataApplication;
 use merc_data::DataExpression;
+use merc_data::DataFunctionSymbol;
 use merc_data::DataVariable;
-use merc_data::DataWhereClause;
-use merc_data::DataWhrDecl;
 use merc_data::to_untyped_data_expression;
 use merc_sabre::Condition;
 use merc_sabre::InnerRewriter;
@@ -145,21 +145,23 @@ fn test_nonlinear_rule_compares_normal_forms() {
 }
 
 /// The rules `g(f) -> b` and `f(a) -> c` use `f` both as a constant and applied, as the set
-/// equations do with `@false_`. Such a symbol cannot be indexed with one arity, so the rules that
-/// mention it are not used, but the other rules still are.
+/// equations do with `@false_`. A symbol is matched together with its number of arguments, so
+/// both rules are used.
 #[test]
-fn test_symbol_with_two_arities_disables_only_its_rules() {
+fn test_symbol_with_two_arities_is_matched_by_its_number_of_arguments() {
     let spec = RewriteSpecification::new(vec![
         create_rewrite_rule("g(f)", "b", &[]).unwrap(),
         create_rewrite_rule("f(a)", "c", &[]).unwrap(),
-        create_rewrite_rule("h(a)", "d", &[]).unwrap(),
     ]);
 
-    assert_all_engines(&spec, "h(a)", "d");
+    assert_all_engines(&spec, "g(f)", "b");
+    assert_all_engines(&spec, "f(a)", "c");
+    assert_all_engines(&spec, "g(f(a))", "g(c)");
+    assert_all_engines(&spec, "f(f)", "f(f)");
 }
 
-/// As [test_symbol_with_two_arities_disables_only_its_rules], for rules of different head symbols,
-/// one of which rewrites its second argument only when the rule does not apply.
+/// As [test_symbol_with_two_arities_is_matched_by_its_number_of_arguments], for rules of different
+/// head symbols, one of which rewrites its second argument only when the rule does not apply.
 #[test]
 fn test_symbol_with_two_arities_in_rules_of_different_symbols() {
     let spec = RewriteSpecification::new(vec![
@@ -168,18 +170,18 @@ fn test_symbol_with_two_arities_in_rules_of_different_symbols() {
         create_rewrite_rule("h(a)", "d", &[]).unwrap(),
     ]);
 
-    assert_all_engines(&spec, "k(f, h(a))", "k(f, d)");
-    assert_all_engines(&spec, "g(f(h(a)))", "g(f(d))");
+    assert_all_engines(&spec, "k(f, h(a))", "d");
+    assert_all_engines(&spec, "k(f(a), h(a))", "k(f(a), d)");
+    assert_all_engines(&spec, "g(f(h(a)))", "b");
+    assert_all_engines(&spec, "g(f)", "g(f)");
 }
 
-/// A rule with a variable that has no value after matching, or with a where clause or lambda in its
-/// right-hand side, is not supported. The engines do not apply it, but still use the other rules.
+/// A rule with a variable that has no value after matching, or with an applied variable in its
+/// left-hand side, is not supported. The engines do not apply it, but still use the other rules.
 #[test]
 fn test_unsupported_rules_are_not_applied() {
     let variables = ["x", "y"];
     let lhs = term("f(x)", &variables);
-    let body = term("p(x, y)", &variables);
-    let y = DataVariable::new("y");
 
     let unbound_rhs = Rule::new(lhs.clone(), term("y", &variables));
     let unbound_condition = Rule::with_condition(
@@ -187,16 +189,13 @@ fn test_unsupported_rules_are_not_applied() {
         lhs.clone(),
         term("x", &variables),
     );
-    let where_clause = Rule::new(
-        lhs.clone(),
-        DataWhereClause::new(body.clone(), &[DataWhrDecl::new(y.clone(), term("x", &variables))]).into(),
-    );
-    let lambda = Rule::new(
-        lhs,
-        DataAbstraction::new(BinderType::Lambda, std::slice::from_ref(&y), body).into(),
+    let applied: DataExpression = DataApplication::with_args(&term("y", &variables), &[term("x", &variables)]).into();
+    let higher_order = Rule::new(
+        DataApplication::with_args(&DataFunctionSymbol::new("f"), &[applied]).into(),
+        term("x", &variables),
     );
 
-    for rule in [unbound_rhs, unbound_condition, where_clause, lambda] {
+    for rule in [unbound_rhs, unbound_condition, higher_order] {
         assert!(!is_supported_rule(&rule), "{rule}");
 
         let spec = RewriteSpecification::new(vec![rule, create_rewrite_rule("h(x)", "x", &["x"]).unwrap()]);
@@ -204,33 +203,38 @@ fn test_unsupported_rules_are_not_applied() {
     }
 }
 
-/// Only the innermost and jitty rewriters apply a rule with a quantifier in its right-hand side.
+/// Every rewriter applies a rule with a binder in its right-hand side, and rewrites below a variable
+/// that is applied.
 #[test]
-fn test_quantifier_in_right_hand_side_is_only_applied_by_innermost_and_jitty() {
-    let variables = ["x", "y"];
-    let y = DataVariable::new("y");
-    let exists = |body: &str| -> DataExpression {
-        DataAbstraction::new(BinderType::Exists, std::slice::from_ref(&y), term(body, &variables)).into()
-    };
-    let rule = Rule::new(term("f(x)", &variables), exists("p(x, y)"));
-    assert!(!is_supported_rule(&rule));
+fn test_binder_in_right_hand_side_is_applied_by_all_engines() {
+    for binder in [BinderType::Exists, BinderType::Lambda] {
+        let variables = ["x", "y"];
+        let y = DataVariable::new("y");
+        let bind = |body: &str| -> DataExpression {
+            DataAbstraction::new(binder, std::slice::from_ref(&y), term(body, &variables)).into()
+        };
+        let rule = Rule::new(term("f(x)", &variables), bind("p(x, y)"));
+        assert!(is_supported_rule(&rule));
 
-    let spec = RewriteSpecification::new(vec![rule, create_rewrite_rule("h(x)", "x", &["x"]).unwrap()]);
-    let input = term("f(h(a))", &[]);
-    let innermost = InnermostRewriter::new(&spec);
-    assert_eq!(
-        innermost.rewrite(&mut innermost.create_context(), &input),
-        exists("p(a, y)")
-    );
-    if !cfg!(miri) {
-        // Building its strategies uses bitvec, which violates Stacked Borrows.
-        let jitty = JittyRewriter::new(&spec);
-        assert_eq!(jitty.rewrite(&mut jitty.create_context(), &input), exists("p(a, y)"));
+        let spec = RewriteSpecification::new(vec![rule, create_rewrite_rule("h(x)", "x", &["x"]).unwrap()]);
+        let apply = |argument: DataExpression| -> DataExpression {
+            DataApplication::with_args(&DataExpression::from(DataVariable::new("v")), &[argument]).into()
+        };
+        let input = apply(term("f(h(a))", &[]));
+        let expected = apply(bind("p(a, y)"));
+
+        let innermost = InnermostRewriter::new(&spec);
+        assert_eq!(innermost.rewrite(&mut innermost.create_context(), &input), expected);
+        if !cfg!(miri) {
+            // Building its strategies uses bitvec, which violates Stacked Borrows.
+            let jitty = JittyRewriter::new(&spec);
+            assert_eq!(jitty.rewrite(&mut jitty.create_context(), &input), expected);
+        }
+        let sabre = SabreRewriter::new(&spec);
+        assert_eq!(sabre.rewrite(&mut sabre.create_context(), &input), expected);
+        let naive = NaiveRewriter::new(&spec);
+        assert_eq!(naive.rewrite(&mut (), &input), expected);
     }
-    let sabre = SabreRewriter::new(&spec);
-    assert_eq!(sabre.rewrite(&mut sabre.create_context(), &input), term("f(a)", &[]));
-    let naive = NaiveRewriter::new(&spec);
-    assert_eq!(naive.rewrite(&mut naive.create_context(), &input), term("f(a)", &[]));
 }
 
 /// Natural numbers with addition, multiplication and truncated subtraction, an if-then-else, the

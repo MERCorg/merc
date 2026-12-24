@@ -14,6 +14,7 @@ use merc_sabre::InnerRewriter;
 use merc_sabre::InnermostRewriter;
 use merc_sabre::JittyRewriter;
 use merc_sabre::RewriteSpecification;
+use merc_sabre::SabreRewriter;
 use merc_sabre::test_utility::assert_contexts_are_independent;
 use merc_syntax::UntypedDataSpecification;
 use merc_typecheck::DataSpecification;
@@ -360,6 +361,8 @@ fn test_random_search_leaves_no_fresh_variable_free() {
         let mut innermost_context = innermost.create_context();
         let jitty = JittyRewriter::with_enumerator(&spec, limited_enumerator(&mut plans));
         let mut jitty_context = jitty.create_context();
+        let sabre = SabreRewriter::with_enumerator(&spec, limited_enumerator(&mut plans));
+        let mut sabre_context = sabre.create_context();
 
         let mut undecided = 0;
         for formula in &formulas {
@@ -367,6 +370,7 @@ fn test_random_search_leaves_no_fresh_variable_free() {
             for result in [
                 innermost.rewrite(&mut innermost_context, formula),
                 jitty.rewrite(&mut jitty_context, formula),
+                sabre.rewrite(&mut sabre_context, formula),
             ] {
                 for variable in free_variables(&result) {
                     assert!(
@@ -395,5 +399,7 @@ fn test_random_contexts_with_an_enumerator_are_independent() {
         assert_contexts_are_independent(&innermost, &formulas, 4);
         let jitty = JittyRewriter::with_enumerator(&spec, limited_enumerator(&mut plans));
         assert_contexts_are_independent(&jitty, &formulas, 4);
+        let sabre = SabreRewriter::with_enumerator(&spec, limited_enumerator(&mut plans));
+        assert_contexts_are_independent(&sabre, &formulas, 4);
     });
 }

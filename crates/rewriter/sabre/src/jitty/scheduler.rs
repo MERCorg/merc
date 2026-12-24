@@ -1,25 +1,28 @@
 use merc_data::DataExpressionRef;
+use merc_data::DataFunctionSymbolRef;
 use merc_utilities::debug_trace;
 
-use super::compile::ArgumentsId;
-use super::compile::LazyArgument;
-use super::compile::LazyHook;
-use super::compile::LazyStrategy;
-use super::compile::Strategies;
 use super::environment::Argument;
 use super::environment::Closure;
 use super::environment::EnvId;
 use super::environment::Environments;
-use super::strategy::StrategyStep;
-use crate::rewrite_machine::Annotation;
+use super::environment::Suspended;
+use crate::higher_order::Bindings;
 use crate::rewrite_machine::Head;
 use crate::rewrite_machine::MachineView;
 use crate::rewrite_machine::Resumed;
 use crate::rewrite_machine::Scheduler;
-use crate::rewrite_machine::TermStackId;
 use crate::rewrite_machine::Walk;
 use crate::set_automaton::MatchAnnouncement;
 use crate::set_automaton::MatchResult;
+use crate::strategies::Annotation;
+use crate::strategies::ArgumentsId;
+use crate::strategies::LazyArgument;
+use crate::strategies::LazyHook;
+use crate::strategies::LazyStrategy;
+use crate::strategies::Strategies;
+use crate::strategies::StrategyStep;
+use crate::strategies::TermStackId;
 use crate::utilities::DataPosition;
 
 /// The work of the [Strategies] on the stack.
@@ -36,22 +39,34 @@ pub(crate) enum Work {
 pub(crate) struct StrategyFrame {
     strategy: u32,
     step: u32,
-    /// The slot of the first argument on the term stack.
-    base: usize,
-    /// The lazy occurrence whose strategy this is, or `None` for a subterm of the input term,
-    /// whose arguments that are not rewritten yet are its raw subterms.
-    occurrence: Option<Occurrence>,
+    base: u32,
+    arguments: Arguments,
+}
+
+/// Where the arguments of a strategy come from that are not rewritten yet.
+#[derive(Clone, Copy, Debug)]
+enum Arguments {
+    /// They are in their slots, and their free variables stand for what the bindings say. These are
+    /// the arguments of a term that was taken apart.
+    Slots(Bindings),
+    /// They are suspended arguments of an occurrence in a right-hand side.
+    Occurrence(Occurrence),
 }
 
 impl StrategyFrame {
     /// The strategy with index `strategy`, at `step`, for the arguments from slot `base` on.
-    fn new(strategy: usize, step: usize, base: usize, occurrence: Option<Occurrence>) -> StrategyFrame {
+    fn new(strategy: usize, step: usize, base: usize, arguments: Arguments) -> StrategyFrame {
         StrategyFrame {
             strategy: u32::try_from(strategy).expect("fewer than 2^32 strategies"),
             step: u32::try_from(step).expect("fewer than 2^32 steps"),
-            base,
-            occurrence,
+            base: u32::try_from(base).expect("fewer than 2^32 terms on the stack"),
+            arguments,
         }
+    }
+
+    /// The slot of the first argument on the term stack.
+    fn base(&self) -> usize {
+        self.base as usize
     }
 
     /// The same strategy, continued at `step`.
@@ -73,7 +88,7 @@ pub(crate) struct Occurrence {
 
 impl Strategies {
     fn lazy(&self, frame: &StrategyFrame) -> &LazyStrategy {
-        &self.strategies[frame.strategy as usize]
+        &self.as_slice()[frame.strategy as usize]
     }
 
     /// Returns what the suspended argument `index` of `occurrence` stands for: a closure over its
@@ -92,12 +107,13 @@ impl Strategies {
     /// Schedules rewriting argument `argument` of the strategy of `frame`, which is not rewritten
     /// yet, and storing its normal form in its slot.
     fn schedule_argument(&self, machine: &mut MachineView<'_, '_, '_, Self>, frame: &StrategyFrame, argument: usize) {
-        let slot = frame.base + argument;
+        let slot = frame.base() + argument;
         machine.stacks.schedule_resume(Work::Store { slot });
-        match frame.occurrence {
-            // A raw subterm of the input term.
-            None => machine.stacks.schedule_rewrite_slot(slot),
-            Some(occurrence) => schedule_evaluation(machine, self.suspended_argument(occurrence, argument)),
+        match frame.arguments {
+            Arguments::Slots(bindings) => machine.stacks.schedule_rewrite_slot(slot, bindings),
+            Arguments::Occurrence(occurrence) => {
+                schedule_evaluation(machine, self.suspended_argument(occurrence, argument))
+            }
         }
     }
 
@@ -114,13 +130,13 @@ impl Strategies {
         let Some(MatchResult::Rule(announcement, annotation)) = found else {
             return false;
         };
-        self.apply(machine, frame, step, announcement, annotation);
+        self.apply_rule(machine, frame, step, announcement, annotation);
         true
     }
 
     /// Replaces the arguments of the strategy of `frame` by the right-hand side of the rule of
     /// `annotation`, which matched in step `step`.
-    fn apply(
+    fn apply_rule(
         &self,
         machine: &mut MachineView<'_, '_, '_, Self>,
         frame: &StrategyFrame,
@@ -139,9 +155,12 @@ impl Strategies {
         let right_hand_side = annotation.right_hand_side;
         let env = machine.term_stacks.get(right_hand_side).has_hooks().then(|| {
             let rewritten = &lazy.rewritten[step];
-            machine.state.create(arity, |index| match frame.occurrence {
-                Some(occurrence) if !rewritten[index] => self.suspended_argument(occurrence, index),
-                _ => Argument::Term(machine.stacks.argument(frame.base + index)),
+            machine.state.create(arity, |index| match frame.arguments {
+                Arguments::Occurrence(occurrence) if !rewritten[index] => self.suspended_argument(occurrence, index),
+                Arguments::Slots(bindings) if !rewritten[index] => {
+                    Argument::Term(machine.stacks.argument(frame.base() + index), bindings)
+                }
+                _ => Argument::Term(machine.stacks.argument(frame.base() + index), Bindings::Input),
             })
         });
 
@@ -151,7 +170,7 @@ impl Strategies {
         }
         machine.stacks.schedule_evaluate(right_hand_side, base, env);
 
-        if let Some(occurrence) = frame.occurrence {
+        if let Arguments::Occurrence(occurrence) = frame.arguments {
             machine.state.release(occurrence.env);
         }
     }
@@ -171,7 +190,7 @@ impl Strategies {
             self.schedule_argument(machine, frame, argument);
         }
 
-        if let Some(occurrence) = frame.occurrence {
+        if let Arguments::Occurrence(occurrence) = frame.arguments {
             machine.state.release(occurrence.env);
         }
     }
@@ -180,13 +199,12 @@ impl Strategies {
 /// Schedules pushing the normal form of what `argument` stands for.
 fn schedule_evaluation(machine: &mut MachineView<'_, '_, '_, Strategies>, argument: Argument<'_>) {
     match argument {
-        Argument::Term(term) => machine.stacks.schedule_rewrite(&term),
+        Argument::Term(term, bindings) => machine.stacks.schedule_rewrite(&term, bindings),
         Argument::Closure(closure) => schedule_closure(machine, closure),
-        Argument::Forward(env, index) => match machine.state.closure(env, index) {
-            Some(closure) => schedule_closure(machine, closure),
-            // An argument that is not a closure is a term, which may not be rewritten yet.
-            None => machine.state.with_argument(env, index, |term| {
-                machine.stacks.schedule_rewrite(term);
+        Argument::Forward(env, index) => match machine.state.suspended(env, index) {
+            Suspended::Closure(closure) => schedule_closure(machine, closure),
+            Suspended::Term(bindings) => machine.state.with_argument(env, index, |term| {
+                machine.stacks.schedule_rewrite(term, bindings);
             }),
         },
     }
@@ -212,7 +230,12 @@ impl Scheduler for Strategies {
 
     /// Starts the strategy of `term` if its head is a lazy symbol: its arguments stay
     /// unrewritten in their slots until the strategy asks for them.
-    fn decompose(&self, machine: &mut MachineView<'_, '_, '_, Self>, term: &DataExpressionRef<'_>) -> bool {
+    fn decompose(
+        &self,
+        machine: &mut MachineView<'_, '_, '_, Self>,
+        term: &DataExpressionRef<'_>,
+        bindings: Bindings,
+    ) -> bool {
         let arguments = term.data_arguments();
         let Some(strategy) = self.lookup(&term.data_function_symbol(), arguments.len()) else {
             return false;
@@ -222,9 +245,33 @@ impl Scheduler for Strategies {
         for argument in arguments {
             machine.stacks.push(&argument);
         }
-        machine
-            .stacks
-            .schedule_resume(Work::Strategy(StrategyFrame::new(strategy, 0, base, None)));
+        machine.stacks.schedule_resume(Work::Strategy(StrategyFrame::new(
+            strategy,
+            0,
+            base,
+            Arguments::Slots(bindings),
+        )));
+        true
+    }
+
+    /// Starts the strategy of `symbol` if it is a lazy symbol. The arguments that its strategy
+    /// asks for are normal forms already.
+    fn apply(
+        &self,
+        machine: &mut MachineView<'_, '_, '_, Self>,
+        symbol: &DataFunctionSymbolRef<'_>,
+        arity: usize,
+    ) -> bool {
+        let Some(strategy) = self.lookup(symbol, arity) else {
+            return false;
+        };
+
+        machine.stacks.schedule_resume(Work::Strategy(StrategyFrame::new(
+            strategy,
+            0,
+            machine.stacks.len() - arity,
+            Arguments::Slots(Bindings::NormalForm),
+        )));
         true
     }
 
@@ -239,9 +286,9 @@ impl Scheduler for Strategies {
         }
 
         let base = machine.stacks.len() - arity;
-        let env = machine
-            .state
-            .create(arity, |index| Argument::Term(machine.stacks.argument(base + index)));
+        let env = machine.state.create(arity, |index| {
+            Argument::Term(machine.stacks.argument(base + index), Bindings::Input)
+        });
         machine.stacks.truncate(base);
         Some(env)
     }
@@ -286,7 +333,7 @@ impl Scheduler for Strategies {
                     *strategy,
                     *step,
                     base,
-                    Some(occurrence),
+                    Arguments::Occurrence(occurrence),
                 )));
             }
             LazyHook::Variable(argument) => schedule_evaluation(machine, Argument::Forward(env, *argument)),
@@ -294,8 +341,7 @@ impl Scheduler for Strategies {
     }
 
     /// The slots of the arguments that the steps before `step` rewrote hold normal forms; the
-    /// others hold the raw subterms of the input term, without an occurrence, or are suspended
-    /// arguments of the occurrence.
+    /// others are what the [Arguments] of the strategy say.
     ///
     /// Steps that only try rules run here directly. A step that rewrites an argument schedules
     /// that rewrite with the rest of the strategy after it, so that the machine performs it
@@ -325,7 +371,7 @@ impl Scheduler for Strategies {
                     let automaton = lazy.automata[step]
                         .as_ref()
                         .expect("every step that tries rules has an automaton");
-                    let found = match machine.walk(automaton, &lazy.symbol, frame.base, arity) {
+                    let found = match machine.walk(automaton, &lazy.symbol, frame.base(), arity) {
                         Walk::Done(found) => found,
                         walk => {
                             return Resumed::Conditions {
