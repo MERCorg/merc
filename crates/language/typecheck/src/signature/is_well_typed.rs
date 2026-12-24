@@ -1,10 +1,13 @@
+use std::collections::HashMap;
 use std::collections::HashSet;
 use std::ops::ControlFlow;
 
 use thiserror::Error;
 
+use merc_syntax::SortDecl;
 use merc_syntax::SortExpression;
 use merc_syntax::SortExpressionKind;
+use merc_syntax::SortId;
 use merc_syntax::SourceMap;
 use merc_syntax::Span;
 use merc_syntax::Traverse;
@@ -38,6 +41,101 @@ pub(crate) fn is_well_typed(spec: &UntypedDataSpecification) -> Result<(), WellT
     }
 
     Ok(())
+}
+
+/// Rejects a user constructor of a structured sort or a container sort.
+///
+/// # Preconditions
+///
+/// Runs after sort-name resolution and the alias checks (aliases are acyclic) and before
+/// structured sorts are desugared, so `spec.constructor_declarations` holds exactly the user's
+/// constructors and every structured sort is still a `struct` declaration.
+///
+/// # Errors
+///
+/// [WellTypedError::ConstructorForStandardSort] if the target of a constructor, after following
+/// aliases, is a `struct` sort or a `List`, `Set`, `Bag`, `FSet` or `FBag` sort: by
+/// Groote & Mousavi, Definition 15.1.7, every standard sort has exactly the constructors of
+/// Appendix B, and a structured sort exactly those of its declaration. Basic and function sorts
+/// are checked when the signature is built.
+pub(crate) fn check_constructor_targets(spec: &UntypedDataSpecification) -> Result<(), WellTypedError> {
+    let declarations: HashMap<SortId, &SortDecl> = spec
+        .sort_declarations
+        .iter()
+        .map(|decl| (decl.id.expect("sort names are resolved"), decl))
+        .collect();
+
+    for constructor in &spec.constructor_declarations {
+        let mut target = follow_aliases(&constructor.sort, &declarations);
+        if let SortExpressionKind::FlattenedFunction { range, .. } = &target.node {
+            target = follow_aliases(range, &declarations);
+        }
+
+        if matches!(
+            target.node,
+            SortExpressionKind::Struct { .. } | SortExpressionKind::Complex(..)
+        ) {
+            let written = match &constructor.sort.node {
+                SortExpressionKind::FlattenedFunction { range, .. } => range.as_ref(),
+                _ => &constructor.sort,
+            };
+            return Err(WellTypedError::ConstructorForStandardSort {
+                constructor: constructor.identifier.node.clone(),
+                sort: written.to_string(),
+                span: constructor.identifier.span.clone(),
+            });
+        }
+    }
+
+    Ok(())
+}
+
+/// Checks that no constructor has an anonymous `struct` as its target, as in `cons c: struct a | b;`.
+/// Runs before anonymous structs are hoisted into declarations, because one in a constructor's sort
+/// becomes an abstract sort.
+///
+/// # Errors
+///
+/// [WellTypedError::ConstructorForStandardSort] for such a constructor: an anonymous struct is a
+/// structured sort, which has exactly the constructors of its declaration (Groote & Mousavi,
+/// Definitions 15.1.2 and 15.1.7).
+pub(crate) fn check_anonymous_constructor_targets(spec: &UntypedDataSpecification) -> Result<(), WellTypedError> {
+    for constructor in &spec.constructor_declarations {
+        let target = match &constructor.sort.node {
+            SortExpressionKind::Function { range, .. } | SortExpressionKind::FlattenedFunction { range, .. } => {
+                range.as_ref()
+            }
+            _ => &constructor.sort,
+        };
+        if matches!(target.node, SortExpressionKind::Struct { .. }) {
+            return Err(WellTypedError::ConstructorForStandardSort {
+                constructor: constructor.identifier.node.clone(),
+                sort: target.to_string(),
+                span: constructor.identifier.span.clone(),
+            });
+        }
+    }
+
+    Ok(())
+}
+
+/// The sort expression that `sort` names after following every alias: the definition of the
+/// last alias, or `sort` itself when it is not a name of an alias.
+fn follow_aliases<'a>(
+    mut sort: &'a SortExpression,
+    declarations: &HashMap<SortId, &'a SortDecl>,
+) -> &'a SortExpression {
+    // Aliases are acyclic, so a chain visits every declaration at most once.
+    for _ in 0..=declarations.len() {
+        let SortExpressionKind::Resolved(_, id) = &sort.node else {
+            return sort;
+        };
+        match declarations.get(id).and_then(|decl| decl.expr.as_ref()) {
+            Some(definition) => sort = definition,
+            None => return sort,
+        }
+    }
+    unreachable!("aliases are acyclic, which the alias checks established")
 }
 
 /// The equation-block well-formedness rules of 15.1.7 that remain a
@@ -100,6 +198,20 @@ pub enum WellTypedError {
         span: Span,
     },
 
+    #[error(
+        "Constructors cannot be added to the standard sort '{}', but constructor '{}' is defined for it",
+        sort,
+        constructor
+    )]
+    ConstructorForStandardSort {
+        constructor: String,
+        sort: String,
+        span: Span,
+    },
+
+    #[error("The variable '{}' has the name of a constructor or mapping", name)]
+    VariableNamedAsFunction { name: String, span: Span },
+
     #[error("Sort '{}' is syntactically empty", sort)]
     EmptySort { sort: String, span: Span },
 
@@ -147,6 +259,8 @@ impl WellTypedError {
             | WellTypedError::SystemFunctionRedeclared { span, .. }
             | WellTypedError::ConstructorForBasicSort { span, .. }
             | WellTypedError::ConstructorForFunctionSort { span, .. }
+            | WellTypedError::ConstructorForStandardSort { span, .. }
+            | WellTypedError::VariableNamedAsFunction { span, .. }
             | WellTypedError::EmptySort { span, .. }
             | WellTypedError::ProductSortOutsideFunctionDomain { span, .. }
             | WellTypedError::DuplicateEquationVariable { span, .. }

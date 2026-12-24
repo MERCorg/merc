@@ -121,12 +121,10 @@ pub fn random_lps<R: Rng>(
     }];
 
     let init_state = rng.random_range(0..num_states);
-    let init = ProcessExprKind::Id(
+    // A positional instance: the assignment form `P(s = ...)` is only allowed in the body of `P`.
+    let init = ProcessExprKind::Action(
         "P".to_string().into(),
-        vec![Assignment::new(
-            "s".to_string(),
-            DataExprKind::Number(init_state.to_string()).into(),
-        )],
+        vec![DataExprKind::Number(init_state.to_string()).into()],
     )
     .into();
 
@@ -231,17 +229,13 @@ fn random_process_instance<R: Rng>(
     freevars: &[IdDecl],
     sort_decls: &[SortDecl],
 ) -> ProcessExpr {
-    let assignments = pv
+    // A positional instance: the assignment form `P(d = ...)` is only allowed in the body of `P`.
+    let arguments = pv
         .params
         .iter()
-        .map(|p| {
-            Assignment::new(
-                p.identifier.node.clone(),
-                random_param_value(rng, p, freevars, sort_decls),
-            )
-        })
+        .map(|p| random_param_value(rng, p, freevars, sort_decls))
         .collect();
-    ProcessExprKind::Id(pv.name.clone().into(), assignments).into()
+    ProcessExprKind::Action(pv.name.clone().into(), arguments).into()
 }
 
 fn random_leaf<R: Rng>(
@@ -505,12 +499,12 @@ fn random_process_specification_from_proc_vars<R: Rng>(
     let instances: Vec<ProcessExpr> = proc_vars
         .iter()
         .map(|pv| {
-            let assignments = pv
+            let arguments = pv
                 .params
                 .iter()
-                .map(|p| Assignment::new(p.identifier.node.clone(), random_param_value(rng, p, &[], sort_decls)))
+                .map(|p| random_param_value(rng, p, &[], sort_decls))
                 .collect();
-            ProcessExprKind::Id(pv.name.clone().into(), assignments).into()
+            ProcessExprKind::Action(pv.name.clone().into(), arguments).into()
         })
         .collect();
 

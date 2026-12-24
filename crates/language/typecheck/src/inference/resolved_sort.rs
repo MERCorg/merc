@@ -50,10 +50,6 @@ pub enum ResolvedSort {
 /// agrees contributes nothing), two equal non-`Equal` orderings agree, and a
 /// `Less`/`Greater` clash — or either side being incomparable — makes the
 /// whole comparison incomparable.
-#[cfg_attr(
-    not(any(feature = "internal", test)),
-    expect(dead_code, reason = "only the `internal` API and the tests use it")
-)]
 fn combine(lhs: Option<Ordering>, rhs: Option<Ordering>) -> Option<Ordering> {
     match (lhs?, rhs?) {
         (Ordering::Equal, other) | (other, Ordering::Equal) => Some(other),
@@ -132,10 +128,6 @@ impl fmt::Display for DisplaySortContext<'_> {
 
 /// Orders the primitive sorts by the number-sort hierarchy. Distinct sorts that
 /// are not both numbers are incomparable.
-#[cfg_attr(
-    not(any(feature = "internal", test)),
-    expect(dead_code, reason = "only the `internal` API and the tests use it")
-)]
 fn primitive_partial_cmp(lhs: Sort, rhs: Sort) -> Option<Ordering> {
     if lhs == rhs {
         Some(Ordering::Equal)
@@ -317,10 +309,6 @@ impl SortInterner {
     ///
     /// This is the only definition of the order; the rest of the crate refers to it. Whether
     /// lowering can build the conversion for a pair is [SortInterner::is_materializable].
-    #[cfg_attr(
-        not(any(feature = "internal", test)),
-        expect(dead_code, reason = "only the `internal` API and the tests use it")
-    )]
     pub fn partial_cmp(&self, lhs: ResolvedSortId, rhs: ResolvedSortId) -> Option<Ordering> {
         if lhs == rhs {
             return Some(Ordering::Equal);
@@ -496,82 +484,6 @@ impl SortInterner {
                 }
                 let range = self.meet(lhs_range, rhs_range)?;
                 Some(self.function(domain, range))
-            }
-            _ => None,
-        }
-    }
-
-    /// The compositional widening distance from `from` up to `to`, or `None`
-    /// unless `from` is `to` or a strict subsort of it.
-    ///
-    ///  - `head` counts steps taken at the sorts' own head position
-    ///    (a step of [SortInterner::partial_cmp] between primitive sorts or container
-    ///    constructors);
-    ///
-    ///  - `interior` counts every step taken anywhere underneath it (a
-    ///    container's element, a function's domain or range).
-    ///
-    /// The split matters for ranking: a caller that only ever reaches a nonzero
-    /// `interior` through [SortInterner::is_materializable]-gated pairs is
-    /// guaranteed `interior == 0` in practice today.
-    pub(crate) fn widening_distance(&self, from: ResolvedSortId, to: ResolvedSortId) -> Option<(u8, u8)> {
-        if from == to {
-            return Some((0, 0));
-        }
-
-        match (self.get(from), self.get(to)) {
-            (ResolvedSort::Primitive(from), ResolvedSort::Primitive(to)) => {
-                let from = number_generality(*from)?;
-                let to = number_generality(*to)?;
-                (to >= from).then(|| ((to - from) as u8, 0))
-            }
-            (
-                ResolvedSort::Container {
-                    op: from_op,
-                    subsort: from_sub,
-                },
-                ResolvedSort::Container {
-                    op: to_op,
-                    subsort: to_sub,
-                },
-            ) => {
-                let head = match generic_op_partial_cmp(*from_op, *to_op)? {
-                    Ordering::Equal => 0,
-                    Ordering::Less => 1,
-                    Ordering::Greater => return None,
-                };
-                let interior = if from_sub == to_sub {
-                    0
-                } else {
-                    let (sub_head, sub_interior) = self.widening_distance(*from_sub, *to_sub)?;
-                    sub_head.saturating_add(sub_interior)
-                };
-                Some((head, interior))
-            }
-            (
-                ResolvedSort::Function {
-                    domain: from_domain,
-                    range: from_range,
-                },
-                ResolvedSort::Function {
-                    domain: to_domain,
-                    range: to_range,
-                },
-            ) if from_domain.len() == to_domain.len() => {
-                let mut interior: u8 = 0;
-                for (&from_arg, &to_arg) in from_domain.iter().zip(to_domain.iter()) {
-                    if from_arg != to_arg {
-                        // Contravariant, like `partial_cmp`'s `Function` arm: the
-                        // target's domain widens up to the source's.
-                        let (head, sub_interior) = self.widening_distance(to_arg, from_arg)?;
-                        interior = interior.saturating_add(head).saturating_add(sub_interior);
-                    }
-                }
-                if *from_range != *to_range {
-                    let (head, sub_interior) = self.widening_distance(*from_range, *to_range)?;
-                    interior = interior.saturating_add(head).saturating_add(sub_interior);
-                }
-                Some((0, interior))
             }
             _ => None,
         }
@@ -924,31 +836,6 @@ mod tests {
         assert_eq!(c.meet(e.bag_sort1, e.fbag_sort2), Some(e.fbag_sort2));
         assert_eq!(c.meet(e.def_sort1, e.def_sort1), Some(e.def_sort1));
         assert_eq!(c.meet(e.def_sort1, e.def_sort2), None);
-    }
-
-    #[test]
-    fn test_widening_distance() {
-        let mut c = SortInterner::new();
-
-        assert_eq!(c.widening_distance(c.pos_sort(), c.pos_sort()), Some((0, 0)));
-        assert_eq!(c.widening_distance(c.pos_sort(), c.nat_sort()), Some((1, 0)));
-        assert_eq!(c.widening_distance(c.pos_sort(), c.primitive(Sort::Real)), Some((3, 0)));
-        assert_eq!(c.widening_distance(c.nat_sort(), c.pos_sort()), None);
-
-        let fset_pos = c.generic(ComplexSort::FSet, c.pos_sort());
-        let set_pos = c.generic(ComplexSort::Set, c.pos_sort());
-        assert_eq!(c.widening_distance(fset_pos, set_pos), Some((1, 0)));
-
-        let pos_list = c.generic(ComplexSort::List, c.pos_sort());
-        let nat_list = c.generic(ComplexSort::List, c.nat_sort());
-        // A container-element step carries no head step of its own; the
-        // element's own head distance (1, for Pos -> Nat) becomes interior.
-        assert_eq!(c.widening_distance(pos_list, nat_list), Some((0, 1)));
-
-        // Head (FSet -> Set, 1 step) and interior (Pos -> Real, 3 steps)
-        // accumulate independently.
-        let set_real = c.generic(ComplexSort::Set, c.primitive(Sort::Real));
-        assert_eq!(c.widening_distance(fset_pos, set_real), Some((1, 3)));
     }
 
     #[test]

@@ -240,7 +240,7 @@ fn test_positional_process_instantiation_name_goto_def_resolves_to_its_declarati
 #[test]
 #[cfg_attr(miri, ignore)] // Test is too slow under miri
 fn test_assignment_form_instantiation_name_goto_def_resolves_to_its_declaration() {
-    let text = "proc P(n: Nat) = delta; init P(n = 1);";
+    let text = "proc P(n: Nat) = tau . P(n = 1); init P(0);";
     let name = resolved_name_at(text, "P(n = 1)");
     let ResolvedName::Process { name, declaration } = &name else {
         panic!("expected a Process resolution, got {name:?}");

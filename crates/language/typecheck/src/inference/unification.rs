@@ -332,9 +332,8 @@ impl Unifier {
     }
 
     /// Like [`Unifier::resolve`] but substitutes any remaining free variable with
-    /// `default` rather than returning `None`. Used by the solver to accept
-    /// equations whose auxiliary sorts (e.g. the element sort of an empty-list
-    /// literal in `n = #[]`) are never constrained.
+    /// `default` rather than returning `None`. Used by the solver to keep a sort
+    /// that a template's equation leaves free generic in its type variable.
     pub(crate) fn resolve_or_default(
         &mut self,
         interner: &mut SortInterner,

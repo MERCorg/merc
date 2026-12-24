@@ -238,21 +238,22 @@ pub(crate) enum EquationRole {
     Template(TemplateId),
 }
 
-/// The sort that a sort variable still free after solving defaults to (see [Solver::extract]).
+/// The sort that a sort variable still free after solving defaults to (see [Solver::extract]),
+/// if any.
 ///
-/// This is the type variable of a template with exactly one `type_var`, and `Bool` otherwise.
-/// A free variable is never constrained by anything else in the equation (the element sort of
-/// the `{}` in `#({}) = @c0`, say), so any sort is valid. In a template it must be the type
-/// variable: [specialize_template_typing] substitutes only that variable, so a `Bool` default
-/// would stay `Bool` in every instance. The function-update template has two type variables and
-/// no such node, so it keeps the `Bool` default.
+/// This is the type variable of a template with exactly one `type_var`, and `None` otherwise.
+/// In a template a free variable (the element sort of the `{}` in `#({}) = @c0`, say) must stay
+/// generic: [specialize_template_typing] substitutes only that variable, so it becomes the
+/// element sort of every instance. Anywhere else a free sort means that the expression has
+/// several incomparable typings, which Groote & Mousavi, Exercise 15.1.19.3 (with its answer),
+/// rejects: the result is [InferenceError::UnderdeterminedSort].
 ///
 /// [specialize_template_typing]: crate::specialize_template_typing
 fn underdetermined_default_sort(
     ctx: &mut TypeCheckContext,
     spec: &UntypedDataSpecification,
     role: EquationRole,
-) -> ResolvedSortId {
+) -> Option<ResolvedSortId> {
     if let EquationRole::Template(_) = role
         && let [type_var_id] = *spec
             .type_var_declarations
@@ -260,10 +261,10 @@ fn underdetermined_default_sort(
             .filter_map(|decl| decl.id)
             .collect::<Vec<_>>()
     {
-        return ctx.sorts.var(type_var_id);
+        return Some(ctx.sorts.var(type_var_id));
     }
 
-    ctx.sorts.bool_sort()
+    None
 }
 
 /// The typing of the user equation `key`: the id of its `eqn` block and its id within that block,
@@ -537,8 +538,8 @@ impl fmt::Display for Roots<'_> {
     }
 }
 
-/// Generates the constraints of `roots`, solves them by ranked backtracking and returns the
-/// typing of the least solution. The variables of `declared_scope` have the given sorts.
+/// Generates the constraints of `roots`, solves them by backtracking and returns the least
+/// typing. The variables of `declared_scope` have the given sorts.
 /// `equation_span` is reported when no unique least solution exists.
 fn infer<'a>(
     ctx: &mut TypeCheckContext,
@@ -572,6 +573,7 @@ fn infer<'a>(
         expr_sorts: Vec::new(),
         names: HashMap::new(),
         constraints: Vec::new(),
+        applied: HashMap::new(),
     };
 
     // So a `NoTyping` failure can blame the sort inference was actually asked to match, when one
@@ -626,6 +628,7 @@ fn infer<'a>(
     );
 
     let default_sort = underdetermined_default_sort(ctx, spec, role);
+    let shape = TypingShape::new(roots);
 
     let mut solver = Solver {
         sorts: &mut ctx.sorts,
@@ -633,22 +636,37 @@ fn infer<'a>(
         constraints: &constraints,
         expr_sorts: &expr_sorts,
         base_names: &names,
+        shape: &shape,
         choices: Vec::new(),
-        measure: Vec::new(),
-        best: None,
+        minimal: Vec::new(),
         default_sort,
     };
     solver.solve(0);
+    debug_assert!(solver.choices.is_empty(), "the solver unwinds its choice stack");
 
-    // A push/pop mismatch on a dead-end branch never reaches `leaf()`'s
-    // balance check, yet would corrupt the measure prefix of every later
-    // branch — a silently wrong "best" typing rather than a crash.
-    debug_assert!(
-        solver.measure.is_empty() && solver.choices.is_empty(),
-        "the solver unwinds its measure and choice stacks"
-    );
+    let mut minimal = solver.minimal;
+    let best = match minimal.len() {
+        0 => None,
+        1 => minimal.pop(),
+        count => {
+            debug!("{count} incomparable minimal typings for '{}'", roots);
+            return Err(
+                if minimal.iter().any(|typing| typing.sorts.iter().any(Option::is_none)) {
+                    InferenceError::UnderdeterminedSort {
+                        expression: roots.to_string(),
+                        span: equation_span.clone(),
+                    }
+                } else {
+                    InferenceError::AmbiguousExpression {
+                        expression: roots.to_string(),
+                        span: equation_span.clone(),
+                    }
+                },
+            );
+        }
+    };
 
-    match solver.best {
+    match best {
         None => {
             debug!("no valid sort assignment for '{}'", roots);
             Err(InferenceError::NoTyping {
@@ -657,16 +675,14 @@ fn infer<'a>(
                 span: equation_span.clone(),
             })
         }
-        Some(best) if best.duplicate => {
-            debug!("two solutions tie at measure {:?} for '{}'", best.measure, roots);
-            Err(InferenceError::AmbiguousExpression {
-                expression: roots.to_string(),
-                span: equation_span.clone(),
-            })
-        }
-        Some(best) => match best.typing {
+        Some(best) => match best
+            .sorts
+            .into_iter()
+            .collect::<Option<Vec<_>>>()
+            .map(|sorts| (sorts, best.names))
+        {
             None => {
-                debug!("the best solution leaves a sort free in '{}'", roots);
+                debug!("the least typing leaves a sort free in '{}'", roots);
                 Err(InferenceError::UnderdeterminedSort {
                     expression: roots.to_string(),
                     span: equation_span.clone(),
@@ -682,11 +698,7 @@ fn infer<'a>(
                 );
 
                 let typing = EquationTyping { sorts, names };
-                debug!(
-                    "solved '{}' at measure {:?}",
-                    TypedRoots::new(roots, ctx, spec, &typing),
-                    best.measure
-                );
+                debug!("solved '{}'", TypedRoots::new(roots, ctx, spec, &typing));
                 if log::log_enabled!(log::Level::Trace) {
                     for &(declaration, sort) in declared_scope {
                         trace!(
@@ -800,6 +812,11 @@ struct Disjunction {
     /// The sort node of that `Id` node.
     sort: InferSortId,
     disjuncts: Vec<(NameTarget, InferSortId)>,
+    /// The sort nodes of the arguments when the name is applied, and empty otherwise.
+    arguments: Vec<InferSortId>,
+    /// Whether the application of the name is itself an argument, so that its result sort is
+    /// used only as the source of a coercion into a parameter.
+    coerced: bool,
 }
 
 /// The two readings of a set/bag comprehension `{ x: S | e }`: a `Bool` body
@@ -817,9 +834,7 @@ struct Comprehension {
 }
 
 /// Requires `target` to be a common supersort of the `sources`, preferring their least common
-/// supersort. Replaces the `Sub` constraints of [merge_shared_subs]. Contributes one measure
-/// component per source, the widening distance of that source into `target`, all at the
-/// position of the join.
+/// supersort. Replaces the `Sub` constraints of [merge_shared_subs].
 struct Join {
     /// The branch sort nodes joined into `target`, in generation order.
     sources: Vec<InferSortId>,
@@ -867,6 +882,9 @@ struct ConstraintGenerator<'a> {
     /// disjunctions.
     names: HashMap<ExprId, NameTarget>,
     constraints: Vec<Constraint>,
+    /// The index in `constraints` of the [Disjunction] of the overloaded name applied at an
+    /// application, keyed by the sort node of that application.
+    applied: HashMap<InferSortId, usize>,
 }
 
 impl<'a> ConstraintGenerator<'a> {
@@ -1027,7 +1045,12 @@ impl<'a> ConstraintGenerator<'a> {
             DataExprKind::Application { function, arguments } => {
                 // The arguments are visited (and hence constrained) before the
                 // applied function, so the function's overload disjunction is
-                // solved against already-bound argument sorts.
+                // solved against already-bound argument sorts. The constraints
+                // that relate an argument to its parameter come after the
+                // function's, so that an overload has bound the parameter by then
+                // and the constraint only checks the coercion; before it, every
+                // supersort of the argument would have to be tried.
+                let mut subs = Vec::with_capacity(arguments.len());
                 let mut parameters = Vec::with_capacity(arguments.len());
                 for argument in arguments {
                     let argument_sort = self.visit(argument)?;
@@ -1035,13 +1058,28 @@ impl<'a> ConstraintGenerator<'a> {
                     // argument sort itself, so the argument may be upcast into
                     // the parameter the overload expects.
                     let parameter = self.unifier.fresh_var();
-                    self.constraints.push(Constraint::Sub(SubConstraint {
+                    subs.push(SubConstraint {
                         lhs: argument_sort,
                         rhs: parameter,
-                    }));
+                    });
                     parameters.push(parameter);
                 }
+                // An applied overloaded name knows its arguments, and whether its application is
+                // coerced, for pruning in [Solver::solve_disjunction].
+                for sub in &subs {
+                    if let Some(&index) = self.applied.get(&sub.lhs)
+                        && let Some(Constraint::Disjunction(disjunction)) = self.constraints.get_mut(index)
+                    {
+                        disjunction.coerced = true;
+                    }
+                }
                 let function_sort = self.visit(function)?;
+                if let Some(Constraint::Disjunction(disjunction)) = self.constraints.last_mut()
+                    && disjunction.sort == function_sort
+                {
+                    disjunction.arguments = subs.iter().map(|sub| sub.lhs).collect();
+                    self.applied.insert(node, self.constraints.len() - 1);
+                }
                 let expected = self.unifier.function(parameters, node);
                 if !self.unifier.unify(&self.ctx.sorts, function_sort, expected) {
                     return Err(GenFailure::Error(InferenceError::NotAFunction {
@@ -1049,6 +1087,7 @@ impl<'a> ConstraintGenerator<'a> {
                         span: function.span.clone(),
                     }));
                 }
+                self.constraints.extend(subs.into_iter().map(Constraint::Sub));
             }
             DataExprKind::Lambda { variables, body } => {
                 // The result is a function from the bound variables' declared
@@ -1199,6 +1238,8 @@ impl<'a> ConstraintGenerator<'a> {
                     expr: id,
                     sort: node,
                     disjuncts,
+                    arguments: Vec::new(),
+                    coerced: false,
                 }));
                 Ok(())
             }
@@ -1262,49 +1303,116 @@ impl<'a> ConstraintGenerator<'a> {
     }
 }
 
-/// The best solution found so far. Its typing is extracted at once, because backtracking undoes
+/// A complete typing found by the search. It is extracted at once, because backtracking undoes
 /// the bindings it is read from.
-struct Candidate {
-    measure: Vec<u8>,
-    /// Whether another leaf reached the same measure; an unbeaten duplicate
-    /// means the equation is ambiguous.
-    duplicate: bool,
-    /// Always `Some`: [Solver::extract] gives every free variable [Solver::default_sort].
-    typing: Option<(Vec<ResolvedSortId>, HashMap<ExprId, NameTarget>)>,
+#[derive(PartialEq)]
+struct Typing {
+    /// The sort of every expression node, or `None` when it still contains a free sort variable.
+    sorts: Vec<Option<ResolvedSortId>>,
+    names: HashMap<ExprId, NameTarget>,
 }
 
-/// Solves the constraints by ranked backtracking, in order. A disjunction or comprehension tries
-/// every alternative; a sub, literal or join constraint tries its resolutions cheapest first and
-/// stops at the first that reaches a leaf.
+/// The structure of the expression nodes of the roots, which the order on typings follows.
+enum NodeShape {
+    /// A variable, constant, literal or empty container: its typing is its sort and its name.
+    Leaf,
+    /// `head(args)`.
+    Application { head: ExprId, args: Vec<ExprId> },
+    /// `body whr x_1 = bindings_1, ...`.
+    Whr { body: ExprId, bindings: Vec<ExprId> },
+    /// An enumeration (its elements, and the counts of a bag) or a binder (its body).
+    Children(Vec<ExprId>),
+}
+
+/// The shapes of all nodes of the roots, indexed by [ExprId], and the root nodes.
+struct TypingShape {
+    nodes: Vec<NodeShape>,
+    /// The condition (if any), left-hand side and right-hand side of an equation.
+    equation: Option<(Option<ExprId>, ExprId, ExprId)>,
+    /// The single root of an expression.
+    expression: Option<ExprId>,
+}
+
+impl TypingShape {
+    fn new(roots: Roots<'_>) -> Self {
+        let sizes = subtree_sizes(roots.exprs());
+        let mut nodes = Vec::with_capacity(sizes.len());
+        for_each_expr_node(roots.exprs(), |id, expr| {
+            let mut children = Vec::new();
+            let mut next = *id + 1;
+            for_each_expr_child(expr, |_| {
+                children.push(ExprId::new(next));
+                next += sizes[next];
+            });
+            nodes.push(match &expr.node {
+                DataExprKind::Application { .. } => {
+                    let head = children.pop().expect("the function is the last child");
+                    NodeShape::Application { head, args: children }
+                }
+                DataExprKind::Whr { .. } => {
+                    let body = children.pop().expect("the body is the last child");
+                    NodeShape::Whr {
+                        body,
+                        bindings: children,
+                    }
+                }
+                _ if children.is_empty() => NodeShape::Leaf,
+                _ => NodeShape::Children(children),
+            });
+        });
+
+        let root_ids: Vec<ExprId> = {
+            let mut ids = Vec::new();
+            let mut next = 0;
+            while next < sizes.len() {
+                ids.push(ExprId::new(next));
+                next += sizes[next];
+            }
+            ids
+        };
+        let (equation, expression) = match roots {
+            Roots::Equation { condition: Some(_), .. } => (Some((Some(root_ids[0]), root_ids[1], root_ids[2])), None),
+            Roots::Equation { condition: None, .. } => (Some((None, root_ids[0], root_ids[1])), None),
+            Roots::Expression(_) | Roots::ExpressionAgainst { .. } => (None, Some(root_ids[0])),
+        };
+        TypingShape {
+            nodes,
+            equation,
+            expression,
+        }
+    }
+}
+
+/// Solves the constraints by backtracking, in order, and keeps the typings that are minimal in
+/// the order of Groote & Mousavi, Definitions 15.1.11 and 15.1.26 (see [le]). Disjunctions,
+/// comprehensions and subs try every alternative, except dominated disjuncts (see
+/// [Solver::solve_disjunction]). A literal takes its least sort that reaches a leaf: in the book
+/// a literal has one sort, `Pos` or `Nat`, and is widened only where it is used, which the sub
+/// constraint of that use does. A join first tries the least common supersort of its sources,
+/// and a wider target only if that reaches no leaf.
 ///
-/// Every sub and literal constraint contributes one component to the measure of a solution, and
-/// a join one per source, with `0` best. Solutions compare lexicographically, earlier
-/// constraints first, and the least one is the most specific typing. Disjunctions and
-/// comprehensions contribute no component, so two leaves through different overloads can tie:
-/// a tie for the least measure is an ambiguity.
+/// The expression is well-typed iff exactly one minimal typing remains (Definition 15.1.12).
 struct Solver<'a> {
     sorts: &'a mut SortInterner,
     unifier: &'a mut Unifier,
     constraints: &'a [Constraint],
     expr_sorts: &'a [InferSortId],
     base_names: &'a HashMap<ExprId, NameTarget>,
+    shape: &'a TypingShape,
     /// The disjunct chosen per disjunction on the current branch.
     choices: Vec<(ExprId, NameTarget)>,
-    /// The measure components pushed on the current branch.
-    measure: Vec<u8>,
-    best: Option<Candidate>,
+    /// The typings found so far that no other found typing is smaller than or equal to: an
+    /// antichain of the order.
+    minimal: Vec<Typing>,
     /// What [Solver::extract] substitutes for a sort variable still free at a
     /// leaf; see [underdetermined_default_sort].
-    default_sort: ResolvedSortId,
+    default_sort: Option<ResolvedSortId>,
 }
 
 impl Solver<'_> {
     /// Solves the constraints from `index` onward; returns whether any leaf
     /// was reached below this point.
     fn solve(&mut self, index: usize) -> bool {
-        if self.dominated() {
-            return false;
-        }
         let Some(constraint) = self.constraints.get(index) else {
             self.leaf();
             return true;
@@ -1350,30 +1458,15 @@ impl Solver<'_> {
         }
 
         // A later constraint on `target`, such as an enclosing set or bag literal, may need a
-        // strict supersort of `lub`; the per-source widening below can find one.
+        // strict supersort of `lub`, which only the per-source widening below finds. It is tried
+        // only when `lub` reaches no leaf: a wider target gives the joined node a larger sort.
         let snapshot = self.unifier.snapshot();
         let lub_node = self.unifier.resolved_node(lub);
-        if self.unifier.unify(self.sorts, join.target, lub_node) {
-            // The component of each source is its distance to `lub`, as in `solve_widening`.
-            // Every source is materializable into `lub`, so its interior distance is 0.
-            for &source in &resolved {
-                let (head, _interior) = self
-                    .sorts
-                    .widening_distance(source, lub)
-                    .expect("materializable into lub, hence comparable");
-                self.measure.push(head);
-            }
-
-            let found = self.solve(index + 1);
-            for _ in &resolved {
-                self.measure.pop();
-            }
-
-            if found {
-                return true;
-            }
-        }
+        let found = self.unifier.unify(self.sorts, join.target, lub_node) && self.solve(index + 1);
         self.unifier.rollback_to(snapshot);
+        if found {
+            return true;
+        }
 
         self.solve_join_seq(&join.sources, join.target, 0, index)
     }
@@ -1389,22 +1482,31 @@ impl Solver<'_> {
         })
     }
 
-    /// Whether the measure so far is strictly greater than the same-length prefix of the best
-    /// solution's measure. Every leaf below then has a greater measure too, so pruning it changes
-    /// neither the best solution nor whether it is ambiguous. Without this, every disjunct is
-    /// explored to its leaves, which is exponential in the number of overloaded names.
-    fn dominated(&self) -> bool {
-        match &self.best {
-            Some(best) => self.measure.as_slice() > &best.measure[..self.measure.len()],
-            None => false,
-        }
-    }
-
-    /// Commits to one disjunct and solves the remaining constraints; all
-    /// disjuncts are explored so equal-measure leaves surface as ambiguity.
+    /// Commits to one disjunct and solves the remaining constraints; all disjuncts are explored,
+    /// so that incomparable typings surface as an ambiguity.
+    ///
+    /// Except a dominated disjunct `D_1 # ... # D_n -> D`, when the applied name has at least one
+    /// argument and all arguments have ground sorts `A_i`. It is dominated by another disjunct
+    /// `D'_1 # ... # D'_n -> D'` with `A_i` coercible to `D'_i`, `D'_i ⊆ D_i`, and `D' = D`, or `D'`
+    /// coercible to `D` when the application is coerced. A leaf below the dominated disjunct then
+    /// has a twin below the other one, the same but for this name and its result sort, which is
+    /// smaller than or equal to it in the order of Definition 15.1.11: the arguments are already
+    /// typed and coerce to the smaller parameters, and the constraints after this one see the
+    /// result sort only through the coercion of a coerced application, which accepts the smaller
+    /// result sort whenever it accepts the larger one. So the dominated disjunct contributes no
+    /// minimal typing, provided that the constraints after this one are exhaustive. A first-success
+    /// [Join] or literal after it may take another resolution in the twin's branch, so there the
+    /// skip is an approximation.
     fn solve_disjunction(&mut self, disjunction: &Disjunction, index: usize) -> bool {
+        let dominated = self.dominated_disjuncts(disjunction);
+
         let mut found = false;
-        for (target, sort) in &disjunction.disjuncts {
+        for ((target, sort), dominated) in disjunction.disjuncts.iter().zip(dominated) {
+            if dominated {
+                trace!("solver: disjunct {target:?} is dominated");
+                continue;
+            }
+
             let snapshot = self.unifier.snapshot();
             if self.unifier.unify(self.sorts, disjunction.sort, *sort) {
                 trace!(
@@ -1420,9 +1522,80 @@ impl Solver<'_> {
         found
     }
 
+    /// Which disjuncts of an applied name are dominated, as described at
+    /// [Self::solve_disjunction]; none when an argument sort is not ground yet.
+    fn dominated_disjuncts(&mut self, disjunction: &Disjunction) -> Vec<bool> {
+        let mut dominated = vec![false; disjunction.disjuncts.len()];
+        let Some(arguments) = disjunction
+            .arguments
+            .iter()
+            .map(|&argument| self.unifier.resolve(self.sorts, argument))
+            .collect::<Option<Vec<_>>>()
+        else {
+            return dominated;
+        };
+        if arguments.is_empty() {
+            return dominated;
+        }
+
+        // The ground signatures of the disjuncts, and whether the arguments fit their parameters.
+        let signatures: Vec<Option<(Vec<ResolvedSortId>, ResolvedSortId, bool)>> = disjunction
+            .disjuncts
+            .iter()
+            .map(|&(_, sort)| {
+                let sort = self.unifier.resolve(self.sorts, sort)?;
+                let ResolvedSort::Function { domain, range } = self.sorts.get(sort) else {
+                    return None;
+                };
+                let (domain, range) = (domain.clone(), *range);
+                if domain.len() != arguments.len() {
+                    return None;
+                }
+                let fits = arguments
+                    .iter()
+                    .zip(&domain)
+                    .all(|(&argument, &parameter)| self.sorts.is_materializable(argument, parameter));
+                Some((domain, range, fits))
+            })
+            .collect();
+
+        for (candidate, smaller) in signatures.iter().enumerate() {
+            let Some((smaller_domain, smaller_range, true)) = smaller else {
+                continue;
+            };
+            for (other, larger) in signatures.iter().enumerate() {
+                let Some((larger_domain, larger_range, _)) = larger else {
+                    continue;
+                };
+                if other == candidate
+                    || dominated[other]
+                    || (smaller_domain == larger_domain && smaller_range == larger_range)
+                {
+                    continue;
+                }
+                let range_ok = smaller_range == larger_range
+                    || (disjunction.coerced && self.sorts.is_materializable(*smaller_range, *larger_range));
+                if range_ok
+                    && smaller_domain
+                        .iter()
+                        .zip(larger_domain)
+                        .all(|(&smaller, &larger)| self.is_subsort(smaller, larger))
+                {
+                    dominated[other] = true;
+                }
+            }
+        }
+        dominated
+    }
+
+    /// Whether `lhs ⊆ rhs` (Definition 15.1.8).
+    fn is_subsort(&mut self, lhs: ResolvedSortId, rhs: ResolvedSortId) -> bool {
+        matches!(self.sorts.partial_cmp(lhs, rhs), Some(Ordering::Less | Ordering::Equal))
+    }
+
     /// Tries every reading of a comprehension: a `Bool` body makes a `Set`, a `Nat` or `Pos` body
-    /// a `Bag`. Like a disjunction it contributes no measure component, so two readings that both
-    /// type are an ambiguity.
+    /// a `Bag`. The readings have incomparable sorts, so two readings that both type are an
+    /// ambiguity.
     fn solve_comprehension(&mut self, comprehension: &Comprehension, index: usize) -> bool {
         let readings = [
             (self.sorts.bool_sort(), ComplexSort::Set),
@@ -1450,27 +1623,31 @@ impl Solver<'_> {
         self.solve_widening(sub.lhs, sub.rhs, |this| this.solve(index + 1))
     }
 
-    /// Makes `lhs` a subsort of `rhs` and calls `continue_with`. Tries equality first (component
-    /// `0`), then the strict supersorts of a bound `lhs`, or else the strict subsorts of a bound
-    /// `rhs`, nearest first (component `1 + distance`). Stops at the first attempt for which
-    /// `continue_with` reaches a leaf, since every later attempt has a greater component. Fails
-    /// when both are unbound variables.
+    /// Makes `lhs` a subsort of `rhs` and calls `continue_with` for every way to do so: equality,
+    /// then every strict supersort of a bound `lhs`, or else every strict subsort of a bound
+    /// `rhs`. Returns whether any of them reaches a leaf; fails when both are unbound variables.
     ///
-    /// Ranking by distance matters: a `Pos` argument of `mod` would otherwise be ambiguous
-    /// between its `Nat` and `Int` overloads.
+    /// Every attempt is explored, not only the first that reaches a leaf: a later constraint (an
+    /// overload of the applied function, say) can make a wider attempt the only one that types,
+    /// or give it a typing that is incomparable to the first one (Definition 15.1.11).
+    ///
+    /// Except when `rhs` is an unbound variable, such as the element sort of `{a}`: then the
+    /// attempts are tried nearest first and the first that reaches a leaf is taken, which gives
+    /// the target its least sort. This is an approximation of the book's order, needed because
+    /// independent literals would otherwise multiply the leaves.
     fn solve_widening<F>(&mut self, lhs: InferSortId, rhs: InferSortId, mut continue_with: F) -> bool
     where
         F: FnMut(&mut Self) -> bool,
     {
+        let first_success = matches!(self.unifier.head(rhs), InferSort::Var(_));
+
         let snapshot = self.unifier.snapshot();
         let mut found = false;
         if self.unifier.unify(self.sorts, lhs, rhs) {
-            self.measure.push(0);
             found = continue_with(self);
-            self.measure.pop();
         }
         self.unifier.rollback_to(snapshot);
-        if found {
+        if found && first_success {
             return true;
         }
 
@@ -1480,23 +1657,20 @@ impl Solver<'_> {
             } else if let Some(subsorts) = self.unifier.strict_sub_sorts(self.sorts, rhs) {
                 subsorts.into_iter().map(|narrower| (lhs, narrower)).collect()
             } else {
-                return false;
+                return found;
             };
 
-        for (distance, (lhs, rhs)) in pairs.into_iter().enumerate() {
+        for (lhs, rhs) in pairs {
             let snapshot = self.unifier.snapshot();
-            let mut found = false;
             if self.unifier.unify(self.sorts, lhs, rhs) {
-                self.measure.push(1 + distance as u8);
-                found = continue_with(self);
-                self.measure.pop();
+                found |= continue_with(self);
             }
             self.unifier.rollback_to(snapshot);
-            if found {
+            if found && first_success {
                 return true;
             }
         }
-        false
+        found
     }
 
     fn solve_lit(&mut self, lit: &LitConstraint, index: usize) -> bool {
@@ -1505,35 +1679,28 @@ impl Solver<'_> {
                 let ResolvedSort::Primitive(sort) = *self.sorts.get(resolved) else {
                     return false;
                 };
-                let Some(generality) = number_generality(sort) else {
+                if number_generality(sort).is_none() {
                     return false;
-                };
+                }
                 // `0` is not positive, so a natural literal cannot be `Pos`.
                 if lit.kind == LitKind::Natural && sort == Sort::Pos {
                     return false;
                 }
-                self.measure.push(generality as u8);
-                let found = self.solve(index + 1);
-                self.measure.pop();
-                found
+                self.solve(index + 1)
             }
             InferSort::Var(_) => {
                 let candidates: &[Sort] = match lit.kind {
                     LitKind::Positive => &[Sort::Pos, Sort::Nat, Sort::Int, Sort::Real],
                     LitKind::Natural => &[Sort::Nat, Sort::Int, Sort::Real],
                 };
-                // Most specific first, so the first success is the best. The component is the
-                // generality of the sort, as in the bound case above.
+                // Most specific first, so the first success gives the literal its least sort.
                 for &sort in candidates {
                     let snapshot = self.unifier.snapshot();
                     let resolved = self.sorts.primitive(sort);
                     let node = self.unifier.resolved_node(resolved);
                     let unified = self.unifier.unify(self.sorts, lit.sort, node);
                     debug_assert!(unified, "an unbound variable unifies with any sort");
-                    let generality = number_generality(sort).expect("the candidates are number sorts");
-                    self.measure.push(generality as u8);
                     let found = self.solve(index + 1);
-                    self.measure.pop();
                     self.unifier.rollback_to(snapshot);
                     if found {
                         return true;
@@ -1545,60 +1712,144 @@ impl Solver<'_> {
         }
     }
 
-    /// Records a complete solution: it becomes the best when its measure is less, and marks the
-    /// best as a duplicate when it is equal.
+    /// Records a complete typing, unless a typing found before is smaller than or equal to it,
+    /// and drops the typings found before that it is smaller than or equal to.
     fn leaf(&mut self) {
-        debug_assert_eq!(
-            self.measure.len(),
-            self.constraints
-                .iter()
-                .map(|constraint| match constraint {
-                    Constraint::Sub(_) | Constraint::Lit(_) => 1,
-                    // A join contributes one widening component per branch.
-                    Constraint::Join(join) => join.sources.len(),
-                    Constraint::Disjunction(_) | Constraint::Comprehension(_) => 0,
-                })
-                .sum::<usize>(),
-            "every sub, literal and join-branch contributes exactly one measure component"
-        );
-
-        let ordering = match &self.best {
-            None => Ordering::Less,
-            Some(best) => self.measure.cmp(&best.measure),
-        };
-        match ordering {
-            Ordering::Less => {
-                trace!("solver: new best solution at measure {:?}", self.measure);
-                let candidate = self.extract();
-                self.best = Some(candidate);
-            }
-            Ordering::Equal => {
-                trace!("solver: tie at measure {:?}, ambiguous unless beaten", self.measure);
-                self.best.as_mut().expect("a tie requires an incumbent").duplicate = true;
-            }
-            Ordering::Greater => {}
+        let typing = self.extract();
+        let mut minimal = std::mem::take(&mut self.minimal);
+        // A typing equal to a kept one is not kept twice. Should two distinct typings be below
+        // each other, both are smallest proofs, and both are kept, as an ambiguity.
+        let below: Vec<bool> = minimal
+            .iter()
+            .map(|other| le(self.sorts, self.shape, &typing, other))
+            .collect();
+        let dominated = minimal
+            .iter()
+            .zip(&below)
+            .any(|(other, &below)| *other == typing || (!below && le(self.sorts, self.shape, other, &typing)));
+        if dominated {
+            trace!("solver: typing is not minimal");
+        } else {
+            let mut below = below.into_iter();
+            minimal.retain(|other| !(below.next().unwrap_or(false) && !le(self.sorts, self.shape, other, &typing)));
+            minimal.push(typing);
+            trace!("solver: {} minimal typing(s)", minimal.len());
         }
+        self.minimal = minimal;
     }
 
-    /// Reads the solution out of the current bindings. A sort variable that is still free, such
-    /// as the element sort of `[]` in `#[]`, becomes [Solver::default_sort].
-    fn extract(&mut self) -> Candidate {
-        let sorts: Vec<ResolvedSortId> = self
+    /// Reads the typing out of the current bindings. A sort variable that is still free, such
+    /// as the element sort of `[]` in `#[]`, becomes [Solver::default_sort], or else leaves the
+    /// sort of its node `None`.
+    fn extract(&mut self) -> Typing {
+        let sorts = self
             .expr_sorts
             .iter()
-            .map(|&node| self.unifier.resolve_or_default(self.sorts, node, self.default_sort))
+            .map(|&node| match self.default_sort {
+                Some(default) => Some(self.unifier.resolve_or_default(self.sorts, node, default)),
+                None => self.unifier.resolve(self.sorts, node),
+            })
             .collect();
 
         let mut names = self.base_names.clone();
         for &(expr, target) in &self.choices {
             names.insert(expr, target);
         }
-        Candidate {
-            measure: self.measure.clone(),
-            duplicate: false,
-            typing: Some((sorts, names)),
+        Typing { sorts, names }
+    }
+}
+
+/// Whether `lhs` is smaller than or equal to `rhs` in the order of Groote & Mousavi,
+/// Definition 15.1.26 (an equation: its sort, then its condition and both sides) and
+/// Definition 15.1.11 (an expression). At a node, `lhs` is smaller if its sort is a strict
+/// subsort (Definition 15.1.8); if the sorts are equal, a leaf needs the same name, an
+/// application needs every argument smaller or equal and every parameter sort `D_i ⊆ D̂_i`,
+/// and if all parameter sorts are equal also the function smaller or equal, a `whr` needs the
+/// body and every binding of equal sort smaller or equal, and other nodes every child.
+///
+/// A node whose sort is not determined is incomparable to everything: it stands for
+/// typings with every possible sort there.
+fn le(sorts: &mut SortInterner, shape: &TypingShape, lhs: &Typing, rhs: &Typing) -> bool {
+    let mut stack: Vec<ExprId> = Vec::new();
+    if let Some((condition, left, right)) = shape.equation {
+        let equation_sort = |sorts: &mut SortInterner, typing: &Typing| -> Option<ResolvedSortId> {
+            sorts.join(typing.sorts[*left]?, typing.sorts[*right]?)
+        };
+        let (Some(lhs_sort), Some(rhs_sort)) = (equation_sort(sorts, lhs), equation_sort(sorts, rhs)) else {
+            return false;
+        };
+        match sorts.partial_cmp(lhs_sort, rhs_sort) {
+            Some(Ordering::Less) => return true,
+            Some(Ordering::Equal) => stack.extend(condition.into_iter().chain([left, right])),
+            Some(Ordering::Greater) | None => return false,
         }
     }
+    stack.extend(shape.expression);
+
+    while let Some(node) = stack.pop() {
+        let (Some(lhs_sort), Some(rhs_sort)) = (lhs.sorts[*node], rhs.sorts[*node]) else {
+            return false;
+        };
+        match sorts.partial_cmp(lhs_sort, rhs_sort) {
+            Some(Ordering::Less) => continue,
+            Some(Ordering::Equal) => {}
+            Some(Ordering::Greater) | None => return false,
+        }
+        match &shape.nodes[*node] {
+            NodeShape::Leaf => {
+                if lhs.names.get(&node) != rhs.names.get(&node) {
+                    return false;
+                }
+            }
+            NodeShape::Children(children) => stack.extend(children.iter().copied()),
+            NodeShape::Whr { body, bindings } => {
+                // The book compares the bodies under contexts `X ⊆ X̂`, so every bound variable
+                // has a smaller or equal sort; a binding is compared only where it is equal.
+                stack.push(*body);
+                for &binding in bindings {
+                    let (Some(lhs_binding), Some(rhs_binding)) = (lhs.sorts[*binding], rhs.sorts[*binding]) else {
+                        return false;
+                    };
+                    match sorts.partial_cmp(lhs_binding, rhs_binding) {
+                        Some(Ordering::Less) => {}
+                        Some(Ordering::Equal) => stack.push(binding),
+                        Some(Ordering::Greater) | None => return false,
+                    }
+                }
+            }
+            NodeShape::Application { head, args } => {
+                stack.extend(args.iter().copied());
+                let (Some(lhs_head), Some(rhs_head)) = (lhs.sorts[**head], rhs.sorts[**head]) else {
+                    return false;
+                };
+                let (
+                    ResolvedSort::Function { domain: lhs_domain, .. },
+                    ResolvedSort::Function { domain: rhs_domain, .. },
+                ) = (sorts.get(lhs_head), sorts.get(rhs_head))
+                else {
+                    return false;
+                };
+                if lhs_domain.len() != rhs_domain.len() {
+                    return false;
+                }
+                if lhs_domain == rhs_domain {
+                    stack.push(*head);
+                } else {
+                    let pairs: Vec<_> = lhs_domain.iter().copied().zip(rhs_domain.iter().copied()).collect();
+                    let smaller = pairs.into_iter().all(|(lhs_parameter, rhs_parameter)| {
+                        matches!(
+                            sorts.partial_cmp(lhs_parameter, rhs_parameter),
+                            Some(Ordering::Less | Ordering::Equal)
+                        )
+                    });
+                    if !smaller {
+                        return false;
+                    }
+                }
+            }
+        }
+    }
+    true
 }
 
 #[cfg(test)]
@@ -1723,11 +1974,13 @@ mod tests {
     /// The element sort of an empty list that nothing constrains defaults to `Bool`.
     #[test]
     #[cfg_attr(miri, ignore)] // Test is too slow under miri
-    fn test_free_element_sort_defaults_to_bool() {
-        assert_eq!(
-            typed_equation("map b: Bool; eqn b = [] == [];"),
-            "b: Bool = ==([]: List(Bool), []: List(Bool)): (List(Bool) # List(Bool) -> Bool);"
-        );
+    /// Groote & Mousavi, Exercise 15.1.19.3: the element sort of `[]` is not determined, and no
+    /// sort is chosen for it.
+    fn test_free_element_sort_is_underdetermined() {
+        assert!(matches!(
+            inference_error("map b: Bool; eqn b = [] == [];"),
+            InferenceError::UnderdeterminedSort { .. }
+        ));
     }
 
     #[test]
@@ -1867,10 +2120,21 @@ mod tests {
 
     #[test]
     #[cfg_attr(miri, ignore)] // Test is too slow under miri
-    fn test_free_empty_set_defaults_to_bool() {
+    fn test_free_empty_set_is_underdetermined() {
+        assert!(matches!(
+            inference_error("map b: Bool; eqn b = {} == {};"),
+            InferenceError::UnderdeterminedSort { .. }
+        ));
+    }
+
+    /// Both sides join at `Nat` for `+: Nat # Pos -> Pos` and `+: Nat # Nat -> Nat`; the first
+    /// types the right-hand side at `Pos`, below `Nat`, so it is the least typing.
+    #[test]
+    #[cfg_attr(miri, ignore)] // Test is too slow under miri
+    fn test_addition_takes_the_least_result_sort() {
         assert_eq!(
-            typed_equation("map b: Bool; eqn b = {} == {};"),
-            "b: Bool = ==({}: FSet(Bool), {}: FSet(Bool)): (FSet(Bool) # FSet(Bool) -> Bool);"
+            typed_equation("map f: Nat -> Nat; var x: Nat; eqn f(x) = x + 1;"),
+            "f(x: Nat): (Nat -> Nat) = +(x: Nat, 1: Pos): (Nat # Pos -> Pos);"
         );
     }
 
@@ -1942,13 +2206,16 @@ mod tests {
         }
     }
 
-    /// The bound `n: Nat` shadows the `Bool` mapping `n` inside the comprehension only.
+    /// A comprehension variable may not have the name of a mapping (Groote & Mousavi, Table 15.1).
     #[test]
     #[cfg_attr(miri, ignore)] // Test is too slow under miri
-    fn test_comprehension_variable_shadows_declarations() {
-        assert_eq!(
-            typed_equation("map n: Bool; s: Set(Nat); b: Bool; eqn b = ({ n: Nat | n < 3 } == s) && n;"),
-            "b: Bool = &&(==({ n: Nat | <(n: Nat, 3: Pos): (Nat # Nat -> Bool) }: Set(Nat), s: Set(Nat)): (Set(Nat) # Set(Nat) -> Bool), n: Bool): (Bool # Bool -> Bool);"
+    fn test_comprehension_variable_named_as_mapping_is_rejected() {
+        let text = "map n: Bool; s: Set(Nat); b: Bool; eqn b = ({ n: Nat | n < 3 } == s) && n;";
+        let result = DataSpecification::from_untyped(UntypedDataSpecification::parse(text).unwrap());
+        assert!(
+            matches!(result, Err(WellTypedError::VariableNamedAsFunction { ref name, .. }) if name == "n"),
+            "got {:?}",
+            result.err()
         );
     }
 
@@ -2062,7 +2329,7 @@ mod tests {
     #[cfg_attr(miri, ignore)] // Test is too slow under miri
     fn test_equation_variable_has_its_declared_sort() {
         assert_eq!(
-            typed_equation("sort D; A = B; B = struct s; cons c: A; map g: A -> Bool; var x: A; eqn g(x) = x == c;"),
+            typed_equation("sort D; A = B; B = struct s | c; map g: A -> Bool; var x: A; eqn g(x) = x == c;"),
             "g(x: B): (B -> Bool) = ==(x: B, c: B): (B # B -> Bool);"
         );
     }

@@ -66,7 +66,7 @@ pub(super) fn check_modal_specification(
             collect_sort_name_references(&argument.decl.sort, &mut sort_references);
         }
         let declarations = arguments.iter().map(|argument| &argument.decl);
-        declare_variables(data, &mut scope, &mut typing, declarations, sorts.iter().copied());
+        declare_variables(data, &mut scope, &mut typing, declarations, sorts.iter().copied())?;
 
         collect_scope(data, equation.body(), &mut scope, &mut sort_references, &mut typing)?;
     }

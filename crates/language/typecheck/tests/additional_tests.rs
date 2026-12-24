@@ -1,5 +1,6 @@
 use merc_syntax::UntypedDataSpecification;
 use merc_typecheck::DataSpecification;
+use merc_typecheck::InferenceError;
 use merc_typecheck::WellTypedError;
 
 /// Type checks `text`, asserting it is accepted (nano-crl2 `should_compile`).
@@ -145,12 +146,19 @@ fn test_well_typed3() {
 
 #[test]
 #[cfg_attr(miri, ignore)] // Test is too slow under miri
-fn test_well_typed_arg_order() {
-    // Example 15.1.14
-    check_ok(
+fn test_ill_typed_arg_order() {
+    // Example 15.1.14: the two typings of `f(0, 0)` are incomparable.
+    let err = check_err(
         "map f: Real # Nat -> Bool;
              f: Nat # Real -> Bool;
          eqn f(0, 0) = false;",
+    );
+    assert!(
+        matches!(
+            err,
+            WellTypedError::Inference(InferenceError::AmbiguousExpression { .. })
+        ),
+        "{err}"
     );
 }
 

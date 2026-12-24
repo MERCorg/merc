@@ -48,10 +48,11 @@ pub enum ExplorationStrategy {
     Fixpoint,
     /// Like [Self::Fixpoint], but after each group all earlier groups are re-applied to a fixpoint.
     FixpointChaining,
-    /// Saturation (van Dijk, Meijer, van de Pol, TACAS 2019), as `lpsreach --recursive-saturation`:
-    /// every node is closed under the groups that start at its level and below, bottom-up, and the
-    /// groups learn their transitions inside the saturation, at their top position. Always caches
-    /// the learned domains. It can learn in rounds, see [`ReachabilityOptions::saturation_rounds`].
+    /// Saturation (van Dijk, Meijer, van de Pol, TACAS 2019) every node is
+    /// closed under the groups that start at its level and below, bottom-up,
+    /// and the groups learn their transitions inside the saturation, at their
+    /// top position. Always caches the learned domains. It can learn in rounds,
+    /// see [`ReachabilityOptions::saturation_rounds`].
     Saturation,
 }
 
@@ -74,10 +75,7 @@ pub struct ReachabilityOptions {
 
     /// Saturation in rounds, for [`ExplorationStrategy::Saturation`] only: every pass learns on the
     /// fly for at most this long. When that time is up and the pass has learned something, the
-    /// pass stops, and the states reached so far are saturated with the relations learned so far,
-    /// fixed, to their fixpoint, which saves the projections that learning needs. The next pass
-    /// learns again. Only a pass that finishes can end the exploration, so the reachable states are
-    /// the same as without rounds. `None` saturates without rounds.
+    /// pass stops, and the states reached so far are saturated with the relations learned so far.
     pub saturation_rounds: Option<Duration>,
 }
 
@@ -86,16 +84,14 @@ pub struct ReachabilityResult<B: LddBackend = LDDManagerRef> {
     /// The set of reachable states.
     pub states: B::Ldd,
 
-    /// The deadlock states (reachable states with no outgoing transition), or `None` when
-    /// [ReachabilityOptions::detect_deadlocks] was not requested.
+    /// The deadlock states (reachable states with no outgoing transition), or
+    /// `None` when [ReachabilityOptions::detect_deadlocks] was not requested.
     ///
-    /// If the exploration was stopped early (see [ReachabilityResult::complete]), these are only the
-    /// deadlocks among the states that were explored, and saturation finds none.
+    /// If the exploration was stopped early these are only the deadlocks among
+    /// the states that were explored, and saturation finds none.
     pub deadlocks: Option<B::Ldd>,
 
-    /// Whether the fixpoint was reached. This is `false` if the callback of
-    /// [reachability_with_callback] stopped the exploration first, in which case
-    /// [ReachabilityResult::states] is only an under-approximation of the reachable states.
+    /// Whether the fixpoint was reached.
     pub complete: bool,
 
     /// The transition groups with the relations as learned (or given) during this run, in the order
@@ -108,7 +104,11 @@ pub struct ReachabilityResult<B: LddBackend = LDDManagerRef> {
 /// What a strategy computes; [reachability_with_callback] adds the learned relations.
 struct Explored<B: LddBackend> {
     states: B::Ldd,
+
+    /// Only present if deadlock detection was requested and deadlocks were found.
     deadlocks: Option<B::Ldd>,
+
+    /// Indicates that the exploration reached the fixpoint and all reachable states were found.
     complete: bool,
 }
 

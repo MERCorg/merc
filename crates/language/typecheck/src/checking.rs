@@ -29,6 +29,11 @@ pub(crate) fn prepare_expression<E>(data: &mut DataSpecification, expr: &DataExp
 where
     E: From<WellTypedError>,
 {
+    data.context()
+        .signature
+        .as_deref()
+        .expect("the signature was built")
+        .check_binder_names(expr)?;
     let mut expr = expr.clone();
     data.resolve_expression_binder_sorts(&mut expr)?;
     Ok(lower_data_expr(expr))
@@ -67,17 +72,25 @@ where
 /// Brings `variables`, whose sorts are already resolved to `sorts`, into `scope`, and records each
 /// variable's own declaration occurrence in `typing` so it can be hovered/go-to-definition'd the
 /// same as a use of it.
+///
+/// # Errors
+///
+/// [WellTypedError::VariableNamedAsFunction] if a variable has the name of a constructor or
+/// mapping (Groote & Mousavi, Table 15.1 and Definition 15.2.10.3 and .6).
 pub fn declare_variables<'a, V, S>(
     data: &DataSpecification,
     scope: &mut Vec<(VarId, ResolvedSortId)>,
     typing: &mut TypingInfo,
     variables: V,
     sorts: S,
-) where
+) -> Result<(), WellTypedError>
+where
     V: IntoIterator<Item = &'a IdDecl>,
     S: IntoIterator<Item = ResolvedSortId>,
 {
+    let signature = data.context().signature.as_deref().expect("the signature was built");
     for (var, sort) in variables.into_iter().zip(sorts) {
+        signature.check_variable_name(&var.identifier.node, &var.identifier.span)?;
         typing_info::push_binder_declaration(
             data,
             typing,
@@ -88,6 +101,7 @@ pub fn declare_variables<'a, V, S>(
         let var_id = var.var_id.expect("variable resolution ran before checking");
         scope.push((var_id, sort));
     }
+    Ok(())
 }
 
 /// Resolves the sorts of the given binder variables with `resolve`, recording their sort
@@ -101,6 +115,7 @@ pub fn collect_binder_sorts<E, F>(
     mut resolve: F,
 ) -> Result<(), E>
 where
+    E: From<WellTypedError>,
     F: FnMut(&mut DataSpecification, &SortExpression) -> Result<ResolvedSortId, E>,
 {
     let mut sorts = Vec::with_capacity(variables.len());
@@ -108,7 +123,7 @@ where
         typing_info::collect_sort_name_references(&var.sort, sort_references);
         sorts.push(resolve(data, &var.sort)?);
     }
-    declare_variables(data, scope, typing, variables, sorts);
+    declare_variables(data, scope, typing, variables, sorts)?;
     Ok(())
 }
 

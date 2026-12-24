@@ -304,13 +304,13 @@ fn check_specification<S: EquationSystem>(
         &mut typing,
         &spec.global_variables,
         tables.global_sorts.iter().copied(),
-    );
+    )?;
 
     for (eqn, declaration) in spec.equations.iter().zip(&tables.equations) {
         // An equation's own parameters are in scope throughout its formula.
         let mut scope = globals.clone();
         let sorts = declaration.parameter_sorts.iter().copied();
-        declare_variables(data, &mut scope, &mut typing, &eqn.variable.parameters, sorts);
+        declare_variables(data, &mut scope, &mut typing, &eqn.variable.parameters, sorts)?;
         collect_scope::<S>(data, &eqn.formula, &mut scope, &mut sort_references, &mut typing)?;
         check_expr::<S>(data, tables, &scope, &eqn.formula, &mut typing)?;
     }

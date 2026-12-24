@@ -717,7 +717,6 @@ fn test_bare_overloaded_name_is_ambiguous() {
     for spec in [
         "map f: Nat -> Bool; f: Nat # Nat -> Bool; b: Bool; eqn b = (f == f);",
         "map f: Nat -> Nat -> Bool; f: Nat -> Bool; b: Bool; eqn b = (f == f);",
-        "map f: Pos -> Nat; f: Nat -> Pos; b: Bool; eqn b = (f == f);",
     ] {
         let err = check_err(spec);
         assert!(
@@ -966,23 +965,30 @@ fn test_ambiguous_function_application4_with_expected_sort() {
 
 #[test]
 #[cfg_attr(miri, ignore)] // Test is too slow under miri
-// Free element sort is defaulted to Bool, matching mCRL2's acceptance.
-fn test_count_of_empty_list_is_nat() {
-    check_ok("map n: Nat; eqn n = #[];");
+fn test_bare_overloaded_name_with_a_least_sort_is_well_typed() {
+    // `Nat -> Pos` is a subsort of `Pos -> Nat` (Definition 15.1.8), so typing both operands at
+    // `Nat -> Pos` is the unique smallest typing (Definition 15.1.11).
+    check_ok("map f: Pos -> Nat; f: Nat -> Pos; b: Bool; eqn b = (f == f);");
 }
 
 #[test]
 #[cfg_attr(miri, ignore)] // Test is too slow under miri
-// Free element sort is defaulted to Bool, matching mCRL2's acceptance.
-fn test_emptyset_complement_subset() {
-    check_ok("map b: Bool; eqn b = !{} <= {};");
-}
-
-#[test]
-#[cfg_attr(miri, ignore)] // Test is too slow under miri
-// Free element sort is defaulted to Bool, matching mCRL2's acceptance.
-fn test_emptyset_complement_subset_reverse() {
-    check_ok("map b: Bool; eqn b = {} <= !{};");
+fn test_free_element_sort_is_underdetermined() {
+    // No sort is chosen for an element sort that nothing determines (Exercise 15.1.19.3).
+    for spec in [
+        "map n: Nat; eqn n = #[];",
+        "map b: Bool; eqn b = !{} <= {};",
+        "map b: Bool; eqn b = {} <= !{};",
+    ] {
+        let err = check_err(spec);
+        assert!(
+            matches!(
+                err,
+                WellTypedError::Inference(InferenceError::UnderdeterminedSort { .. })
+            ),
+            "{err}"
+        );
+    }
 }
 
 #[test]
@@ -1026,4 +1032,70 @@ fn test_if_joins_set_literal_and_comprehension() {
                        { trans(0, 0), trans(1, 1) },
                        { t: Transition | src(t) == 2 * i + 1 });",
     );
+}
+
+#[test]
+#[cfg_attr(miri, ignore)] // Test is too slow under miri
+fn test_overload_with_a_covariant_result_is_not_pruned() {
+    // `List(Pos) <= List(Nat)` is not a coercion, so `f: Pos -> List(Pos)` does not make
+    // `f: Nat -> List(Nat)` redundant: only the second one types `g(f(p))`.
+    check_ok(
+        "map f: Pos -> List(Pos); f: Nat -> List(Nat); g: List(Nat) -> Bool; var p: Pos; \
+         eqn g(f(p)) = true;",
+    );
+}
+
+#[test]
+#[cfg_attr(miri, ignore)] // Test is too slow under miri
+fn test_where_binding_with_a_smaller_sort_gives_the_least_typing() {
+    // Groote & Mousavi, Definition 15.1.11 compares two proofs only when the variables of the
+    // first have smaller or equal sorts than those of the second. For the body of a `whr` these
+    // include the bound variables, so the typing with `x: Pos` (`f: Pos -> Pos`) is smaller than
+    // the one with `x: Nat` (`f: Pos -> Nat`), and not the other way around: it is the unique
+    // smallest proof.
+    for spec in [
+        "map f: Pos -> Pos; f: Pos -> Nat; g: Bool; eqn g = true whr x = f(1) end;",
+        "map f: Nat -> Pos; f: Pos -> Nat; g: Bool; eqn g = true whr x = f(1) end;",
+    ] {
+        check_ok(spec);
+    }
+}
+
+/// Type checks `text` on another thread, and fails if that takes longer than `limit`.
+#[track_caller]
+fn check_ok_within(text: &str, limit: std::time::Duration) {
+    let (sender, receiver) = std::sync::mpsc::channel();
+    let owned = text.to_string();
+    std::thread::spawn(move || {
+        let spec = UntypedDataSpecification::parse(&owned).expect("the specification should parse");
+        let _ = sender.send(
+            DataSpecification::from_untyped(spec)
+                .map(|_| ())
+                .map_err(|err| err.to_string()),
+        );
+    });
+    match receiver.recv_timeout(limit) {
+        Ok(Ok(())) => {}
+        Ok(Err(err)) => panic!("expected the specification to type check, got {err}:\n{text}"),
+        Err(_) => panic!("type checking took longer than {limit:?}:\n{text}"),
+    }
+}
+
+#[test]
+#[cfg_attr(miri, ignore)] // Test is too slow under miri
+fn test_independent_singleton_literals_stay_tractable() {
+    // Every `{a_i}` and `[a_i]` has the least element sort `Pos`, and nothing else constrains it.
+    // Each specification takes well under a second in a debug build.
+    let variables: Vec<String> = (0..12).map(|i| format!("a{i}")).collect();
+    for (open, close) in [("{", "}"), ("[", "]")] {
+        let sum: Vec<String> = variables.iter().map(|v| format!("#{open}{v}{close}")).collect();
+        check_ok_within(
+            &format!(
+                "map n: Nat; var {}: Pos; eqn n = {};",
+                variables.join(", "),
+                sum.join(" + ")
+            ),
+            std::time::Duration::from_secs(20),
+        );
+    }
 }
