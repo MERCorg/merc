@@ -42,6 +42,7 @@ use crate::ResolvedSort;
 use crate::ResolvedSortId;
 use crate::TemplateId;
 use crate::TypeCheckContext;
+use crate::TypedExpression;
 use crate::apply_sorts_in_spec;
 use crate::assign_declaration_ids;
 use crate::basic_sort_own_template;
@@ -647,7 +648,7 @@ fn is_updated_sort(ctx: &TypeCheckContext, domain: &[ResolvedSortId], range: Res
 /// Returns `None` for a [ResolvedSort::TypeVar] (never a data sort) or a
 /// [ResolvedSort::Def] whose declaration cannot be named (out of range of
 /// `spec`, which does not happen for a sort that inference actually produced).
-fn resolved_sort_to_syntax(
+pub(crate) fn resolved_sort_to_syntax(
     ctx: &TypeCheckContext,
     spec: &UntypedDataSpecification,
     id: ResolvedSortId,
@@ -754,6 +755,29 @@ fn collect_component_sorts(sort: &SortExpression, out: &mut Vec<SortExpression>)
     } else {
         collect_system_sorts(sort, out, SortCollectionMode::Every);
     }
+}
+
+/// The sorts of the values that occur when `expressions` are evaluated, which
+/// were checked against the specification of `ctx` and `spec`: the sorts of
+/// their nodes, of the arguments and results of the functions they apply, and
+/// of the variables they bind.
+pub(crate) fn expression_sorts(
+    ctx: &TypeCheckContext,
+    spec: &UntypedDataSpecification,
+    expressions: &[TypedExpression],
+) -> Vec<SortExpression> {
+    let mut sorts = Vec::new();
+    let mut ids: HashSet<ResolvedSortId> = HashSet::new();
+    for expression in expressions {
+        collect_system_sorts_in_expr(&expression.expr, &mut sorts, SortCollectionMode::Every);
+        ids.extend(expression.typing.sorts.iter().copied());
+    }
+    for id in ids {
+        if let Some(sort) = resolved_sort_to_syntax(ctx, spec, id) {
+            collect_component_sorts(&sort, &mut sorts);
+        }
+    }
+    sorts
 }
 
 /// Collects the system-defined sorts occurring in a single `var ... eqn ...`
