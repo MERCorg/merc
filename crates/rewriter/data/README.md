@@ -37,7 +37,8 @@ let data_expr = to_untyped_data_expression(term, Some(&AHashSet::from_iter(["x".
 
 ### 4.0.0
 
-Added `NativeOperation`, the operations that rewriters evaluate in code.
+Added `NativeOperation`, the operations that rewriters evaluate in code, and the terms of structured
+sorts (`StructuredSort`).
 
 ### 3.0.0
 

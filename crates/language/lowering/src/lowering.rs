@@ -21,6 +21,8 @@ use merc_data::SortAlias;
 use merc_data::SortArrow;
 use merc_data::SortCons;
 use merc_data::SortExpression as DataSortExpression;
+use merc_data::StructuredConstructor;
+use merc_data::StructuredSort as DataStructuredSort;
 use merc_number::MACHINEWORD_BITS;
 use merc_syntax::BagElement;
 use merc_syntax::ComplexSort;
@@ -34,6 +36,7 @@ use merc_syntax::UntypedDataSpecification;
 
 use merc_typecheck::DataSpecification;
 use merc_typecheck::NumberEncoding;
+use merc_typecheck::StructuredSort;
 use merc_typecheck::TypedExpression;
 use merc_typecheck::internal::EquationTyping;
 use merc_typecheck::internal::ExprId;
@@ -956,13 +959,38 @@ fn flatten_product_domain(sort: &SortExpression, domain: &mut Vec<DataSortExpres
     }
 }
 
+/// Lowers the definition of a structured sort. The sorts of its arguments can name an alias.
+fn lower_structured_sort(sort: &StructuredSort) -> DataSortExpression {
+    let constructors: Vec<StructuredConstructor> = sort
+        .constructors
+        .iter()
+        .map(|constructor| StructuredConstructor {
+            name: constructor.name.node.clone(),
+            arguments: constructor
+                .args
+                .iter()
+                .map(|(projection, sort)| {
+                    let projection = projection.as_ref().map(|name| name.node.clone());
+                    (projection, lower_syntax_sort(sort))
+                })
+                .collect(),
+            recogniser: constructor.recogniser.as_ref().map(|name| name.node.clone()),
+        })
+        .collect();
+    DataStructuredSort::new(&constructors).into()
+}
+
 /// Lowers the type checked specification `data` to a [`Mcrl2DataSpecification`] that contains:
 ///
 /// - **sorts**: the sorts the user declared without a right-hand side.
-/// - **aliases**: the sorts declared with a right-hand side.
-/// - **constructors, mappings and equations**: those of the user, then those of the system
-///   defined sorts, then the instantiations of the container, function update and comparison
-///   templates that `data` uses.
+/// - **aliases**: the sorts declared with a right-hand side, which can be a structured sort.
+/// - **constructors, mappings and equations**: those of the user, then those of the structured sorts
+///   and the system defined sorts, then the instantiations of the container, function update and
+///   comparison templates that `data` uses.
+///
+/// The [user defined part](Mcrl2DataSpecification::user_defined) consists of the elements of the
+/// user. A constructor, recogniser or projection of a structured sort is system defined, since it
+/// follows from the alias, as in the files of mCRL2.
 ///
 /// # Panics
 ///
@@ -978,7 +1006,11 @@ pub fn lower_data_specification(data: &DataSpecification) -> Mcrl2DataSpecificat
     let sorts: Vec<BasicSort> = spec
         .sort_declarations
         .iter()
-        .filter(|d| d.expr.is_none() && !is_system_generated_name(&d.identifier))
+        .filter(|d| {
+            d.expr.is_none()
+                && !is_system_generated_name(&d.identifier)
+                && !data.structured_sorts().iter().any(|sort| sort.name == d.identifier)
+        })
         .map(|d| BasicSort::new(d.identifier.as_str()))
         .collect();
 
@@ -986,11 +1018,14 @@ pub fn lower_data_specification(data: &DataSpecification) -> Mcrl2DataSpecificat
         .sort_declarations
         .iter()
         .filter_map(|d| {
-            let expr = d.expr.as_ref()?;
-            Some(SortAlias::new(
-                BasicSort::new(d.identifier.as_str()),
-                lower_syntax_sort(expr),
-            ))
+            let reference = match &d.expr {
+                Some(expr) => lower_syntax_sort(expr),
+                None => {
+                    let sort = data.structured_sorts().iter().find(|sort| sort.name == d.identifier)?;
+                    lower_structured_sort(sort)
+                }
+            };
+            Some(SortAlias::new(BasicSort::new(d.identifier.as_str()), reference))
         })
         .collect();
 
@@ -1055,6 +1090,7 @@ pub fn lower_data_specification(data: &DataSpecification) -> Mcrl2DataSpecificat
             equations.push(DataEquation::new(&vars, lowered.condition, lowered.lhs, lowered.rhs));
         }
     }
+    let user_equations = equations.len();
 
     for eqn_spec in &system.equation_declarations {
         let eqn_spec_id = eqn_spec
@@ -1128,7 +1164,14 @@ pub fn lower_data_specification(data: &DataSpecification) -> Mcrl2DataSpecificat
         }
     }
 
-    Mcrl2DataSpecification::new(sorts, aliases, constructors, mappings, equations)
+    let system_constructors = constructors.split_off(data.written_constructors().len());
+    let system_mappings = mappings.split_off(data.written_maps().len());
+    let system_equations = equations.split_off(user_equations);
+    Mcrl2DataSpecification::new(sorts, aliases, constructors, mappings, equations).with_system_defined(
+        system_constructors,
+        system_mappings,
+        system_equations,
+    )
 }
 
 #[cfg(test)]
