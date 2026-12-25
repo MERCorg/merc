@@ -1674,7 +1674,6 @@ name = "merc_sabre"
 version = "4.0.0"
 dependencies = [
  "ahash",
- "bitvec",
  "env_logger",
  "html-escape",
  "itertools 0.15.0",

@@ -50,7 +50,7 @@ which = "8.0"
 # The workspace libraries.
 mcrl2 = { path = "crates/mcrl2" }
 mcrl2-macros = { path = "crates/mcrl2-macros" }
-mcrl2-sys = { git = "https://github.com/MERCorg/mCRL2-sys", rev = "ec17a34b77da05c7f191b94fa8455fbd4321ee86" }
+mcrl2-sys = { git = "https://github.com/MERCorg/mCRL2-sys", rev = "9d582ce7cbd479d66ab8329cbf431ba8f9c1af49" }
 merc_lps = { path = "crates/merc_lps" }
 merc_pbes = { path = "crates/merc_pbes" }
 
@@ -75,8 +75,8 @@ merc_syntax = { path = "../../crates/language/syntax" }
 
 oxidd = { version = "0.13", features = ["multi-threading"] }
 
-[patch."https://github.com/MERCorg/mCRL2-sys"]
-mcrl2-sys = { path = "crates/mCRL2-sys" }
+# [patch."https://github.com/MERCorg/mCRL2-sys"]
+# mcrl2-sys = { path = "crates/mCRL2-sys" }
 
 # Use a fork of oxidd until the saturation branch is integrated.
 [patch.crates-io]

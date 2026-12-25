@@ -47,12 +47,12 @@ jobs:
       uses: actions/checkout@v7
       with:
         repository: mCRL2org/mCRL2
-        ref: 4e62c71e1f622e663ed466378f76c7d5ed4f398a
+        ref: 6de875fc48ddf936c4703a4a923193b9ea7ede32
         path: mCRL2
         submodules: true
 
     - name: Build mCRL2 toolset
-      run: cmake -S mCRL2 -B mCRL2/build -DMCRL2_ENABLE_EXPERIMENTAL=ON -DMCRL2_ENABLE_GUI_TOOLS=OFF -DCMAKE_BUILD_TYPE=Release -DCMAKE_C_COMPILER_LAUNCHER=sccache -DCMAKE_CXX_COMPILER_LAUNCHER=sccache && cmake --build mCRL2/build --config Release
+      run: cmake -S mCRL2 -B mCRL2/build -DMCRL2_ENABLE_EXPERIMENTAL=ON -DMCRL2_ENABLE_DEPRECATED=ON -DMCRL2_ENABLE_GUI_TOOLS=OFF -DCMAKE_BUILD_TYPE=Release -DCMAKE_C_COMPILER_LAUNCHER=sccache -DCMAKE_CXX_COMPILER_LAUNCHER=sccache && cmake --build mCRL2/build --config Release
 
     - name: Run mCRL2 specific tests
       run: cargo nextest run --features sylvan --no-fail-fast -- --include-ignored mcrl2
