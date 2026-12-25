@@ -51,3 +51,11 @@ where
         *time = f(summation_variables, time);
     }
 }
+
+/// The data expressions of `summand`, in the order in which [map_action_summand] visits them.
+pub(super) fn action_summand_expressions(summand: &ActionSummand) -> impl Iterator<Item = &DataExpression> {
+    std::iter::once(&summand.condition)
+        .chain(summand.action.actions.iter().flat_map(|action| &action.arguments))
+        .chain(&summand.action.time)
+        .chain(summand.next_state.iter().flatten())
+}

@@ -1,0 +1,44 @@
+[package]
+name = "merc_linearisation"
+description = "Linearises mCRL2 process specifications into linear process specifications."
+readme = "README.md"
+keywords = ["linearisation", "process", "mcrl2"]
+categories = ["science"]
+
+edition.workspace = true
+homepage.workspace = true
+license.workspace = true
+repository.workspace = true
+rust-version.workspace = true
+version.workspace = true
+
+[dependencies]
+ahash.workspace = true
+itertools.workspace = true
+log.workspace = true
+thiserror.workspace = true
+
+merc_aterm.workspace = true
+merc_collections.workspace = true
+merc_data.workspace = true
+merc_enumerate.workspace = true
+merc_equations.workspace = true
+merc_lowering.workspace = true
+merc_lps.workspace = true
+merc_process.workspace = true
+merc_sabre.workspace = true
+merc_syntax.workspace = true
+merc_typecheck = { workspace = true, features = ["internal"] }
+merc_utilities.workspace = true
+
+[dev-dependencies]
+
+merc_io.workspace = true
+merc_lts.workspace = true
+merc_reduction.workspace = true
+merc_rewriter.workspace = true
+rand.workspace = true
+test-case.workspace = true
+
+[lints]
+workspace = true

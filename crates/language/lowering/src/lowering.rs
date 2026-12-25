@@ -43,7 +43,7 @@ use merc_typecheck::internal::ResolvedSortId;
 use merc_typecheck::internal::TypeCheckContext;
 use merc_typecheck::internal::context;
 use merc_typecheck::internal::expression_typing;
-use merc_typecheck::internal::instantiate_used_templates;
+use merc_typecheck::internal::instantiate_used_templates_with;
 use merc_typecheck::internal::is_system_generated_name;
 
 /// Converts the resolved sort `id` into the aterm sort it denotes. A declared sort becomes the
@@ -353,6 +353,16 @@ fn pos_literal(decimal: &str, encoding: NumberEncoding) -> DataExpression {
     }
 }
 
+/// The `Pos` literal `value` in `encoding`, as the lowering of the number literal `value` gives it.
+///
+/// # Panics
+///
+/// Panics if `value` is zero, which is not a `Pos`.
+pub fn lower_pos_literal(value: u64, encoding: NumberEncoding) -> DataExpression {
+    assert!(value > 0, "0 is not a Pos literal");
+    pos_literal(&value.to_string(), encoding)
+}
+
 /// Builds the `Nat` term for a decimal literal. In the binary encoding this is
 /// `@c0` for zero and otherwise `@cNat` wrapping the `Pos` term; in the
 /// machine-word encoding it is the digit term of [nat_literal_machine_word], with
@@ -497,6 +507,53 @@ pub fn lower_expression(data: &DataSpecification, expr: &TypedExpression) -> Dat
             expr.expression()
         )
     })
+}
+
+/// Lowers an expression that was checked against the sort `expected`, see
+/// `merc_typecheck::internal::checking::check_expression_against_typed`.
+///
+/// Its root is only inferred to a subsort of `expected` (`0: Pos` for a `Nat` parameter), so the
+/// lowered term is coerced to `expected`, in the same way that `lower_equation` coerces both sides
+/// of an equation to their join.
+///
+/// # Panics
+///
+/// When `expected` is not a supersort of the inferred sort of `expr`, which the check excludes.
+pub fn lower_expression_against(
+    data: &DataSpecification,
+    expr: &TypedExpression,
+    expected: ResolvedSortId,
+) -> DataExpression {
+    let ctx = context(data);
+    let EquationTyping { sorts, names } = expression_typing(expr);
+    let mut walker = Lowering {
+        ctx,
+        spec: data.data_specification(),
+        sorts,
+        names,
+        next_id: 0,
+        encoding: data.number_encoding(),
+        literals: HashMap::new(),
+    };
+
+    let root = walker.peek_id();
+    let lowered = walker
+        .lower(expr.expression())
+        .and_then(|term| walker.coerce(root, term, sorts[*root], expected))
+        .unwrap_or_else(|| {
+            panic!(
+                "expression '{}' passed inference but failed lowering",
+                expr.expression()
+            )
+        });
+    walker.debug_assert_walked_all();
+    lowered
+}
+
+/// Lowers a sort resolved by the type checker of `data`, for example the declared sort of a
+/// process parameter, to the sort term of the binary format.
+pub fn lower_resolved_sort(data: &DataSpecification, sort: ResolvedSortId) -> DataSortExpression {
+    lower_sort(context(data), data.data_specification(), sort)
 }
 
 /// Lowers a single expression with its `typing`, as [lower_equation] does for the sides of an
@@ -955,6 +1012,16 @@ fn flatten_product_domain(sort: &SortExpression, domain: &mut Vec<DataSortExpres
 ///
 /// When an equation that type checking accepted cannot be lowered, which is a bug.
 pub fn lower_data_specification(data: &DataSpecification) -> Mcrl2DataSpecification {
+    lower_data_specification_with(data, &[])
+}
+
+/// As [lower_data_specification], but also generates the container and comparison
+/// instantiations for `extra_sorts`: sorts used outside the data specification, such as in the
+/// process part of a specification, which the type checker does not record in `data`.
+pub fn lower_data_specification_with(
+    data: &DataSpecification,
+    extra_sorts: &[ResolvedSortId],
+) -> Mcrl2DataSpecification {
     let ctx = context(data);
     let spec = data.data_specification();
     let system = data.system_defined_specification();
@@ -1066,8 +1133,10 @@ pub fn lower_data_specification(data: &DataSpecification) -> Mcrl2DataSpecificat
         }
     }
 
-    // The instantiations are computed for this call only and are not stored in `data`.
-    let (scratch_ctx, generated) = instantiate_used_templates(data);
+    // Every container/function-update/comparison instantiation the specification actually uses,
+    // monomorphized for this call only. The system specification above was already lowered, so
+    // this adds only the instantiations.
+    let (scratch_ctx, generated) = instantiate_used_templates_with(data, extra_sorts);
 
     for decl in &generated.constructor_declarations {
         constructors.push(DataFunctionSymbol::with_sort(
