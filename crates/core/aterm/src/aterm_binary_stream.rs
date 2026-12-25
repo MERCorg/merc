@@ -47,7 +47,8 @@ const BAF_MAGIC: u16 = 0x8baf;
 /// - 24 January 2023: version changed to 0x8307 (removed NoIndex from Variables, Boolean variables.
 ///   Made the .lts format more compact by not storing states with a default probability 1)
 /// - 6 August 2024: version changed to 0x8308 (introduced machine numbers)
-const BAF_VERSION: u16 = 0x8308;
+/// - 18 December 2026: version changed to 0x8309 (changed the encoding of machine numbers)
+const BAF_VERSION: u16 = 0x8309;
 
 /// Each packet has a header consisting of a type.
 /// Either indicates a function symbol, a term (either shared or output) or an arbitrary integer.
