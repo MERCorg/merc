@@ -268,6 +268,7 @@ mod tests {
     }
 
     #[test]
+    #[cfg_attr(miri, ignore)] // bitvec violates Stacked Borrows.
     fn test_strategy_of_if_rewrites_the_condition_first() {
         let rules = rules(&[("if(true, x, y)", "x"), ("if(false, x, y)", "y")], &["x", "y"]);
         let strategy = Strategy::generate(3, &rules);
@@ -280,6 +281,7 @@ mod tests {
     }
 
     #[test]
+    #[cfg_attr(miri, ignore)] // bitvec violates Stacked Borrows.
     fn test_strategy_of_and_breaks_the_tie_left_to_right() {
         let rules = rules(
             &[
@@ -304,6 +306,7 @@ mod tests {
     }
 
     #[test]
+    #[cfg_attr(miri, ignore)] // bitvec violates Stacked Borrows.
     fn test_non_linear_and_duplicated_variables_are_needed() {
         // x occurs twice in the left-hand side and y twice in the right-hand side.
         let rules = rules(&[("f(x, x, y)", "g(y, y)")], &["x", "y"]);
@@ -313,6 +316,7 @@ mod tests {
     }
 
     #[test]
+    #[cfg_attr(miri, ignore)] // bitvec violates Stacked Borrows.
     fn test_unused_argument_is_never_rewritten_before_the_rule() {
         let rules = rules(&[("first(x, y)", "x")], &["x", "y"]);
         let strategy = Strategy::generate(2, &rules);

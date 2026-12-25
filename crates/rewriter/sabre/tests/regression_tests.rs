@@ -46,13 +46,16 @@ fn assert_all_engines(spec: &RewriteSpecification, input: &str, expected: &str) 
         "InnermostRewriter result mismatch"
     );
 
-    let jitty = JittyRewriter::new(spec);
-    let mut jitty_context = jitty.create_context();
-    assert_eq!(
-        jitty.rewrite(&mut jitty_context, &input),
-        expected,
-        "JittyRewriter result mismatch"
-    );
+    if !cfg!(miri) {
+        // Building its strategies uses bitvec, which violates Stacked Borrows.
+        let jitty = JittyRewriter::new(spec);
+        let mut jitty_context = jitty.create_context();
+        assert_eq!(
+            jitty.rewrite(&mut jitty_context, &input),
+            expected,
+            "JittyRewriter result mismatch"
+        );
+    }
 
     let naive = NaiveRewriter::new(spec);
     assert_eq!(
@@ -219,8 +222,11 @@ fn test_quantifier_in_right_hand_side_is_only_applied_by_innermost_and_jitty() {
         innermost.rewrite(&mut innermost.create_context(), &input),
         exists("p(a, y)")
     );
-    let jitty = JittyRewriter::new(&spec);
-    assert_eq!(jitty.rewrite(&mut jitty.create_context(), &input), exists("p(a, y)"));
+    if !cfg!(miri) {
+        // Building its strategies uses bitvec, which violates Stacked Borrows.
+        let jitty = JittyRewriter::new(&spec);
+        assert_eq!(jitty.rewrite(&mut jitty.create_context(), &input), exists("p(a, y)"));
+    }
     let sabre = SabreRewriter::new(&spec);
     assert_eq!(sabre.rewrite(&mut sabre.create_context(), &input), term("f(a)", &[]));
     let naive = NaiveRewriter::new(&spec);
