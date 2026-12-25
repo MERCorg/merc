@@ -4,6 +4,8 @@
 //!
 //! Notation in the comments: `⟦a⟧` is the raised argument `a`, and `N` is 2^64.
 
+use std::rc::Rc;
+
 use merc_data::DataExpression;
 use merc_data::DataExpressionKind;
 use merc_data::DataExpressionRef;
@@ -22,6 +24,8 @@ use merc_syntax::IdDecl;
 use merc_syntax::SortExpression;
 use merc_utilities::Span;
 
+use super::Literal;
+use super::LiteralKind;
 use super::Natural;
 use super::Raised;
 use super::Raiser;
@@ -47,7 +51,7 @@ const BASE: &str = "18446744073709551616";
 const MAX_WORD: &str = "18446744073709551615";
 
 /// The internal symbols that the table does not raise, with the reason. Raising a term that
-/// contains one of them panics.
+/// contains one of them fails.
 pub(super) const UNSUPPORTED: &[(&str, &str)] = &[
     (
         "@fset_union",
@@ -428,18 +432,25 @@ fn functions(
 
     let raised = match (name, values) {
         // Finite sets and bags.
-        ("@fset_insert" | "@fset_cons", [_, _]) => expr(insert_into_set(n(0)?, n(1)?)),
+        ("@fset_insert" | "@fset_cons", [_, _]) => insert_into_set(n(0)?, &values[1])?,
         ("@fset_cinsert", [_, _, _]) => {
-            let set = n(2)?;
-            expr(ite(n(1)?, insert_into_set(n(0)?, set.clone()), set))
+            let inserted = insert_into_set(n(0)?, &values[2])?.user()?;
+            expr(ite(n(1)?, inserted, n(2)?))
         }
-        ("@fbag_insert" | "@fbag_cons", [_, _, _]) => expr(insert_into_bag(n(0)?, n(1)?, n(2)?)),
+        ("@fbag_insert" | "@fbag_cons", [_, _, _]) => insert_into_bag(n(0)?, n(1)?, &values[2])?,
+        ("@fbag_cinsert", [_, Raised::Number(count), bag]) => {
+            if count.is_zero() {
+                bag.clone()
+            } else {
+                insert_into_bag(n(0)?, n(1)?, bag)?
+            }
+        }
         ("@fbag_cinsert", [_, _, _]) => {
             let (element, count, bag) = (n(0)?, n(1)?, n(2)?);
             expr(ite(
                 equal(count.clone(), number("0")),
-                bag.clone(),
-                insert_into_bag(element, count, bag),
+                bag,
+                insert_into_bag(element, count, &values[2])?.user()?,
             ))
         }
         ("@fset2fbag", [_]) => expr(apply("Set2Bag", vec![n(0)?])),
@@ -705,34 +716,54 @@ fn sqrt_pair(value: DataExpr) -> Raised {
     Raised::Pair(root.clone(), monus(value, mul(root.clone(), root)))
 }
 
-/// `{e} + s`, or the set literal with `e` added when `s` is one.
-fn insert_into_set(element: DataExpr, set: DataExpr) -> DataExpr {
-    match &set.node {
-        DataExprKind::EmptySet => DataExprKind::Set(vec![element]).into(),
-        DataExprKind::Set(elements) => {
-            let mut elements = elements.clone();
-            elements.insert(0, element);
-            DataExprKind::Set(elements).into()
+/// The literal of the given `kind` with `element` in front of `rest`, or `None` when `rest` is not
+/// a literal of that kind.
+pub(super) fn prepend(
+    kind: LiteralKind,
+    element: DataExpr,
+    multiplicity: Option<DataExpr>,
+    rest: &Raised,
+) -> Option<Raised> {
+    let rest = match rest {
+        Raised::Literal(literal) if literal.kind == kind => Some(literal.clone()),
+        Raised::Expr(empty)
+            if matches!(
+                (kind, &empty.node),
+                (LiteralKind::List, DataExprKind::EmptyList)
+                    | (LiteralKind::Set, DataExprKind::EmptySet)
+                    | (LiteralKind::Bag, DataExprKind::EmptyBag)
+            ) =>
+        {
+            None
         }
-        _ => add(DataExprKind::Set(vec![element]).into(), set),
+        _ => return None,
+    };
+    Some(Raised::Literal(Rc::new(Literal {
+        kind,
+        element,
+        multiplicity,
+        rest,
+    })))
+}
+
+/// `{e} + s`, or the set literal with `e` added when `s` is one.
+fn insert_into_set(element: DataExpr, set: &Raised) -> Result<Raised, String> {
+    if let Some(literal) = prepend(LiteralKind::Set, element.clone(), None, set) {
+        return Ok(literal);
     }
+    Ok(expr(add(DataExprKind::Set(vec![element]).into(), set.user()?)))
 }
 
 /// `{e: n} + b`, or the bag literal with `e: n` added when `b` is one.
-fn insert_into_bag(element: DataExpr, multiplicity: DataExpr, bag: DataExpr) -> DataExpr {
+fn insert_into_bag(element: DataExpr, multiplicity: DataExpr, bag: &Raised) -> Result<Raised, String> {
+    if let Some(literal) = prepend(LiteralKind::Bag, element.clone(), Some(multiplicity.clone()), bag) {
+        return Ok(literal);
+    }
     let entry = BagElement {
         expr: element,
         multiplicity,
     };
-    match &bag.node {
-        DataExprKind::EmptyBag => DataExprKind::Bag(vec![entry]).into(),
-        DataExprKind::Bag(elements) => {
-            let mut elements = elements.clone();
-            elements.insert(0, entry);
-            DataExprKind::Bag(elements).into()
-        }
-        _ => add(DataExprKind::Bag(vec![entry]).into(), bag),
-    }
+    Ok(expr(add(DataExprKind::Bag(vec![entry]).into(), bag.user()?)))
 }
 
 /// The lambda `lambda x: S. body(x)` over the element sort of the function `node`, for a
