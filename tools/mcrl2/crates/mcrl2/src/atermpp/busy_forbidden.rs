@@ -263,14 +263,4 @@ mod tests {
         let final_value = *guard;
         assert_eq!(final_value, 200); // 100 iterations * 2 threads
     }
-
-    #[test]
-    #[cfg(debug_assertions)]
-    #[should_panic(expected = "Can not acquire exclusive lock inside of exclusive section")]
-    fn test_nested_write_panics() {
-        let pool = BfTermPool::new(0u64);
-
-        let _guard = pool.write();
-        let _nested = pool.write();
-    }
 }

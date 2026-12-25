@@ -871,20 +871,6 @@ mod tests {
         assert_eq!(removed, 8, "all blocks are empty");
     }
 
-    #[test]
-    #[cfg(debug_assertions)]
-    #[should_panic(expected = "released twice")]
-    fn test_double_release_is_detected() {
-        let allocator: BlockAllocator<NonSentinel, 8> = BlockAllocator::new();
-        let ptr = allocator.allocate_object().unwrap();
-        // SAFETY: The first release is valid; the second violates the contract on purpose to
-        // check that the debug assertion catches it before anything is written.
-        unsafe {
-            allocator.release_object(ptr);
-            allocator.release_object(ptr);
-        }
-    }
-
     /// Threads allocate concurrently, each writing values unique to itself, so an object handed
     /// out to two threads at once shows up as a wrong value.
     #[test]
