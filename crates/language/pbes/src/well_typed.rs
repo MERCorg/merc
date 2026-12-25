@@ -359,12 +359,8 @@ fn first_duplicate_name(variables: &[DataVariable]) -> Option<String> {
 
 #[cfg(test)]
 mod tests {
-    use merc_data::BinderType;
-    use merc_data::DataAbstraction;
     use merc_data::DataExpression;
     use merc_data::DataVariable;
-    use merc_data::DataWhereClause;
-    use merc_data::DataWhrDecl;
     use merc_data::Mcrl2DataSpecification;
     use merc_data::SortExpression;
 
@@ -391,77 +387,28 @@ mod tests {
         pbes(globals, equations).check_well_typed()
     }
 
-    fn check_shadowing(globals: &[DataVariable], equations: Vec<PbesEquation>) -> Result<(), PbesShadowingError> {
-        pbes(globals, equations).check_no_shadowing()
+    fn parse(text: &str) -> Pbes {
+        Pbes::from_text(text).unwrap_or_else(|error| panic!("{text}\nis a valid PBES: {error}"))
     }
 
     fn at_x() -> PbesLocation {
         PbesLocation::Equation("X".to_string())
     }
 
+    /// Sibling quantifiers may reuse a name, and the binders of data expressions bind their variables.
     #[test]
+    #[cfg_attr(miri, ignore)] // Parsing and type checking are too slow under miri.
     fn test_well_typed_pbes_is_accepted() {
-        let b = DataVariable::with_sort("b", SortExpression::bool().copy());
-        let c = DataVariable::with_sort("c", SortExpression::bool().copy());
-        let g = DataVariable::with_sort("g", SortExpression::bool().copy());
-        // mu X = forall b: Bool . Y(b) && exists c: Bool . val(c) || val(g); sibling quantifiers
-        // may reuse a name.
-        let formula = PbesExpression::and(
-            &PbesExpression::forall(
-                std::slice::from_ref(&b),
-                &PbesExpression::from(PropositionalVariableInstantiation::new("Y", &[b.clone().into()])),
-            ),
-            &PbesExpression::or(
-                &PbesExpression::exists(
-                    std::slice::from_ref(&c),
-                    &PbesExpression::from(DataExpression::from(c.clone())),
-                ),
-                &PbesExpression::exists(
-                    std::slice::from_ref(&c),
-                    &PbesExpression::from(DataExpression::from(g.clone())),
-                ),
-            ),
-        );
-        let y = PbesEquation::new(
-            FixpointSymbol::Mu,
-            PropositionalVariable::new("Y", std::slice::from_ref(&b)),
-            PbesExpression::from(DataExpression::from(b.clone())),
-        );
-        assert_eq!(
-            check(
-                &[g],
-                vec![
-                    PbesEquation::new(FixpointSymbol::Mu, PropositionalVariable::new("X", &[]), formula),
-                    y
-                ]
-            ),
-            Ok(())
-        );
-    }
-
-    #[test]
-    fn test_data_binders_and_where_clauses_bind_their_variables() {
-        let b = DataVariable::with_sort("b", SortExpression::bool().copy());
-        let c = DataVariable::with_sort("c", SortExpression::bool().copy());
-        // val(exists b: Bool . b) && val(c whr c = true end): neither b nor c is free.
-        let binder = DataAbstraction::new(BinderType::Exists, std::slice::from_ref(&b), b.clone().into());
-        let true_ = DataExpression::bool_literal(true);
-        let clause = DataWhereClause::new(c.clone().into(), &[DataWhrDecl::new(c.clone(), true_)]);
-        let formula = PbesExpression::and(
-            &DataExpression::from(binder).into(),
-            &DataExpression::from(clause).into(),
-        );
-        assert_eq!(
-            check(
-                &[],
-                vec![PbesEquation::new(
-                    FixpointSymbol::Mu,
-                    PropositionalVariable::new("X", &[]),
-                    formula
-                )]
-            ),
-            Ok(())
-        );
+        for formula in [
+            "(forall b: Bool . Y(b)) && ((exists c: Bool . val(c)) || (exists c: Bool . val(g)))",
+            "val(exists b: Bool . b) && val(c whr c = true end)",
+        ] {
+            let pbes = parse(&format!(
+                "glob g: Bool; pbes mu X = {formula}; mu Y(b: Bool) = val(b); init X;"
+            ));
+            assert_eq!(pbes.check_well_typed(), Ok(()), "for {formula}");
+            assert_eq!(pbes.check_no_shadowing(), Ok(()), "for {formula}");
+        }
     }
 
     #[test]
@@ -524,97 +471,54 @@ mod tests {
     }
 
     #[test]
-    fn test_quantifier_shadowing_parameter_is_reported() {
-        let b = DataVariable::with_sort("b", SortExpression::bool().copy());
-        let formula = PbesExpression::exists(
-            &[DataVariable::with_sort("b", SortExpression::nat().copy())],
-            &PbesExpression::true_constant(),
-        );
-        let error = check_shadowing(
-            &[],
-            vec![PbesEquation::new(
-                FixpointSymbol::Mu,
-                PropositionalVariable::new("X", &[b]),
-                formula,
-            )],
-        );
-        assert_eq!(
-            error,
-            Err(PbesShadowingError::Parameter {
-                location: at_x(),
-                variable: "b".into()
-            })
-        );
+    #[cfg_attr(miri, ignore)] // Parsing and type checking are too slow under miri.
+    fn test_shadowing_is_reported() {
+        let (location, variable) = (at_x(), "b".to_string());
+        for (text, expected) in [
+            (
+                "pbes mu X(b: Bool) = exists b: Nat . true; init X(true);",
+                PbesShadowingError::Parameter {
+                    location: location.clone(),
+                    variable: variable.clone(),
+                },
+            ),
+            (
+                "pbes mu X = exists b: Bool . val(b) && (forall b: Bool . val(b)); init X;",
+                PbesShadowingError::Quantifier {
+                    location: location.clone(),
+                    variable: variable.clone(),
+                },
+            ),
+            (
+                "glob b: Bool; pbes mu X = exists b: Bool . val(b); init X;",
+                PbesShadowingError::Global { location, variable },
+            ),
+        ] {
+            assert_eq!(parse(text).check_no_shadowing(), Err(expected), "for {text}");
+        }
     }
 
+    /// The type checker rejects the same name twice in one quantifier.
     #[test]
-    fn test_quantifier_shadowing_quantifier_is_reported() {
+    fn test_duplicate_variable_of_a_quantifier_is_reported() {
         let b = DataVariable::with_sort("b", SortExpression::bool().copy());
-        let inner = PbesExpression::forall(
-            std::slice::from_ref(&b),
-            &PbesExpression::from(DataExpression::from(b.clone())),
-        );
-        let formula = PbesExpression::exists(
-            std::slice::from_ref(&b),
-            &PbesExpression::and(&PbesExpression::from(DataExpression::from(b.clone())), &inner),
-        );
-        let error = check_shadowing(
-            &[],
-            vec![PbesEquation::new(
-                FixpointSymbol::Mu,
-                PropositionalVariable::new("X", &[]),
-                formula,
-            )],
-        );
-        assert_eq!(
-            error,
-            Err(PbesShadowingError::Quantifier {
-                location: at_x(),
-                variable: "b".into()
-            })
-        );
-
-        // The same name twice in one quantifier.
         let formula = PbesExpression::exists(
             &[b.clone(), DataVariable::with_sort("b", SortExpression::nat().copy())],
             &PbesExpression::from(DataExpression::from(b.clone())),
         );
         assert_eq!(
-            check_shadowing(
+            pbes(
                 &[],
                 vec![PbesEquation::new(
                     FixpointSymbol::Mu,
                     PropositionalVariable::new("X", &[]),
                     formula
                 )]
-            ),
+            )
+            .check_no_shadowing(),
             Err(PbesShadowingError::Quantifier {
                 location: at_x(),
                 variable: "b".into()
-            })
-        );
-    }
-
-    #[test]
-    fn test_quantifier_shadowing_global_is_reported() {
-        let g = DataVariable::with_sort("g", SortExpression::bool().copy());
-        let formula = PbesExpression::exists(
-            std::slice::from_ref(&g),
-            &PbesExpression::from(DataExpression::from(g.clone())),
-        );
-        let error = check_shadowing(
-            std::slice::from_ref(&g),
-            vec![PbesEquation::new(
-                FixpointSymbol::Mu,
-                PropositionalVariable::new("X", &[]),
-                formula,
-            )],
-        );
-        assert_eq!(
-            error,
-            Err(PbesShadowingError::Global {
-                location: at_x(),
-                variable: "g".into()
             })
         );
     }

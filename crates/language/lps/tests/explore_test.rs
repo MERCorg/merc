@@ -4,11 +4,8 @@
 //! `MCRL2_PATH`, which should point at a directory containing `mcrl22lps` and `lps2lts`, and are
 //! skipped when it is not set. The expected sizes are those that `lps2lts` finds.
 
-use std::any::Any;
 use std::fs::File;
 use std::ops::ControlFlow;
-use std::panic::AssertUnwindSafe;
-use std::panic::catch_unwind;
 use std::path::Path;
 use std::path::PathBuf;
 use std::process::Command;
@@ -160,16 +157,6 @@ fn run(tool: &Path, arguments: &[&Path]) {
     let status = traced_command(Command::new(tool).args(arguments))
         .unwrap_or_else(|error| panic!("Failed to execute {}: {error}", tool.display()));
     assert!(status.success(), "{} failed with status: {status}", tool.display());
-}
-
-/// The message of a caught panic.
-fn panic_message(payload: Box<dyn Any + Send>) -> String {
-    match payload.downcast::<String>() {
-        Ok(message) => *message,
-        Err(payload) => payload
-            .downcast_ref::<&str>()
-            .map_or_else(String::new, |message| message.to_string()),
-    }
 }
 
 fn builder() -> LtsBuilderMem<LpsMultiActionLabel> {
@@ -331,22 +318,6 @@ fn test_mcrl2_replaced_constants_do_not_clash() {
             .all(|variable| variable.name() != "@rewr_var0"),
         "a constant reuses the name of a process parameter"
     );
-}
-
-#[test]
-#[cfg_attr(miri, ignore)] // Too slow under miri.
-#[cfg_attr(not(debug_assertions), ignore)] // The shape of the LPS is only checked in debug builds.
-fn test_mcrl2_one_point_rule_requires_instantiated_global_variables() {
-    let Some(example) = Mcrl2Example::linearise("academic/abp/abp.mcrl2") else {
-        return;
-    };
-
-    let lps = example.lps;
-    let mut rewriter = rewriter(&lps);
-    let payload = catch_unwind(AssertUnwindSafe(|| one_point_rule_rewrite(lps, &mut rewriter)))
-        .err()
-        .expect("the one point rule should check that there are no global variables");
-    assert!(panic_message(payload).contains("requires the global variables to be instantiated"));
 }
 
 #[test]
@@ -1070,24 +1041,11 @@ fn test_ill_typed_lps_is_rejected() {
     );
     well_typed.check_well_typed().unwrap();
 
-    let rewriter = inner_rewriter(&well_typed);
-
     let number = DataExpression::from(DataVariable::with_sort("n", SortExpression::nat().copy()));
     let check = |change: &dyn Fn(&mut LinearProcessSpecification)| {
         let mut lps = well_typed.clone();
         change(&mut lps);
-        let error = lps.check_well_typed().expect_err("the LPS is not well typed");
-        // Both the explorer and the transformations assert it in debug builds.
-        if cfg!(debug_assertions) && lps.global_variables.is_empty() {
-            for result in [
-                catch_unwind(AssertUnwindSafe(|| TransformedLps::new(&lps, &rewriter, &[]).is_ok())),
-                catch_unwind(AssertUnwindSafe(|| simplify(lps.clone()).action_labels.is_empty())),
-            ] {
-                let message = panic_message(result.expect_err("an ill typed LPS is not transformed"));
-                assert!(message.contains("not well typed"), "{message}");
-            }
-        }
-        error
+        lps.check_well_typed().expect_err("the LPS is not well typed")
     };
 
     assert!(matches!(

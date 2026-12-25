@@ -472,242 +472,28 @@ where
 
 #[cfg(test)]
 mod tests {
-    //! The PBESs are built directly rather than parsed, since the conversion only looks at their
-    //! structure: data expressions are applications of function symbols that merely carry the right
-    //! sorts.
+    //! An SRF PBES has no textual syntax, so the tests of [simplify_srf_pbes] build one.
 
-    use merc_data::DataApplication;
     use merc_data::DataExpression;
-    use merc_data::DataFunctionSymbol;
     use merc_data::DataVariable;
     use merc_data::Mcrl2DataSpecification;
     use merc_data::SortExpression;
-    use merc_utilities::optimized_conjunction;
 
     use crate::FixpointSymbol;
-    use crate::Pbes;
-    use crate::PbesEquation;
     use crate::PbesExpression;
-    use crate::PbesShadowingError;
     use crate::PropositionalVariable;
     use crate::PropositionalVariableInstantiation;
     use crate::SrfEquation;
     use crate::SrfPbes;
     use crate::SrfSummand;
-    use crate::is_srf;
-    use crate::pbes_to_pre_srf;
-    use crate::pbes_to_srf;
     use crate::simplify_srf_pbes;
     use crate::split_and;
     use crate::split_or;
-
-    /// The PBES `sigma X(b: Bool) = formula; init X(true);` of most tests.
-    fn single(symbol: FixpointSymbol, formula: PbesExpression) -> Pbes {
-        let b = DataVariable::with_sort("b", SortExpression::bool().copy());
-        Pbes::new(
-            Mcrl2DataSpecification::default(),
-            Vec::new(),
-            vec![PbesEquation::new(
-                symbol,
-                PropositionalVariable::new("X", &[b]),
-                formula,
-            )],
-            PropositionalVariableInstantiation::new("X", &[DataExpression::bool_literal(true)]),
-        )
-    }
-
-    /// The parameter `b` of [single].
-    fn b() -> DataExpression {
-        DataVariable::with_sort("b", SortExpression::bool().copy()).into()
-    }
-
-    /// `X(arguments)`.
-    fn x(arguments: &[DataExpression]) -> PbesExpression {
-        PropositionalVariableInstantiation::new("X", arguments).into()
-    }
-
-    /// The application of the binary `Nat` operator `name`, of the given result sort.
-    fn nat_operator(
-        name: &str,
-        codomain: &SortExpression,
-        lhs: &DataExpression,
-        rhs: &DataExpression,
-    ) -> DataExpression {
-        let nat = SortExpression::nat();
-        let symbol = DataFunctionSymbol::with_signature(name, &[nat.clone(), nat], codomain);
-        DataApplication::with_args(&symbol, &[lhs.copy(), rhs.copy()]).into()
-    }
 
     fn equation<'a>(srf: &'a SrfPbes, name: &str) -> &'a SrfEquation {
         srf.equations()
             .find(|equation| equation.variable().name().value() == name)
             .unwrap_or_else(|| panic!("equation {name} not found"))
-    }
-
-    /// `X(b) || X(!b)` is in SRF, and `X(b) || (X(true) && X(false))` needs a new equation.
-    #[test]
-    fn test_is_srf() {
-        let in_srf = PbesExpression::or(&x(&[b()]), &x(&[DataExpression::negation(&b())]));
-        let conjunction = PbesExpression::and(
-            &x(&[DataExpression::bool_literal(true)]),
-            &x(&[DataExpression::bool_literal(false)]),
-        );
-        let nested = PbesExpression::or(&x(&[b()]), &conjunction);
-
-        assert!(is_srf(&single(FixpointSymbol::Nu, in_srf)).unwrap());
-        assert!(!is_srf(&single(FixpointSymbol::Nu, nested)).unwrap());
-    }
-
-    /// With merging, the other clauses only apply if the simple clauses do not decide the formula. A
-    /// quantifier without propositional variables is a simple clause as well, see
-    /// <https://github.com/mCRL2org/mCRL2/issues/1913>.
-    #[test]
-    fn test_simple_clauses_strengthen_the_other_clauses() {
-        let c = DataVariable::with_sort("c", SortExpression::bool().copy());
-        let c_holds = PbesExpression::from(DataExpression::from(c.clone()));
-        let b_holds = PbesExpression::from(b());
-        let exists = PbesExpression::exists(std::slice::from_ref(&c), &c_holds);
-        let forall = PbesExpression::forall(std::slice::from_ref(&c), &c_holds);
-
-        let formulas = |formula: PbesExpression, merge: bool| -> Vec<String> {
-            let srf = pbes_to_srf(&single(FixpointSymbol::Nu, formula), merge).unwrap();
-            srf.equations
-                .iter()
-                .map(|equation| equation.to_pbes_equation().formula.to_string())
-                .collect()
-        };
-
-        let disjunction = PbesExpression::or(&PbesExpression::or(&b_holds, &x(&[b()])), &forall);
-        assert_eq!(
-            formulas(disjunction.clone(), true),
-            [
-                "((val(b) && X_true0) || ((forall c: Bool . val(c)) && X_true0)) || (!(val(b) || (forall c: Bool . val(c))) && X(b))"
-            ]
-        );
-        assert_eq!(
-            formulas(disjunction, false),
-            ["((val(b) && X_true0) || X(b)) || ((forall c: Bool . val(c)) && X_true0)"]
-        );
-
-        let conjunction = PbesExpression::and(&PbesExpression::and(&b_holds, &x(&[b()])), &exists);
-        assert_eq!(
-            formulas(conjunction.clone(), true),
-            [
-                "((val(b) || X_false0) && ((exists c: Bool . val(c)) || X_false0)) && ((!val(b) || !(exists c: Bool . val(c))) || X(b))"
-            ]
-        );
-        assert_eq!(
-            formulas(conjunction, false),
-            ["((val(b) || X_false0) && X(b)) && ((exists c: Bool . val(c)) || X_false0)"]
-        );
-    }
-
-    /// The first part of the example from A. Stramaglia, J.J.A. Keiren, M. Laveaux and
-    /// T.A.C. Willemse, "Efficient Evidence Generation for Modal mu-Calculus Model Checking",
-    /// TACAS 2025: in pre-SRF the counter-example variables stay in the conditions. The second
-    /// part, substituting them by `true`/`false`, is tested with [crate::pre_srf_to_srf].
-    #[test]
-    fn test_example_stramaglia_paper() {
-        let s = DataVariable::with_sort("s", SortExpression::nat().copy());
-        let s1 = DataVariable::with_sort("s1", SortExpression::nat().copy());
-        let n = DataVariable::with_sort("n", SortExpression::nat().copy());
-        let s_: DataExpression = s.clone().into();
-        let n_: DataExpression = n.clone().into();
-        let sn = nat_operator("+", &SortExpression::nat(), &s_, &n_);
-        let less = |lhs: &DataExpression, rhs: &DataExpression| nat_operator("<", &SortExpression::bool(), lhs, rhs);
-        let instantiation = |name: &str, arguments: &[DataExpression]| -> PbesExpression {
-            PropositionalVariableInstantiation::new(name, arguments).into()
-        };
-
-        // mu X(s: Nat) = (exists n: Nat. val(s == 1) && val(0 < n && n < 3)
-        //                  && (X(s+n) || Zneg_0_(s, s+n)) && Zpos_0_(s, s+n)) || Y(s);
-        let body = optimized_conjunction([
-            DataExpression::equal(
-                &SortExpression::nat(),
-                &s_,
-                &DataFunctionSymbol::with_sort("1", SortExpression::nat().copy()).into(),
-            )
-            .into(),
-            DataExpression::and(
-                &less(
-                    &DataFunctionSymbol::with_sort("0", SortExpression::nat().copy()).into(),
-                    &n_,
-                ),
-                &less(
-                    &n_,
-                    &DataFunctionSymbol::with_sort("3", SortExpression::nat().copy()).into(),
-                ),
-            )
-            .into(),
-            PbesExpression::or(
-                &instantiation("X", std::slice::from_ref(&sn)),
-                &instantiation("Zneg_0_", &[s_.clone(), sn.clone()]),
-            ),
-            instantiation("Zpos_0_", &[s_.clone(), sn.clone()]),
-        ]);
-        let x = PbesExpression::or(
-            &PbesExpression::exists(std::slice::from_ref(&n), &body),
-            &instantiation("Y", std::slice::from_ref(&s_)),
-        );
-
-        // nu Y(s: Nat) = val(s == 3) && (Y(s) || Zneg_1_(s, s)) && Zpos_1_(s, s);
-        let y = optimized_conjunction([
-            DataExpression::equal(
-                &SortExpression::nat(),
-                &s_,
-                &DataFunctionSymbol::with_sort("3", SortExpression::nat().copy()).into(),
-            )
-            .into(),
-            PbesExpression::or(
-                &instantiation("Y", std::slice::from_ref(&s_)),
-                &instantiation("Zneg_1_", &[s_.clone(), s_.clone()]),
-            ),
-            instantiation("Zpos_1_", &[s_.clone(), s_.clone()]),
-        ]);
-
-        let parameters = [s.clone(), s1];
-        let equation_of = |symbol, name: &str, parameters: &[DataVariable], formula| {
-            PbesEquation::new(symbol, PropositionalVariable::new(name, parameters), formula)
-        };
-        let pbes = Pbes::new(
-            Mcrl2DataSpecification::default(),
-            Vec::new(),
-            vec![
-                equation_of(FixpointSymbol::Mu, "X", std::slice::from_ref(&s), x),
-                equation_of(FixpointSymbol::Nu, "Y", std::slice::from_ref(&s), y),
-                equation_of(
-                    FixpointSymbol::Nu,
-                    "Zpos_0_",
-                    &parameters,
-                    PbesExpression::true_constant(),
-                ),
-                equation_of(
-                    FixpointSymbol::Nu,
-                    "Zpos_1_",
-                    &parameters,
-                    PbesExpression::true_constant(),
-                ),
-                equation_of(
-                    FixpointSymbol::Mu,
-                    "Zneg_0_",
-                    &parameters,
-                    PbesExpression::false_constant(),
-                ),
-                equation_of(
-                    FixpointSymbol::Mu,
-                    "Zneg_1_",
-                    &parameters,
-                    PbesExpression::false_constant(),
-                ),
-            ],
-            PropositionalVariableInstantiation::new(
-                "X",
-                &[DataFunctionSymbol::with_sort("0", SortExpression::nat().copy()).into()],
-            ),
-        );
-
-        let pre_srf = pbes_to_pre_srf(&pbes, true).unwrap();
-        assert_eq!(equation(&pre_srf, "X").summands().len(), 3);
     }
 
     /// The targets of the summands of `X` after [simplify_srf_pbes], where `X` is the equation with
@@ -829,70 +615,6 @@ mod tests {
             DataExpression::from(DataVariable::with_sort("b2", SortExpression::bool().copy())).into();
         let summands = [(b1, "Y"), (b2, "Z")];
         assert_eq!(simplified_targets(true, FixpointSymbol::Nu, &summands), ["Y", "Z"]);
-    }
-
-    /// `X(b: Bool) = val(b) || exists b: Bool . Y(b)`: moving the guard `!val(b)` under the
-    /// existential would capture it, so the PBES is rejected instead.
-    #[test]
-    fn test_quantifier_shadowing_parameter_is_rejected() {
-        let b_variable = DataVariable::with_sort("b", SortExpression::bool().copy());
-        let parameters = std::slice::from_ref(&b_variable);
-        let y_b: PbesExpression = PropositionalVariableInstantiation::new("Y", &[b()]).into();
-        let pbes = Pbes::new(
-            Mcrl2DataSpecification::default(),
-            Vec::new(),
-            vec![
-                PbesEquation::new(
-                    FixpointSymbol::Nu,
-                    PropositionalVariable::new("X", parameters),
-                    PbesExpression::or(&b().into(), &PbesExpression::exists(parameters, &y_b)),
-                ),
-                PbesEquation::new(
-                    FixpointSymbol::Nu,
-                    PropositionalVariable::new("Y", parameters),
-                    b().into(),
-                ),
-            ],
-            PropositionalVariableInstantiation::new("X", &[DataExpression::bool_literal(false)]),
-        );
-
-        for merge in [false, true] {
-            let error = pbes_to_srf(&pbes, merge).err().expect("the shadowing is rejected");
-            assert!(
-                matches!(
-                    error.downcast_ref::<PbesShadowingError>(),
-                    Some(PbesShadowingError::Parameter { .. })
-                ),
-                "got {error:?}"
-            );
-        }
-    }
-
-    /// `X = true && Y` is classified as disjunctive by its one-sided shape; without merging this
-    /// used to spawn an identical equation forever.
-    #[test]
-    fn test_one_sided_without_merging_terminates() {
-        let y: PbesExpression = PropositionalVariableInstantiation::new("Y", &[]).into();
-        let pbes = Pbes::new(
-            Mcrl2DataSpecification::default(),
-            Vec::new(),
-            vec![
-                PbesEquation::new(
-                    FixpointSymbol::Mu,
-                    PropositionalVariable::new("X", &[]),
-                    PbesExpression::and(&PbesExpression::true_constant(), &y),
-                ),
-                PbesEquation::new(
-                    FixpointSymbol::Mu,
-                    PropositionalVariable::new("Y", &[]),
-                    PbesExpression::false_constant(),
-                ),
-            ],
-            PropositionalVariableInstantiation::new("X", &[]),
-        );
-
-        let srf = pbes_to_srf(&pbes, false).unwrap();
-        assert_eq!(srf.equations.len(), 2);
     }
 
     /// `e(n+1) = e(n) && e(n)` is linear in size as a term graph, so splitting it must be too.

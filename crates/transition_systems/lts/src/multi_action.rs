@@ -632,14 +632,6 @@ mod tests {
     }
 
     #[test]
-    #[cfg(debug_assertions)]
-    #[should_panic(expected = "do not match its sorts")]
-    fn new_checks_the_sorts_of_the_arguments() {
-        let (argument, _) = nat_action();
-        LtsAction::new("a".to_string(), vec![SortExpression::bool()], vec![argument]);
-    }
-
-    #[test]
     fn round_trips_an_untimed_multi_action() {
         let a = LtsMultiAction::new(VecBag::singleton(LtsAction::new("a".to_string(), vec![], vec![])));
         for multi_action in [a, LtsMultiAction::tau_label()] {

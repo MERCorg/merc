@@ -23,12 +23,9 @@ use std::path::PathBuf;
 use std::process::Command;
 use std::rc::Rc;
 
-use merc_data::DataApplication;
 use merc_data::DataExpression;
-use merc_data::DataFunctionSymbol;
 use merc_data::DataVariable;
 use merc_data::Mcrl2DataSpecification;
-use merc_data::SortArrow;
 use merc_data::SortExpression;
 use merc_data::is_bool_literal;
 use merc_equations::EquationIndex;
@@ -136,6 +133,12 @@ fn pbes(equations: Vec<PbesEquation>, initial: &[DataExpression]) -> Pbes {
     )
 }
 
+/// The PBES that `text` describes.
+#[track_caller]
+fn parse(text: &str) -> Pbes {
+    Pbes::from_text(text).unwrap_or_else(|error| panic!("{text}\nis a valid PBES: {error}"))
+}
+
 /// A random PBES of [random_boolean_pbes] with up to three equations, named by [EQUATIONS], over
 /// the Boolean variables of [NAMES], lowered to terms. If `normalised`, the formulas have no `!` and
 /// `=>` outside of data expressions, and no quantifier that shadows a variable.
@@ -203,20 +206,9 @@ impl Instances {
     }
 }
 
-/// The complete data specification for the Boolean operations that [random_data] uses.
+/// The complete data specification for the Boolean operations of the generated PBESs.
 fn bool_data_specification() -> Mcrl2DataSpecification {
-    let a = DataExpression::from(variable(0));
-    let operations = DataExpression::equal(
-        &SortExpression::bool(),
-        &DataExpression::and(&a, &DataExpression::negation(&a)),
-        &DataExpression::or(&a, &a),
-    );
-    pbes(
-        vec![equation(FixpointSymbol::Nu, "X0", &[variable(0)], operations.into())],
-        &[DataExpression::bool_literal(true)],
-    )
-    .complete_data_specification()
-    .expect("The data specification of Booleans is complete")
+    parse("pbes nu X0(a: Bool) = val((a && !a) == (a || a)); init X0(true);").data_specification
 }
 
 /// A rewriter for [bool_data_specification]. Completing the data specification and building the
@@ -521,86 +513,47 @@ fn test_random_exploration_agrees_with_the_solution() {
     });
 }
 
-/// `exists a, b . a == b && X0(b, a)` and `forall a, b . !(a == b) || X0(b, a)` both become a
-/// quantifier over one variable, and with the conjunct or disjunct that fixes `b` as well, none
-/// is left.
+/// Both quantifiers become a quantifier over one variable, and with the conjunct or disjunct that
+/// fixes `b` as well, none is left.
 #[test]
 #[cfg_attr(miri, ignore)] // Too slow under miri.
 fn test_one_point_rule_eliminates_variables() {
     let inner = bool_rewriter();
     let mut context = inner.create_context();
     let mut rewriter = BoundRewriter::new(&inner, &mut context);
-    let bool_sort = SortExpression::bool();
-    let (a, b, c, d) = (variable(0), variable(1), variable(2), variable(3));
-    let data = |variable: &DataVariable| DataExpression::from(variable.clone());
-    let x = instantiation("X0", &[data(&b), data(&a)]);
-    let equal = DataExpression::equal(&bool_sort, &data(&a), &data(&b));
-    let fixed = DataExpression::and(&equal, &DataExpression::equal(&bool_sort, &data(&b), &data(&c)));
 
-    for (guard, remaining) in [(equal, 1), (fixed, 0)] {
-        let not_guard = PbesExpression::from(DataExpression::negation(&guard));
-        let variables = [a.clone(), b.clone()];
+    for (guard, remaining) in [("a == b", 1), ("a == b && b == c", 0)] {
         for formula in [
-            PbesExpression::exists(&variables, &PbesExpression::and(&guard.clone().into(), &x)),
-            PbesExpression::forall(&variables, &PbesExpression::or(&not_guard, &x)),
+            format!("exists a, b: Bool . val({guard}) && X0(b, a)"),
+            format!("forall a, b: Bool . val(!({guard})) || X0(b, a)"),
         ] {
-            let input = pbes(
-                vec![equation(FixpointSymbol::Nu, "X0", &[c.clone(), d.clone()], formula)],
-                &[DataExpression::bool_literal(true), DataExpression::bool_literal(false)],
-            );
+            let input = parse(&format!("pbes nu X0(c, d: Bool) = {formula}; init X0(true, false);"));
             let result = one_point_rule_rewrite(&input, &mut rewriter);
             assert_eq!(quantified_variables(&result), remaining, "for {input}\ninto {result}");
         }
     }
 }
 
-/// `exists a . a == b && X0(a) && (forall a . X0(a))` becomes `X0(b) && (forall a . X0(a))`: the
-/// value of the outer `a` is not used for the inner one.
+/// The value of the outer `a` is not used for the inner one, and a value that a quantifier in the
+/// body would capture is not used at all.
 #[test]
 #[cfg_attr(miri, ignore)] // Too slow under miri.
-fn test_one_point_rule_respects_shadowing() {
-    let (a, b) = (variable(0), variable(1));
-    let x = |variable: &DataVariable| instantiation("X0", &[variable.clone().into()]);
-    let inner = PbesExpression::forall(std::slice::from_ref(&a), &x(&a));
-    let guard = DataExpression::equal(&SortExpression::bool(), &a.clone().into(), &b.clone().into());
-    let body = PbesExpression::and(&PbesExpression::and(&guard.into(), &x(&a)), &inner);
-    let input = pbes(
-        vec![equation(
-            FixpointSymbol::Nu,
-            "X0",
-            std::slice::from_ref(&b),
-            PbesExpression::exists(std::slice::from_ref(&a), &body),
-        )],
-        &[DataExpression::bool_literal(true)],
-    );
+fn test_one_point_rule_respects_binders() {
     let rewriter = bool_rewriter();
-    let result = one_point_rule_rewrite(
-        &input,
-        &mut BoundRewriter::new(&rewriter, &mut rewriter.create_context()),
-    );
-    assert_eq!(result.equations[0].formula, PbesExpression::and(&x(&b), &inner));
-}
-
-/// `exists a . a == b && (forall b . X0(a, b))`: replacing `a` by `b` would capture it, so the
-/// quantifier stays.
-#[test]
-#[cfg_attr(miri, ignore)] // Too slow under miri.
-fn test_one_point_rule_avoids_capture() {
-    let (a, b, c) = (variable(0), variable(1), variable(2));
-    let data = |variable: &DataVariable| DataExpression::from(variable.clone());
-    let inner = PbesExpression::forall(std::slice::from_ref(&b), &instantiation("X0", &[data(&a), data(&b)]));
-    let guard = DataExpression::equal(&SortExpression::bool(), &data(&a), &data(&b));
-    let formula = PbesExpression::exists(std::slice::from_ref(&a), &PbesExpression::and(&guard.into(), &inner));
-    let input = pbes(
-        vec![equation(FixpointSymbol::Nu, "X0", &[b, c], formula.clone())],
-        &[DataExpression::bool_literal(true), DataExpression::bool_literal(true)],
-    );
-    let rewriter = bool_rewriter();
-    let result = one_point_rule_rewrite(
-        &input,
-        &mut BoundRewriter::new(&rewriter, &mut rewriter.create_context()),
-    );
-    assert_eq!(result.equations[0].formula, formula);
+    let mut context = rewriter.create_context();
+    let mut rewriter = BoundRewriter::new(&rewriter, &mut context);
+    let captured = "exists a: Bool . val(a == b) && (forall b: Bool . X0(a, b))";
+    for (formula, expected) in [
+        (
+            "exists a: Bool . (val(a == b) && X0(a, c)) && (forall a: Bool . X0(a, c))",
+            "X0(b, c) && (forall a: Bool . X0(a, c))",
+        ),
+        (captured, captured),
+    ] {
+        let input = |formula: &str| parse(&format!("pbes nu X0(b, c: Bool) = {formula}; init X0(true, true);"));
+        let result = one_point_rule_rewrite(&input(formula), &mut rewriter);
+        assert_eq!(result.equations, input(expected).equations, "for {formula}");
+    }
 }
 
 /// The conversions to (pre-)SRF keep the solution of the initial instantiation, also when the
@@ -669,38 +622,12 @@ fn test_random_srf_keeps_the_solution() {
     });
 }
 
-/// `X0 = X1 && X2(true)`, `X1 = X2(false)` and `X2(a) = val(a)`: `a` takes both values, the one
-/// through `X1`, which has no parameters, so constant elimination keeps it.
+/// The parameter `a` takes both values, the one through `X1`, which has no parameters, so constant
+/// elimination keeps it.
 #[test]
 #[cfg_attr(miri, ignore)] // Too slow under miri.
 fn test_parameter_reached_through_an_equation_without_parameters_is_not_constant() {
-    let a = variable(0);
-    let input = pbes(
-        vec![
-            equation(
-                FixpointSymbol::Nu,
-                "X0",
-                &[],
-                PbesExpression::and(
-                    &instantiation("X1", &[]),
-                    &instantiation("X2", &[DataExpression::bool_literal(true)]),
-                ),
-            ),
-            equation(
-                FixpointSymbol::Nu,
-                "X1",
-                &[],
-                instantiation("X2", &[DataExpression::bool_literal(false)]),
-            ),
-            equation(
-                FixpointSymbol::Nu,
-                "X2",
-                std::slice::from_ref(&a),
-                DataExpression::from(a.clone()).into(),
-            ),
-        ],
-        &[],
-    );
+    let input = parse("pbes nu X0 = X1 && X2(true); nu X1 = X2(false); nu X2(a: Bool) = val(a); init X0;");
 
     let inner = bool_rewriter();
     let mut context = inner.create_context();
@@ -711,72 +638,30 @@ fn test_parameter_reached_through_an_equation_without_parameters_is_not_constant
     assert!(!solution(&result, &mut rewriter));
 }
 
-/// `X0(b) = b => X1(b, b)` and `X1(c, d) = val(c) || X1(c, d)`: `d` only feeds itself.
+/// The parameter `d` only feeds itself.
 #[test]
 #[cfg_attr(miri, ignore)] // Too slow under miri.
 fn test_parameter_that_only_feeds_itself_is_removed() {
-    let (b, c, d) = (variable(1), variable(2), variable(3));
-    let data = |variable: &DataVariable| DataExpression::from(variable.clone());
-    let input = pbes(
-        vec![
-            equation(
-                FixpointSymbol::Nu,
-                "X0",
-                std::slice::from_ref(&b),
-                PbesExpression::imp(&data(&b).into(), &instantiation("X1", &[data(&b), data(&b)])),
-            ),
-            equation(
-                FixpointSymbol::Nu,
-                "X1",
-                &[c.clone(), d.clone()],
-                PbesExpression::or(&data(&c).into(), &instantiation("X1", &[data(&c), data(&d)])),
-            ),
-        ],
-        &[DataExpression::bool_literal(true)],
-    );
+    let input =
+        parse("pbes nu X0(b: Bool) = val(b) => X1(b, b); nu X1(c, d: Bool) = val(c) || X1(c, d); init X0(true);");
+    let expected = parse("pbes nu X0(b: Bool) = val(b) => X1(b); nu X1(c: Bool) = val(c) || X1(c); init X0(true);");
 
     let mut system = IndexedPbes::new(input).expect("The PBES is well formed");
     let removed = remove_unused_parameters(&mut system);
     assert!(removed[0].is_empty());
-    assert_eq!(removed[1], [d]);
-    let result = system.into_pbes();
-    assert_eq!(
-        result.equations[1].variable,
-        PropositionalVariable::new("X1", std::slice::from_ref(&c))
-    );
-    assert_eq!(
-        result.equations[0].formula,
-        PbesExpression::imp(&data(&b).into(), &instantiation("X1", &[data(&b)]))
-    );
+    assert_eq!(removed[1], [variable(3)]);
+    assert_eq!(system.into_pbes().equations, expected.equations);
 }
 
-/// `X0(b, c) = val(c) && (b && X0(b, !c))` with `X0(false, true)`: the instantiation is guarded
-/// by `b`, which is `false`, so it does not count, and both parameters are constant.
+/// The instantiation is guarded by `b`: if that is `false`, then it does not count, and both
+/// parameters are constant.
 #[test]
 #[cfg_attr(miri, ignore)] // Too slow under miri.
 fn test_instantiation_under_a_false_guard_is_ignored() {
-    let (b, c) = (variable(1), variable(2));
-    let data = |variable: &DataVariable| DataExpression::from(variable.clone());
-    let formula = PbesExpression::and(
-        &data(&c).into(),
-        &PbesExpression::and(
-            &data(&b).into(),
-            &instantiation("X0", &[data(&b), DataExpression::negation(&data(&c))]),
-        ),
-    );
     let system = |initial: bool| {
-        pbes(
-            vec![equation(
-                FixpointSymbol::Nu,
-                "X0",
-                &[b.clone(), c.clone()],
-                formula.clone(),
-            )],
-            &[
-                DataExpression::bool_literal(initial),
-                DataExpression::bool_literal(true),
-            ],
-        )
+        parse(&format!(
+            "pbes nu X0(b, c: Bool) = val(c) && (val(b) && X0(b, !c)); init X0({initial}, true);"
+        ))
     };
 
     let inner = bool_rewriter();
@@ -784,7 +669,7 @@ fn test_instantiation_under_a_false_guard_is_ignored() {
     let mut rewriter = BoundRewriter::new(&inner, &mut context);
     let (result, eliminated) = eliminate_constants(system(false), &mut rewriter);
     assert_eq!(eliminated, 2);
-    assert_eq!(result.initial_state, PropositionalVariableInstantiation::new("X0", &[]));
+    assert_eq!(result.initial_state.to_string(), "X0");
 
     // With `b` true the instantiation counts, and `!true` differs from `true`.
     let (_, eliminated) = eliminate_constants(system(true), &mut rewriter);
@@ -859,59 +744,33 @@ fn test_random_instantiated_global_variable_keeps_the_solution() {
     });
 }
 
-/// In `X0(a) = val(a) && (exists b . X0(b)) && X0(c)` with the global variables `a`, `b` and `c`, only
-/// `c` is free: the parameter and the quantified variable shadow the other two.
+/// Only the global variable `c` is free: the parameter and the quantified variable shadow the other
+/// two.
 #[test]
 #[cfg_attr(miri, ignore)] // Too slow under miri.
 fn test_parameter_shadows_global_variable() {
-    let (a, b, c) = (variable(0), variable(1), variable(2));
-    let x = |argument: DataExpression| instantiation("X0", &[argument]);
-    let formula = |c: DataExpression| {
-        let quantified = PbesExpression::exists(std::slice::from_ref(&b), &x(b.clone().into()));
-        let data = PbesExpression::from(DataExpression::from(a.clone()));
-        PbesExpression::and(&PbesExpression::and(&data, &quantified), &x(c))
+    let input = |argument: &str| {
+        parse(&format!(
+            "
+            glob a, b, c: Bool;
+            pbes nu X0(a: Bool) = val(a) && (exists b: Bool . X0(b)) && X0({argument});
+            init X0(true);
+            "
+        ))
     };
-    let value = DataExpression::bool_literal(true);
-    let mut input = pbes(
-        vec![equation(
-            FixpointSymbol::Nu,
-            "X0",
-            std::slice::from_ref(&a),
-            formula(c.clone().into()),
-        )],
-        std::slice::from_ref(&value),
-    );
-    input.global_variables = vec![a.clone(), b.clone(), c.clone()];
-
-    let mut system = IndexedPbes::new(input).expect("The PBES is well formed");
-    instantiate_global_variables(&mut system, |_| Some(value.clone())).expect("Bool has a value");
-    assert_eq!(system.into_pbes().equations[0].formula, formula(value));
+    let mut system = IndexedPbes::new(input("c")).expect("The PBES is well formed");
+    instantiate_global_variables(&mut system, |_| Some(DataExpression::bool_literal(true))).expect("Bool has a value");
+    assert_eq!(system.into_pbes().equations, input("true").equations);
 }
 
-/// `X0(b, c) = X1(b) && (X1(c) && X0(c, b))` and `X1(d) = val(d)`: the closure sees every parameter
-/// once, in order, however often its equation is instantiated, and the parameters that it rejects
-/// disappear from the declarations and from all instantiations.
+/// The closure sees every parameter once, in order, however often its equation is instantiated, and
+/// the parameters that it rejects disappear from the declarations and from all instantiations.
 #[test]
 #[cfg_attr(miri, ignore)] // Too slow under miri.
 fn test_retain_parameters_presents_every_parameter_once() {
     let (b, c, d) = (variable(1), variable(2), variable(3));
-    let data = |variable: &DataVariable| DataExpression::from(variable.clone());
-    let x1 = |variable: &DataVariable| instantiation("X1", &[data(variable)]);
-    let input = pbes(
-        vec![
-            equation(
-                FixpointSymbol::Nu,
-                "X0",
-                &[b.clone(), c.clone()],
-                PbesExpression::and(
-                    &x1(&b),
-                    &PbesExpression::and(&x1(&c), &instantiation("X0", &[data(&c), data(&b)])),
-                ),
-            ),
-            equation(FixpointSymbol::Nu, "X1", std::slice::from_ref(&d), data(&d).into()),
-        ],
-        &[DataExpression::bool_literal(true), DataExpression::bool_literal(false)],
-    );
+    let input =
+        parse("pbes nu X0(b, c: Bool) = X1(b) && (X1(c) && X0(c, b)); nu X1(d: Bool) = val(d); init X0(true, false);");
 
     let mut seen = Vec::new();
     let mut system = IndexedPbes::new(input).expect("The PBES is well formed");
@@ -929,95 +788,59 @@ fn test_retain_parameters_presents_every_parameter_once() {
     );
 
     assert_eq!(system.parameters(EquationIndex::new(0)), std::slice::from_ref(&c));
+    // Without its declaration `b` is free, which the syntax cannot express without a global variable.
+    let expected = parse(
+        "
+        glob b: Bool;
+        pbes nu X0(c: Bool) = X1(b) && (X1(c) && X0(b)); nu X1(d: Bool) = val(d);
+        init X0(false);
+        ",
+    );
     let result = system.into_pbes();
-    assert_eq!(
-        result.equations[0].variable,
-        PropositionalVariable::new("X0", std::slice::from_ref(&c))
-    );
-    assert_eq!(
-        result.equations[0].formula,
-        PbesExpression::and(
-            &x1(&b),
-            &PbesExpression::and(&x1(&c), &instantiation("X0", &[data(&b)]))
-        )
-    );
-    assert_eq!(
-        result.initial_state,
-        PropositionalVariableInstantiation::new("X0", &[DataExpression::bool_literal(false)])
-    );
+    assert_eq!(result.equations, expected.equations);
+    assert_eq!(result.initial_state, expected.initial_state);
 }
 
-/// `X0(h) = val(h(true))` for a function `h: Bool -> Bool`: `h` only occurs as the head of an
-/// application, which is an occurrence, so it is used.
+/// The parameter `h` only occurs as the head of an application, which is an occurrence, so it is
+/// used.
 #[test]
 #[cfg_attr(miri, ignore)] // Too slow under miri.
 fn test_applied_parameter_is_used() {
-    let arrow = SortArrow::new(&[SortExpression::bool()], &SortExpression::bool());
-    let h = DataVariable::with_sort("h", SortExpression::from(arrow).copy());
-    let applied: DataExpression =
-        DataApplication::with_args(&DataExpression::from(h.clone()), &[DataExpression::bool_literal(true)]).into();
-    let input = pbes(
-        vec![equation(
-            FixpointSymbol::Nu,
-            "X0",
-            std::slice::from_ref(&h),
-            applied.into(),
-        )],
-        &[DataFunctionSymbol::new("f").into()],
-    );
+    let input = parse("map f: Bool -> Bool; pbes nu X0(h: Bool -> Bool) = val(h(true)); init X0(f);");
     let (_, removed) = remove_unused(input);
     assert_eq!(removed, 0);
 }
 
-/// `glob a, b: Bool; X0(c) = (val(c) || true) && X0(c)` with `X0(a)`: `b` occurs nowhere and is
-/// removed, `a` occurs in the initial instantiation, and instantiating it replaces it there. The
-/// solution is true for every `a`.
+/// The global variable `b` occurs nowhere and is removed, `a` occurs in the initial instantiation,
+/// and instantiating it replaces it there.
 #[test]
 #[cfg_attr(miri, ignore)] // Too slow under miri.
 fn test_global_variables_are_removed_and_instantiated() {
-    let (a, b, c) = (variable(0), variable(1), variable(2));
-    let observed = DataExpression::or(&c.clone().into(), &DataExpression::bool_literal(true));
-    let formula = PbesExpression::and(&observed.into(), &instantiation("X0", &[c.clone().into()]));
-    let mut input = pbes(
-        vec![equation(FixpointSymbol::Nu, "X0", std::slice::from_ref(&c), formula)],
-        &[a.clone().into()],
-    );
-    input.global_variables = vec![a.clone(), b.clone()];
+    let input = parse("glob a, b: Bool; pbes nu X0(c: Bool) = val(c || true) && X0(c); init X0(a);");
     let mut system = IndexedPbes::new(input).expect("The PBES is well formed");
 
-    assert_eq!(remove_unused_global_variables(&mut system), [b]);
+    assert_eq!(remove_unused_global_variables(&mut system), [variable(1)]);
     let assignments = instantiate_global_variables(&mut system, |_| Some(DataExpression::bool_literal(false)))
         .expect("Bool has a value");
-    assert_eq!(assignments.variables(), [a]);
+    assert_eq!(assignments.variables(), [variable(0)]);
     assert_eq!(assignments.values(), [DataExpression::bool_literal(false)]);
     let result = system.into_pbes();
     assert!(result.global_variables.is_empty());
-    assert_eq!(
-        result.initial_state,
-        PropositionalVariableInstantiation::new("X0", &[DataExpression::bool_literal(false)])
-    );
+    assert_eq!(result.initial_state.to_string(), "X0(false)");
 }
 
-/// `X0(b) = (forall b. val(b)) && val(b)`, in which the two `val(b)` are one shared term: a
-/// result of `f` is reused only for the same bound variables, so replacing the free `b` leaves
-/// the bound one.
+/// The two `val(b)` are one shared term: a result of `f` is reused only for the same bound
+/// variables, so replacing the free `b` leaves the bound one.
 #[test]
 #[cfg_attr(miri, ignore)] // Too slow under miri.
 fn test_map_data_distinguishes_bound_variables_of_shared_subformulas() {
+    let input = |free: &str| {
+        parse(&format!(
+            "pbes nu X0(b: Bool) = (forall b: Bool . val(b)) && val({free}); init X0(true);"
+        ))
+    };
     let b = variable(1);
-    let observed = PbesExpression::from(DataExpression::from(b.clone()));
-    let quantified = PbesExpression::forall(std::slice::from_ref(&b), &observed);
-    let input = pbes(
-        vec![equation(
-            FixpointSymbol::Nu,
-            "X0",
-            std::slice::from_ref(&b),
-            PbesExpression::and(&quantified, &observed),
-        )],
-        &[DataExpression::bool_literal(true)],
-    );
-
-    let mut system = IndexedPbes::new(input).expect("The PBES is well formed");
+    let mut system = IndexedPbes::new(input("b")).expect("The PBES is well formed");
     system.map_data(EquationIndex::new(0), &mut |bound, expression| {
         if *expression == DataExpression::from(b.clone()) && !bound.contains(&b) {
             DataExpression::bool_literal(false)
@@ -1026,28 +849,181 @@ fn test_map_data_distinguishes_bound_variables_of_shared_subformulas() {
         }
     });
 
-    assert_eq!(
-        system.into_pbes().equations[0].formula,
-        PbesExpression::and(&quantified, &DataExpression::bool_literal(false).into())
-    );
+    assert_eq!(system.into_pbes().equations, input("false").equations);
 }
 
-/// Undeclared variables and wrong numbers of arguments are reported.
+/// Undeclared variables, wrong numbers of arguments and duplicate equations are reported. The type
+/// checker rejects them as well, so they are made from a PBES that is well formed.
 #[test]
 #[cfg_attr(miri, ignore)] // Too slow under miri.
 fn test_ill_formed_pbes_is_rejected() {
-    let a = variable(0);
-    let declared = |formula: PbesExpression, initial: &[DataExpression]| {
-        IndexedPbes::new(pbes(
-            vec![equation(FixpointSymbol::Nu, "X0", std::slice::from_ref(&a), formula)],
-            initial,
-        ))
+    let well_formed = parse("pbes nu X0(a: Bool) = X0(true); init X0(true);");
+    let is_accepted = |change: &dyn Fn(&mut Pbes)| {
+        let mut input = well_formed.clone();
+        change(&mut input);
+        IndexedPbes::new(input).is_ok()
     };
-    let t = DataExpression::bool_literal(true);
-    assert!(declared(instantiation("X0", std::slice::from_ref(&t)), std::slice::from_ref(&t)).is_ok());
-    assert!(declared(instantiation("Y", &[]), std::slice::from_ref(&t)).is_err());
-    assert!(declared(instantiation("X0", &[]), std::slice::from_ref(&t)).is_err());
-    assert!(declared(instantiation("X0", std::slice::from_ref(&t)), &[]).is_err());
+    let without_arguments = |name: &str| PropositionalVariableInstantiation::new(name, &[]);
+
+    assert!(is_accepted(&|_| {}));
+    assert!(!is_accepted(&|input| {
+        input.equations[0].formula = without_arguments("Y").into();
+    }));
+    assert!(!is_accepted(&|input| {
+        input.equations[0].formula = without_arguments("X0").into();
+    }));
+    assert!(!is_accepted(&|input| input.initial_state = without_arguments("X0")));
+    assert!(!is_accepted(&|input| input.equations.push(input.equations[0].clone())));
+}
+
+/// A PBES with the equation `X = formula` and equations for the variables that the quantifier tests
+/// instantiate. The first one has no parameters, and `b` is an unknown constant.
+#[track_caller]
+fn with_formula(formula: &str) -> Pbes {
+    parse(&format!(
+        "
+        map b: Bool;
+        pbes nu X = {formula};
+             nu U = true;
+             nu Y(n: Nat) = true;
+             nu Z(n: Nat) = true;
+             nu W(n, m: Nat) = true;
+        init X;
+        "
+    ))
+}
+
+/// Operands that do not use the variables of a quantifier move out of it, and it is distributed over
+/// the connective that its dual does not guard.
+#[test_case("exists n: Nat . U && Y(n)", "U && exists n: Nat . Y(n)" ; "operand moves out of exists")]
+#[test_case("forall n: Nat . U || Y(n)", "U || forall n: Nat . Y(n)" ; "operand moves out of forall")]
+#[test_case("exists n, m: Nat . Y(n) || Z(m)", "(exists n: Nat . Y(n)) || (exists m: Nat . Z(m))" ; "exists distributes")]
+#[test_case("forall n: Nat . Y(n) && Z(n)", "(forall n: Nat . Y(n)) && (forall n: Nat . Z(n))" ; "forall distributes")]
+#[test_case("exists n: Nat . Y(n) && Z(n)", "exists n: Nat . Y(n) && Z(n)" ; "operands that share a variable stay together")]
+#[test_case("exists n: Nat . exists m: Nat . Y(n) && W(n, m)", "exists n, m: Nat . Y(n) && W(n, m)" ; "nested quantifiers are merged")]
+#[test_case("forall m: Nat . forall m, n: Nat . W(m, n)", "forall m, n: Nat . W(m, n)" ; "variable that is bound again is dropped")]
+#[test_case("exists n: Nat . forall m: Nat . W(n, m)", "exists n: Nat . forall m: Nat . W(n, m)" ; "alternating quantifiers stay")]
+#[test_case(
+    "exists n: Nat . Y(n) && (exists m: Nat . Z(n) && Z(m))",
+    "(exists m: Nat . Z(m)) && (exists n: Nat . Y(n) && Z(n))" ;
+    "operand moves out of every quantifier"
+)]
+#[test_case(
+    "exists n: Nat . forall m: Nat . Y(n) || Z(n)",
+    "(exists n: Nat . Y(n)) || (exists n: Nat . Z(n))" ;
+    "distributes after removing a quantifier"
+)]
+#[cfg_attr(miri, ignore)] // Too slow under miri.
+fn test_quantifiers_inside(formula: &str, expected: &str) {
+    assert_eq!(
+        quantifiers_inside(&with_formula(formula)).equations,
+        with_formula(expected).equations
+    );
+}
+
+/// Variables that do not occur are removed from a quantifier, also when its body is not a constant.
+#[test_case("exists n, m: Nat . Y(n)", "exists n: Nat . Y(n)" ; "one variable is unused")]
+#[test_case("forall m: Nat . U", "U" ; "every variable is unused")]
+#[test_case("exists n: Nat . val(b) && U", "val(b) && U" ; "body is closed")]
+#[cfg_attr(miri, ignore)] // Too slow under miri.
+fn test_simplify_removes_unused_variables(formula: &str, expected: &str) {
+    assert_eq!(
+        simplify_pbes(&with_formula(formula)).equations,
+        with_formula(expected).equations
+    );
+}
+
+/// The first formula is in SRF, and the second needs a new equation for the conjunction.
+#[test]
+#[cfg_attr(miri, ignore)] // Too slow under miri.
+fn test_is_srf() {
+    for (formula, expected) in [("X(b) || X(!b)", true), ("X(b) || (X(true) && X(false))", false)] {
+        let pbes = parse(&format!("pbes nu X(b: Bool) = {formula}; init X(true);"));
+        assert_eq!(is_srf(&pbes).unwrap(), expected, "for {formula}");
+    }
+}
+
+/// With merging, the other clauses only apply if the simple clauses do not decide the formula. A
+/// quantifier without propositional variables is a simple clause as well, see
+/// <https://github.com/mCRL2org/mCRL2/issues/1913>.
+#[test_case(
+    "(val(b) || X(b)) || (forall c: Bool . val(c))",
+    "((val(b) && X_true0) || ((forall c: Bool . val(c)) && X_true0)) || (!(val(b) || (forall c: Bool . val(c))) && X(b))",
+    "((val(b) && X_true0) || X(b)) || ((forall c: Bool . val(c)) && X_true0)" ;
+    "disjunction"
+)]
+#[test_case(
+    "(val(b) && X(b)) && (exists c: Bool . val(c))",
+    "((val(b) || X_false0) && ((exists c: Bool . val(c)) || X_false0)) && ((!val(b) || !(exists c: Bool . val(c))) || X(b))",
+    "((val(b) || X_false0) && X(b)) && ((exists c: Bool . val(c)) || X_false0)" ;
+    "conjunction"
+)]
+#[cfg_attr(miri, ignore)] // Too slow under miri.
+fn test_simple_clauses_strengthen_the_other_clauses(formula: &str, merged: &str, separate: &str) {
+    let input = parse(&format!("pbes nu X(b: Bool) = {formula}; init X(true);"));
+    for (merge, expected) in [(true, merged), (false, separate)] {
+        let result = pbes_to_srf(&input, merge).unwrap().to_pbes();
+        assert_eq!(result.equations[0].formula.to_string(), expected, "merging: {merge}");
+        assert_eq!(
+            result.equations.len(),
+            3,
+            "only the equations of true and false are added"
+        );
+    }
+}
+
+/// The first part of the example from A. Stramaglia, J.J.A. Keiren, M. Laveaux and
+/// T.A.C. Willemse, "Efficient Evidence Generation for Modal mu-Calculus Model Checking",
+/// TACAS 2025: in pre-SRF the counter-example variables stay in the conditions.
+#[test]
+#[cfg_attr(miri, ignore)] // Too slow under miri.
+fn test_pre_srf_of_the_example_of_stramaglia() {
+    let input = parse(
+        "
+        pbes mu X(s: Nat) =
+               (exists n: Nat . val(s == 1) && val(0 < n && n < 3)
+                 && (X(s + n) || Zneg_0_(s, s + n)) && Zpos_0_(s, s + n))
+               || Y(s);
+             nu Y(s: Nat) = val(s == 3) && (Y(s) || Zneg_1_(s, s)) && Zpos_1_(s, s);
+             nu Zpos_0_(s, s1: Nat) = true;
+             nu Zpos_1_(s, s1: Nat) = true;
+             mu Zneg_0_(s, s1: Nat) = false;
+             mu Zneg_1_(s, s1: Nat) = false;
+        init X(0);
+        ",
+    );
+    let pre_srf = pbes_to_pre_srf(&input, true).unwrap();
+    let x = pre_srf.equations().next().expect("X is the first equation");
+    assert_eq!(x.variable().name().value(), "X");
+    assert_eq!(x.summands().len(), 3);
+}
+
+/// Moving the guard `!val(b)` under the existential would capture it, so the PBES is rejected
+/// instead.
+#[test]
+#[cfg_attr(miri, ignore)] // Too slow under miri.
+fn test_srf_rejects_a_quantifier_that_shadows_a_parameter() {
+    let input = parse("pbes nu X(b: Bool) = val(b) || exists b: Bool . Y(b); nu Y(b: Bool) = val(b); init X(false);");
+    for merge in [false, true] {
+        let error = pbes_to_srf(&input, merge).err().expect("the shadowing is rejected");
+        assert!(
+            matches!(
+                error.downcast_ref::<PbesShadowingError>(),
+                Some(PbesShadowingError::Parameter { .. })
+            ),
+            "got {error:?}"
+        );
+    }
+}
+
+/// `true && Y` is disjunctive by its one-sided shape, and it needs no equation of its own, so the
+/// conversion without merging terminates.
+#[test]
+#[cfg_attr(miri, ignore)] // Too slow under miri.
+fn test_srf_of_a_one_sided_formula_terminates() {
+    let input = parse("pbes mu X = true && Y; mu Y = false; init X;");
+    let result = pbes_to_srf(&input, false).unwrap().to_pbes();
+    assert_eq!(result.equations.len(), 4, "X, Y, and the equations of true and false");
 }
 
 /// The file at `path`, relative to the repository root.

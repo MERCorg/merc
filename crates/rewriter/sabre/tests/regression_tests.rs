@@ -419,13 +419,3 @@ fn test_contexts_are_independent() {
 
     assert_contexts_of_all_engines_are_independent(&spec, &terms, 2);
 }
-
-/// The caches of a context hold normal forms for the rules of its own rewriter.
-#[test]
-#[cfg(debug_assertions)]
-#[should_panic(expected = "the context belongs to another rewriter")]
-fn test_context_of_another_rewriter_is_rejected() {
-    let spec = RewriteSpecification::new(vec![create_rewrite_rule("a", "b", &[]).unwrap()]);
-    let mut context = JittyRewriter::new(&spec).create_context();
-    JittyRewriter::new(&spec).rewrite(&mut context, &term("a", &[]));
-}

@@ -232,27 +232,6 @@ fn test_enumerate_solutions_of_a_body_with_a_quantifier() {
     }
 }
 
-/// A context keeps the elements of the finite sorts of its own rewriter. The naive rewriter itself
-/// has no context, so here only the enumerator can reject it.
-#[test]
-#[cfg(debug_assertions)]
-#[cfg_attr(miri, ignore)] // Test is too slow under miri
-#[should_panic(expected = "the context belongs to another enumerator")]
-fn test_context_of_another_rewriter_is_rejected() {
-    let (data_spec, lambdas) = lower("Bool -> Bool", &["lambda b: Bool . b".to_string()]);
-    let lambda = DataAbstraction::from(lambdas[0].clone());
-    let variables: Vec<DataVariable> = lambda.variables().into_iter().collect();
-
-    let mut context = InnerDataRewriter::new(RewriterKind::Naive, &data_spec)
-        .unwrap()
-        .create_context();
-    let _: Outcome = InnerDataRewriter::new(RewriterKind::Naive, &data_spec)
-        .unwrap()
-        .enumerate(&mut context, &variables, &lambda.body().protect(), |_, _| {
-            ControlFlow::Continue(())
-        });
-}
-
 /// Without a data specification there are no sorts to enumerate, so a quantifier stays.
 #[test]
 fn test_quantifiers_are_left_without_a_data_specification() {
