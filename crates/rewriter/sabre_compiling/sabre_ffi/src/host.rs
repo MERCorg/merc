@@ -1,18 +1,13 @@
 use std::ffi::c_void;
 use std::mem::ManuallyDrop;
 use std::ptr::NonNull;
-use std::ptr::slice_from_raw_parts_mut;
 
 use merc_aterm::ATermIndex;
 use merc_aterm::ATermRef;
-use merc_aterm::Symb;
-use merc_aterm::SymbolRef;
 use merc_aterm::Term;
-use merc_aterm::storage::SharedTerm;
 use merc_data::DataApplication;
 use merc_data::DataExpression;
 use merc_data::DataExpressionRef;
-use merc_unsafety::SliceDst;
 use merc_unsafety::StablePointer;
 
 use crate::DataExpressionFFI;
@@ -26,17 +21,11 @@ use crate::SabreRewriteVTable;
 /// `node` must be the address of a live `SharedTerm` owned by the global term
 /// pool. The returned index is a non-owning view: it must not outlive the node.
 unsafe fn node_to_index(node: *const c_void) -> ATermIndex {
-    unsafe {
-        // `SharedTerm` is a slice DST, so its pointer is wide. Recover the
-        // slice length from the symbol header stored inline at offset 0,
-        // reading it by reference so the symbol's debug reference counter is
-        // untouched (equivalent to what `Erasable::unerase` does).
-        let symbol: &SymbolRef<'static> = &*(node as *const SymbolRef<'static>);
-        let len = symbol.arity();
+    let node = NonNull::new(node.cast_mut()).expect("a node address is not null");
 
-        let slice = NonNull::new_unchecked(slice_from_raw_parts_mut(node as *mut (), len));
-        StablePointer::from_ptr(<SharedTerm as SliceDst>::retype(slice))
-    }
+    // SAFETY: the caller guarantees that `node` is the address of a `SharedTerm` that outlives the
+    // index, which is what erasing a pointer to that term gives.
+    unsafe { StablePointer::from_erased(node.cast()) }
 }
 
 /// Returns the shared term node address backing a term reference.
