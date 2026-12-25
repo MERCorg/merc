@@ -19,4 +19,6 @@ pub use variable_resolution::Scope;
 #[cfg(feature = "internal")]
 pub use variable_resolution::resolve_in_data_expr;
 #[cfg(feature = "internal")]
+pub use variable_resolution::resolve_in_embedded_expr;
+#[cfg(feature = "internal")]
 pub use variable_resolution::resolve_in_prop_var_inst;
