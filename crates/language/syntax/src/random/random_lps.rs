@@ -10,7 +10,6 @@ use crate::Assignment;
 use crate::CommExpr;
 use crate::DataExpr;
 use crate::DataExprBinaryOp;
-use crate::DataExprKind;
 use crate::IdDecl;
 use crate::MultiActionLabel;
 use crate::ProcDecl;
@@ -63,22 +62,14 @@ pub fn random_lps<R: Rng>(
         for act in &action_names {
             if rng.random_bool(transition_prob) {
                 let to = rng.random_range(0..num_states);
-                let condition = DataExprKind::Binary {
-                    op: DataExprBinaryOp::Equal,
-                    lhs: Box::new(DataExprKind::Id("s".to_string()).into()),
-                    rhs: Box::new(DataExprKind::Number(from.to_string()).into()),
-                }
-                .into();
+                let condition = DataExpr::binary(DataExprBinaryOp::Equal, DataExpr::id("s"), DataExpr::number(from));
                 let seq = ProcessExprKind::Binary {
                     op: ProcExprBinaryOp::Sequence,
                     lhs: Box::new(ProcessExprKind::Action(act.clone().into(), Vec::new()).into()),
                     rhs: Box::new(
                         ProcessExprKind::Id(
                             "P".to_string().into(),
-                            vec![Assignment::new(
-                                "s".to_string(),
-                                DataExprKind::Number(to.to_string()).into(),
-                            )],
+                            vec![Assignment::new("s".to_string(), DataExpr::number(to))],
                         )
                         .into(),
                     ),
@@ -123,10 +114,7 @@ pub fn random_lps<R: Rng>(
     let init_state = rng.random_range(0..num_states);
     let init = ProcessExprKind::Id(
         "P".to_string().into(),
-        vec![Assignment::new(
-            "s".to_string(),
-            DataExprKind::Number(init_state.to_string()).into(),
-        )],
+        vec![Assignment::new("s".to_string(), DataExpr::number(init_state))],
     )
     .into();
 

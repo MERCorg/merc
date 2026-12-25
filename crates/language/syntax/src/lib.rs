@@ -5,6 +5,7 @@ mod condition_marker;
 #[cfg(feature = "counter-example")]
 mod counterexample_formula;
 mod fresh_state_var;
+pub mod function_names;
 pub mod imports;
 mod parse;
 mod random;
@@ -44,6 +45,8 @@ pub use random::random_lps::random_lps;
 pub use random::random_lps::random_process_specification;
 pub use random::random_pbes::random_pbes;
 pub use random::random_pres::random_pres;
+pub use random::random_standard_expression::StandardExpressionConfig;
+pub use random::random_standard_expression::random_standard_expression;
 pub use span_offset::OffsetSpans;
 pub use spanned::Spanned;
 pub use spanned::TakeRecursiveChildren;

@@ -17,12 +17,20 @@ use merc_lowering::try_raise_data_expression;
 use merc_sabre::InnerRewriter;
 use merc_sabre::JittyRewriter;
 use merc_sabre::RewriteSpecification;
+use merc_syntax::ComplexSort;
 use merc_syntax::DataExpr;
 use merc_syntax::DataExprKind;
+use merc_syntax::IdDecl;
+use merc_syntax::Sort;
+use merc_syntax::SortExpression;
+use merc_syntax::SortExpressionKind;
 use merc_syntax::SourceMap;
+use merc_syntax::StandardExpressionConfig;
 use merc_syntax::UntypedDataSpecification;
+use merc_syntax::random_standard_expression;
 use merc_typecheck::DataSpecification;
 use merc_typecheck::NumberEncoding;
+use merc_utilities::Span;
 use merc_utilities::random_test;
 use rand::Rng;
 use rand::RngExt;
@@ -101,263 +109,63 @@ const UNSUPPORTED: [&str; 6] = [
 /// Both number encodings.
 const ENCODINGS: [NumberEncoding; 2] = [NumberEncoding::Binary, NumberEncoding::MachineWord];
 
-/// The sorts of the generated expressions.
-#[derive(Clone, Copy, Debug, PartialEq)]
-enum Kind {
-    Bool,
-    Pos,
-    Nat,
-    Int,
-    Real,
-    FSet,
-    FBag,
-    Set,
-    Bag,
+/// The free variables of the generated expressions.
+const VARIABLES: [(&str, Sort); 5] = [
+    ("p", Sort::Pos),
+    ("n", Sort::Nat),
+    ("i", Sort::Int),
+    ("x", Sort::Real),
+    ("b", Sort::Bool),
+];
+
+/// The basic sorts, whose normal forms are compared by value.
+const BASIC_SORTS: [Sort; 5] = [Sort::Bool, Sort::Pos, Sort::Nat, Sort::Int, Sort::Real];
+
+/// A random expression of sort `sort` over [VARIABLES].
+fn random_expression<R: Rng>(rng: &mut R, sort: &SortExpression, encoding: NumberEncoding) -> DataExpr {
+    let variables = VARIABLES.map(|(name, sort)| {
+        IdDecl::new(
+            name.to_string(),
+            SortExpressionKind::Simple(sort).into(),
+            Span::default(),
+        )
+    });
+    let config = StandardExpressionConfig {
+        depth: 3,
+        large_numbers: encoding == NumberEncoding::MachineWord,
+    };
+    random_standard_expression(rng, sort, &variables, &config)
 }
 
-impl Kind {
-    /// The sort as specification text; the containers hold natural numbers.
-    fn sort(self) -> &'static str {
-        match self {
-            Kind::Bool => "Bool",
-            Kind::Pos => "Pos",
-            Kind::Nat => "Nat",
-            Kind::Int => "Int",
-            Kind::Real => "Real",
-            Kind::FSet => "FSet(Nat)",
-            Kind::FBag => "FBag(Nat)",
-            Kind::Set => "Set(Nat)",
-            Kind::Bag => "Bag(Nat)",
-        }
-    }
+/// The names of [VARIABLES], as the arguments of a function over them.
+fn variable_names() -> String {
+    VARIABLES.map(|(name, _)| name).join(", ")
 }
 
-/// The free variables of the generated expressions: `p: Pos`, `n: Nat`, `i: Int`, `x: Real` and
-/// `b: Bool`, in this order.
-const PARAMETERS: &str = "Pos # Nat # Int # Real # Bool";
-
-/// The number of levels of operators of the generated expressions.
-const DEPTH: usize = 3;
-
-/// A generator of random well-typed expressions over the free variables of [PARAMETERS].
-struct Generator {
-    /// Whether numbers may be large, beyond one or two machine words. The binary encoding does
-    /// arithmetic one bit at a time, so it gets small numbers only.
-    large: bool,
-    /// The variable of sort `Nat`: `n`, or `y` in the body of a comprehension that binds `y`.
-    nat: &'static str,
+/// The sort of a function from [VARIABLES] to `sort`.
+fn function_sort(sort: &SortExpression) -> String {
+    format!("{} -> {sort}", VARIABLES.map(|(_, sort)| sort.name()).join(" # "))
 }
 
-impl Generator {
-    /// A positive numeral: small, or near a power of `2^64` when large numbers are allowed.
-    fn positive<R: Rng>(&self, rng: &mut R) -> String {
-        if self.large && rng.random_bool(0.4) {
-            let base = ["18446744073709551616", "340282366920938463463374607431768211456"]
-                .choose(rng)
-                .expect("not empty");
-            let offset: i64 = rng.random_range(-2..=2);
-            return num_text_add(base, offset);
-        }
-        rng.random_range(1..=20u32).to_string()
-    }
-
-    /// A random expression of sort `kind`, of at most `depth` levels of operators.
-    fn expression<R: Rng>(&self, rng: &mut R, kind: Kind, depth: usize) -> String {
-        if depth == 0 {
-            return self.leaf(rng, kind);
-        }
-        // The time to type check an operation on containers is exponential in the number of elements
-        // of its operands and of overloaded names around it, so its operands are literals of at most
-        // two elements, and it only occurs directly below the root.
-        let is_container = |kind: Kind| matches!(kind, Kind::Set | Kind::Bag);
-        let d = if is_container(kind) {
-            (depth - 1).min(1)
-        } else {
-            depth - 1
-        };
-        let e = |operand: Kind, rng: &mut R| {
-            let depth = match (is_container(kind), is_container(operand)) {
-                (true, true) => 0,
-                (false, true) if depth < DEPTH => 0,
-                (false, true) => 1,
-                _ => d,
-            };
-            self.expression(rng, operand, depth)
-        };
-        let choice = rng.random_range(0..12u32);
-        match kind {
-            Kind::Bool => match choice {
-                0 => format!("!{}", e(Kind::Bool, rng)),
-                1 => format!("({} && {})", e(Kind::Bool, rng), e(Kind::Bool, rng)),
-                2 => format!("({} || {})", e(Kind::Bool, rng), e(Kind::Bool, rng)),
-                3 => format!("({} < {})", e(Kind::Nat, rng), e(Kind::Nat, rng)),
-                4 => format!("({} <= {})", e(Kind::Int, rng), e(Kind::Int, rng)),
-                5 => format!("({} < {})", e(Kind::Real, rng), e(Kind::Real, rng)),
-                6 => format!("({} == {})", e(Kind::Pos, rng), e(Kind::Pos, rng)),
-                7 => format!("({} in {})", e(Kind::Nat, rng), e(Kind::Set, rng)),
-                8 => format!("({} in {})", e(Kind::Nat, rng), e(Kind::FSet, rng)),
-                9 => format!("({} in {})", e(Kind::Nat, rng), e(Kind::Bag, rng)),
-                _ => self.leaf(rng, kind),
-            },
-            Kind::Pos => match choice {
-                0 => format!("({} + {})", e(Kind::Pos, rng), e(Kind::Pos, rng)),
-                1 => format!("({} * {})", e(Kind::Pos, rng), e(Kind::Pos, rng)),
-                2 => format!("max({}, {})", e(Kind::Pos, rng), e(Kind::Pos, rng)),
-                3 => format!("min({}, {})", e(Kind::Pos, rng), e(Kind::Pos, rng)),
-                4 => format!("succ({})", e(Kind::Nat, rng)),
-                5 => format!(
-                    "if({}, {}, {})",
-                    e(Kind::Bool, rng),
-                    e(Kind::Pos, rng),
-                    e(Kind::Pos, rng)
-                ),
-                6 => format!("({} + {})", e(Kind::Pos, rng), e(Kind::Nat, rng)),
-                _ => self.leaf(rng, kind),
-            },
-            Kind::Nat => match choice {
-                0 => format!("({} + {})", e(Kind::Nat, rng), e(Kind::Nat, rng)),
-                1 => format!("({} * {})", e(Kind::Nat, rng), e(Kind::Nat, rng)),
-                2 => format!("({} div {})", e(Kind::Nat, rng), e(Kind::Pos, rng)),
-                3 => format!("({} mod {})", e(Kind::Nat, rng), e(Kind::Pos, rng)),
-                4 => format!("max({}, {})", e(Kind::Nat, rng), e(Kind::Nat, rng)),
-                5 => format!("pred({})", e(Kind::Pos, rng)),
-                6 => format!("exp({}, {})", e(Kind::Nat, rng), rng.random_range(0..=3u32)),
-                7 => format!("abs({})", e(Kind::Int, rng)),
-                8 if self.large => format!("sqrt({})", e(Kind::Nat, rng)),
-                8 => format!("min({}, {})", e(Kind::Nat, rng), e(Kind::Nat, rng)),
-                9 => format!("count({}, {})", e(Kind::Nat, rng), e(Kind::Bag, rng)),
-                10 => format!("#{}", e(Kind::FSet, rng)),
-                _ => self.leaf(rng, kind),
-            },
-            Kind::Int => match choice {
-                0 => format!("({} + {})", e(Kind::Int, rng), e(Kind::Int, rng)),
-                1 => format!("({} - {})", e(Kind::Int, rng), e(Kind::Int, rng)),
-                2 => format!("({} * {})", e(Kind::Int, rng), e(Kind::Int, rng)),
-                3 => format!("({} div {})", e(Kind::Int, rng), e(Kind::Pos, rng)),
-                4 => format!("({} mod {})", e(Kind::Int, rng), e(Kind::Pos, rng)),
-                5 => format!("-{}", e(Kind::Nat, rng)),
-                6 => format!("({} - {})", e(Kind::Nat, rng), e(Kind::Nat, rng)),
-                7 => format!("pred({})", e(Kind::Int, rng)),
-                8 => format!("floor({})", e(Kind::Real, rng)),
-                9 => format!("round({})", e(Kind::Real, rng)),
-                10 => format!("exp({}, {})", e(Kind::Int, rng), rng.random_range(0..=3u32)),
-                _ => self.leaf(rng, kind),
-            },
-            Kind::Real => match choice {
-                0 => format!("({} + {})", e(Kind::Real, rng), e(Kind::Real, rng)),
-                1 => format!("({} - {})", e(Kind::Real, rng), e(Kind::Real, rng)),
-                2 => format!("({} * {})", e(Kind::Real, rng), e(Kind::Real, rng)),
-                3 => format!("({} / {})", e(Kind::Real, rng), e(Kind::Pos, rng)),
-                4 => format!("-{}", e(Kind::Real, rng)),
-                5 => format!("abs({})", e(Kind::Real, rng)),
-                6 => format!("max({}, {})", e(Kind::Real, rng), e(Kind::Real, rng)),
-                7 => format!("({} / {})", e(Kind::Int, rng), e(Kind::Pos, rng)),
-                _ => self.leaf(rng, kind),
-            },
-            // Finite sets and bags with constant elements: their union, intersection and difference
-            // of elements with free variables are not raised yet (UNSUPPORTED in the table).
-            Kind::FSet => match choice {
-                0..=2 => format!("({} + {})", self.leaf(rng, kind), self.leaf(rng, kind)),
-                3..=4 => format!("({} * {})", self.leaf(rng, kind), self.leaf(rng, kind)),
-                5..=6 => format!("({} - {})", self.leaf(rng, kind), self.leaf(rng, kind)),
-                _ => self.leaf(rng, kind),
-            },
-            Kind::FBag => match choice {
-                0..=2 => format!("({} + {})", self.leaf(rng, kind), self.leaf(rng, kind)),
-                3..=4 => format!("({} * {})", self.leaf(rng, kind), self.leaf(rng, kind)),
-                _ => self.leaf(rng, kind),
-            },
-            Kind::Set => match choice {
-                0 => format!("{{ y: Nat | {} }}", self.binding_y().expression(rng, Kind::Bool, d)),
-                1 => format!("!{}", e(Kind::Set, rng)),
-                2 => format!("({} + {})", e(Kind::Set, rng), e(Kind::Set, rng)),
-                3 => format!("({} * {})", e(Kind::Set, rng), e(Kind::Set, rng)),
-                4 => format!("({} - {})", e(Kind::Set, rng), e(Kind::Set, rng)),
-                5 => format!("Bag2Set({})", e(Kind::Bag, rng)),
-                _ => self.leaf(rng, kind),
-            },
-            Kind::Bag => match choice {
-                0 => format!("{{ y: Nat | {} }}", self.binding_y().expression(rng, Kind::Nat, d)),
-                1 => format!("({} + {})", e(Kind::Bag, rng), e(Kind::Bag, rng)),
-                2 => format!("({} * {})", e(Kind::Bag, rng), e(Kind::Bag, rng)),
-                3 => format!("({} - {})", e(Kind::Bag, rng), e(Kind::Bag, rng)),
-                4 => format!("Set2Bag({})", e(Kind::Set, rng)),
-                _ => self.leaf(rng, kind),
-            },
-        }
-    }
-
-    /// The generator for the body of a comprehension that binds `y: Nat`, so that the body
-    /// depends on the element.
-    fn binding_y(&self) -> Generator {
-        Generator {
-            large: self.large,
-            nat: "y",
-        }
-    }
-
-    /// A variable or a constant of sort `kind`.
-    fn leaf<R: Rng>(&self, rng: &mut R, kind: Kind) -> String {
-        let small = |rng: &mut R| rng.random_range(0..=6u32).to_string();
-        match kind {
-            Kind::Bool => ["b", "true", "false"].choose(rng).expect("not empty").to_string(),
-            Kind::Pos => {
-                if rng.random_bool(0.4) {
-                    "p".to_string()
-                } else {
-                    self.positive(rng)
-                }
-            }
-            Kind::Nat => match rng.random_range(0..3u32) {
-                0 => self.nat.to_string(),
-                1 => "0".to_string(),
-                _ => self.positive(rng),
-            },
-            Kind::Int => match rng.random_range(0..3u32) {
-                0 => "i".to_string(),
-                1 => format!("-{}", self.positive(rng)),
-                _ => self.positive(rng),
-            },
-            Kind::Real => match rng.random_range(0..3u32) {
-                0 => "x".to_string(),
-                1 => format!("({} / {})", self.positive(rng), rng.random_range(1..=7u32)),
-                _ => self.positive(rng),
-            },
-            Kind::FSet | Kind::Set => {
-                let elements: Vec<String> = (0..rng.random_range(0..=2usize)).map(|_| small(rng)).collect();
-                format!("{{{}}}", elements.join(", "))
-            }
-            Kind::FBag | Kind::Bag => {
-                let elements: Vec<String> = (0..rng.random_range(1..=2usize))
-                    .map(|_| format!("{}: {}", small(rng), rng.random_range(1..=3u32)))
-                    .collect();
-                format!("{{{}}}", elements.join(", "))
-            }
-        }
-    }
+/// Random constants for [VARIABLES], as the arguments of a function over them.
+fn random_arguments<R: Rng>(rng: &mut R, encoding: NumberEncoding) -> String {
+    let config = StandardExpressionConfig {
+        depth: 0,
+        large_numbers: encoding == NumberEncoding::MachineWord,
+    };
+    VARIABLES
+        .map(|(_, sort)| {
+            random_standard_expression(rng, &SortExpressionKind::Simple(sort).into(), &[], &config).to_string()
+        })
+        .join(", ")
 }
 
-/// `base + offset` for a decimal numeral `base` that is larger than `|offset|`.
-fn num_text_add(base: &str, offset: i64) -> String {
-    let mut digits: Vec<u8> = base.bytes().map(|digit| digit - b'0').collect();
-    let mut carry = offset;
-    for digit in digits.iter_mut().rev() {
-        if carry == 0 {
-            break;
-        }
-        let value = i64::from(*digit) + carry;
-        *digit = value.rem_euclid(10) as u8;
-        carry = value.div_euclid(10);
-    }
-    let text: String = digits.iter().map(|digit| char::from(b'0' + digit)).collect();
-    text.trim_start_matches('0').to_string()
-}
-
-/// The lowered specification of `equations` over the free variables of [PARAMETERS], with the
+/// The lowered specification of `equations` over [VARIABLES], with the
 /// mappings `maps` (`name: sort` pairs), type checked under `encoding`.
 #[track_caller]
 fn lowered_spec(maps: &str, equations: &str, encoding: NumberEncoding) -> Mcrl2DataSpecification {
-    let text = format!("map {maps}\nvar p: Pos; n: Nat; i: Int; x: Real; b: Bool;\neqn {equations}");
+    let variables = VARIABLES.map(|(name, sort)| format!("{name}: {sort};")).join(" ");
+    let text = format!("map {maps}\nvar {variables}\neqn {equations}");
     let untyped =
         UntypedDataSpecification::parse(&text).unwrap_or_else(|error| panic!("{text}\nshould parse: {error}"));
     let spec = DataSpecification::from_untyped_with(untyped, encoding, &mut SourceMap::new())
@@ -398,19 +206,6 @@ fn is_ignored(name: &str, normal_form: &DataExpression) -> bool {
     is_data_application(normal_form) && normal_form.data_head().to_string() == name
 }
 
-/// A random closed argument list for the free variables of [PARAMETERS].
-fn random_arguments<R: Rng>(rng: &mut R, generator: &Generator) -> String {
-    format!(
-        "{}, {}, {}, {} / {}, {}",
-        generator.positive(rng),
-        rng.random_range(0..=30u32),
-        rng.random_range(-30..=30i32),
-        rng.random_range(-30..=30i32),
-        rng.random_range(1..=9u32),
-        rng.random_bool(0.5)
-    )
-}
-
 /// Whether a raised expression is small enough to type check again. That takes time exponential in
 /// the nesting of arithmetic and of conditionals, and the text of a normal form with shared subterms,
 /// such as that of `n div p` in the binary encoding, can be exponentially larger than the term.
@@ -441,22 +236,22 @@ struct Checked {
 #[track_caller]
 fn check_raise_properties<R: Rng>(
     rng: &mut R,
-    cases: &[(Kind, String)],
+    cases: &[(SortExpression, DataExpr)],
     encoding: NumberEncoding,
-    generator: &Generator,
     checked: &mut Checked,
 ) {
     let mut maps = String::new();
     let mut equations = String::new();
-    for (index, (kind, expr)) in cases.iter().enumerate() {
-        maps.push_str(&format!(" q1_{index}: {PARAMETERS} -> {};", kind.sort()));
-        equations.push_str(&format!("\n q1_{index}(p, n, i, x, b) = {expr};"));
+    let parameters = variable_names();
+    for (index, (sort, expr)) in cases.iter().enumerate() {
+        maps.push_str(&format!(" q1_{index}: {};", function_sort(sort)));
+        equations.push_str(&format!("\n q1_{index}({parameters}) = {expr};"));
     }
     let names: Vec<String> = (0..cases.len()).map(|index| format!("q1_{index}")).collect();
     let normal_forms = normal_forms_of(&lowered_spec(&maps, &equations, encoding), &names);
 
     let mut raised_cases = Vec::new();
-    for (index, ((kind, expr), normal_form)) in cases.iter().zip(normal_forms).enumerate() {
+    for (index, ((sort, expr), normal_form)) in cases.iter().zip(normal_forms).enumerate() {
         let raised = match try_raise_data_expression(&normal_form, &RaiseContext::default()) {
             Ok(raised) => raised.pretty().to_string(),
             Err(error) => {
@@ -478,26 +273,25 @@ fn check_raise_properties<R: Rng>(
             continue;
         }
 
-        let sort = kind.sort();
-        maps.push_str(&format!(" q2_{index}: {PARAMETERS} -> {sort};"));
-        equations.push_str(&format!("\n q2_{index}(p, n, i, x, b) = {raised};"));
-        if matches!(kind, Kind::Bool | Kind::Pos | Kind::Nat | Kind::Int | Kind::Real) {
+        maps.push_str(&format!(" q2_{index}: {};", function_sort(sort)));
+        equations.push_str(&format!("\n q2_{index}({parameters}) = {raised};"));
+        if matches!(sort.node, SortExpressionKind::Simple(_)) {
             for round in 0..3 {
-                let arguments = random_arguments(rng, generator);
+                let arguments = random_arguments(rng, encoding);
                 maps.push_str(&format!(" c1_{index}_{round}, c2_{index}_{round}: {sort};"));
                 equations.push_str(&format!(
                     "\n c1_{index}_{round} = q1_{index}({arguments});\n c2_{index}_{round} = q2_{index}({arguments});"
                 ));
             }
         }
-        raised_cases.push((index, *kind, expr, raised));
+        raised_cases.push((index, sort, expr, raised));
     }
 
     // Q2: this type checks the raised expressions.
     let spec = lowered_spec(&maps, &equations, encoding);
     checked.raised += raised_cases.len();
 
-    raised_cases.retain(|(_, kind, _, _)| matches!(kind, Kind::Bool | Kind::Pos | Kind::Nat | Kind::Int | Kind::Real));
+    raised_cases.retain(|(_, sort, _, _)| matches!(sort.node, SortExpressionKind::Simple(_)));
     let names: Vec<String> = raised_cases
         .iter()
         .flat_map(|(index, ..)| {
@@ -521,32 +315,26 @@ fn check_raise_properties<R: Rng>(
 #[test]
 #[cfg_attr(miri, ignore)] // pest calls into psm, which miri does not support.
 fn test_random_raised_normal_forms_have_no_internal_symbols_and_the_same_value() {
+    let nat: SortExpression = SortExpressionKind::Simple(Sort::Nat).into();
+    let containers = [ComplexSort::FSet, ComplexSort::FBag, ComplexSort::Set, ComplexSort::Bag];
+    let sorts: Vec<SortExpression> = BASIC_SORTS
+        .into_iter()
+        .map(SortExpressionKind::Simple)
+        .chain(containers.map(|container| SortExpressionKind::Complex(container, Box::new(nat.clone()))))
+        .map(SortExpression::from)
+        .collect();
+
     let mut checked = Checked::default();
     random_test(1, |rng| {
         for encoding in ENCODINGS {
-            let generator = Generator {
-                large: encoding == NumberEncoding::MachineWord,
-                nat: "n",
-            };
-            let cases: Vec<(Kind, String)> = (0..75)
+            let cases: Vec<(SortExpression, DataExpr)> = (0..75)
                 .map(|_| {
-                    let kind = *[
-                        Kind::Bool,
-                        Kind::Pos,
-                        Kind::Nat,
-                        Kind::Int,
-                        Kind::Real,
-                        Kind::FSet,
-                        Kind::FBag,
-                        Kind::Set,
-                        Kind::Bag,
-                    ]
-                    .choose(rng)
-                    .expect("not empty");
-                    (kind, generator.expression(rng, kind, DEPTH))
+                    let sort = sorts.choose(rng).expect("not empty").clone();
+                    let expr = random_expression(rng, &sort, encoding);
+                    (sort, expr)
                 })
                 .collect();
-            check_raise_properties(rng, &cases, encoding, &generator, &mut checked);
+            check_raise_properties(rng, &cases, encoding, &mut checked);
         }
     });
     // Most of the 150 expressions can be raised, and most of those of a basic sort compared.
@@ -628,27 +416,30 @@ fn test_random_numerals_raise_to_themselves() {
 #[cfg_attr(miri, ignore)] // pest calls into psm, which miri does not support.
 fn test_random_closed_normal_forms_raise_alike_in_both_encodings() {
     random_test(1, |rng| {
-        let generator = Generator { large: false, nat: "n" };
-        let mut kinds = Vec::new();
+        // The binary encoding must evaluate the same expressions, so their numbers are small.
+        let numbers = NumberEncoding::Binary;
+        let parameters = variable_names();
+        let mut sorts = Vec::new();
         let mut maps = String::new();
         let mut equations = String::new();
         for index in 0..40 {
-            let kind = *[Kind::Bool, Kind::Pos, Kind::Nat, Kind::Int, Kind::Real]
-                .choose(rng)
-                .expect("not empty");
-            let expr = generator.expression(rng, kind, DEPTH);
-            let arguments = random_arguments(rng, &generator);
-            let sort = kind.sort();
-            maps.push_str(&format!(" q_{index}: {PARAMETERS} -> {sort}; c_{index}: {sort};"));
-            equations.push_str(&format!(
-                "\n q_{index}(p, n, i, x, b) = {expr};\n c_{index} = q_{index}({arguments});"
+            let sort = *BASIC_SORTS.choose(rng).expect("not empty");
+            let sort_expression = SortExpressionKind::Simple(sort).into();
+            let expr = random_expression(rng, &sort_expression, numbers);
+            let arguments = random_arguments(rng, numbers);
+            maps.push_str(&format!(
+                " q_{index}: {}; c_{index}: {sort};",
+                function_sort(&sort_expression)
             ));
-            kinds.push(kind);
+            equations.push_str(&format!(
+                "\n q_{index}({parameters}) = {expr};\n c_{index} = q_{index}({arguments});"
+            ));
+            sorts.push(sort);
         }
 
         let raised = ENCODINGS.map(|encoding| {
             let spec = lowered_spec(&maps, &equations, encoding);
-            let names: Vec<String> = (0..kinds.len()).map(|index| format!("c_{index}")).collect();
+            let names: Vec<String> = (0..sorts.len()).map(|index| format!("c_{index}")).collect();
             normal_forms_of(&spec, &names)
                 .iter()
                 .enumerate()
@@ -664,7 +455,7 @@ fn test_random_closed_normal_forms_raise_alike_in_both_encodings() {
         assert!(values.len() >= 20, "only {} were rewritten to a value", values.len());
 
         for (index, value) in values {
-            if kinds[*index] == Kind::Bool {
+            if sorts[*index] == Sort::Bool {
                 assert!(
                     value == "true" || value == "false",
                     "c_{index} is {value} in {equations}"

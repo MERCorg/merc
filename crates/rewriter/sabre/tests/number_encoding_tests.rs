@@ -4,13 +4,16 @@
 //! evaluates a closed expression. The two encodings represent numbers
 //! differently — a `@c1`/`@cDub` bit chain versus a chain of `@word` machine-number
 //! digits — so results are compared through a `Bool` query wherever both
-//! encodings must agree, and against the encoding's own literal form when the
-//! representation itself is under test.
+//! encodings must agree, and against the lowered numeral when the normal form
+//! itself is under test.
 //!
 //! The identities in [`test_multiplication_and_addition`], [`test_div_mod`] and
 //! [`test_square_root`] are ported from mCRL2's
 //! `libraries/data/test/rewrite_large_numbers_test.cpp`.
 
+use merc_data::DataEquation;
+use merc_data::DataExpression;
+use merc_data::Mcrl2DataSpecification;
 use merc_lowering::lower_data_specification;
 use merc_sabre::InnerRewriter;
 use merc_sabre::InnermostRewriter;
@@ -23,31 +26,45 @@ use merc_typecheck::NumberEncoding;
 /// Both encodings, for tests that must agree across them.
 const ENCODINGS: [NumberEncoding; 2] = [NumberEncoding::Binary, NumberEncoding::MachineWord];
 
-/// Rewrites `expr` (of sort `sort`) to normal form under `encoding`.
-///
-/// The expression is placed as the right-hand side of an equation for a fresh
-/// constant `q`; rewriting the lowered `q` then evaluates it. Going through the
-/// specification is what gives the expression its lowered, correctly sorted
-/// form — there is no separate entry point for lowering a single expression.
+/// The lowered specification of a fresh constant `q` that is equal to `expr`, of sort `sort`, under
+/// `encoding`. Going through a specification is what gives the expression its lowered, correctly
+/// sorted form.
 #[track_caller]
-fn rewrite(expr: &str, sort: &str, encoding: NumberEncoding) -> String {
+fn lower(expr: &str, sort: &str, encoding: NumberEncoding) -> Mcrl2DataSpecification {
     let text = format!("map q: {sort};\neqn q = {expr};");
     let untyped = UntypedDataSpecification::parse(&text).expect("the specification should parse");
     let spec = DataSpecification::from_untyped_with(untyped, encoding, &mut SourceMap::new())
         .unwrap_or_else(|error| panic!("{encoding:?} should type check `{expr}`: {error:?}"));
-    let lowered = lower_data_specification(&spec);
+    lower_data_specification(&spec)
+}
 
-    let query = lowered
+/// The equation for `q` in a specification of [lower].
+#[track_caller]
+fn equation(lowered: &Mcrl2DataSpecification) -> &DataEquation {
+    lowered
         .equations()
         .iter()
         .find(|equation| equation.lhs().to_string() == "q")
         .expect("the q equation should be lowered")
-        .lhs()
-        .protect();
+}
 
+/// Rewrites `expr` (of sort `sort`) to normal form under `encoding`.
+#[track_caller]
+fn rewrite(expr: &str, sort: &str, encoding: NumberEncoding) -> DataExpression {
+    let lowered = lower(expr, sort, encoding);
     let rules = RewriteSpecification::from_data_specification(&lowered);
     let rewriter = InnermostRewriter::new(&rules);
-    rewriter.rewrite(&mut rewriter.create_context(), &query).to_string()
+    rewriter.rewrite(&mut rewriter.create_context(), &equation(&lowered).lhs().protect())
+}
+
+/// Asserts that `expr` (of sort `sort`) rewrites to the lowered `numeral` under `encoding`.
+#[track_caller]
+fn assert_rewrites_to_numeral(expr: &str, sort: &str, numeral: &str, encoding: NumberEncoding) {
+    assert_eq!(
+        rewrite(expr, sort, encoding),
+        equation(&lower(numeral, sort, encoding)).rhs().protect(),
+        "`{expr}` should rewrite to the {sort} {numeral} under {encoding:?}"
+    );
 }
 
 /// Asserts that the `Bool` expression `expr` rewrites to `true` under both
@@ -72,7 +89,7 @@ fn assert_holds(expr: &str) {
 fn assert_holds_under(expr: &str, encoding: NumberEncoding) {
     assert_eq!(
         rewrite(expr, "Bool", encoding),
-        "true",
+        DataExpression::bool_literal(true),
         "`{expr}` should hold under {encoding:?}"
     );
 }
@@ -191,56 +208,34 @@ fn test_numbers_spanning_multiple_machine_words() {
     );
 }
 
-/// The normal form itself differs: the same value is a bit chain in one encoding
-/// and a machine-word digit chain in the other.
+/// The normal form of a number is the lowered numeral, in the representation of each encoding.
 #[test]
 #[cfg_attr(miri, ignore)] // Test is too slow under miri
-fn test_normal_forms_use_the_selected_representation() {
-    // 4 == 0b100.
-    assert_eq!(
+fn test_numbers_rewrite_to_the_lowered_numeral() {
+    for encoding in ENCODINGS {
+        assert_rewrites_to_numeral("2 + 2", "Nat", "4", encoding);
+        assert_rewrites_to_numeral("sqrt(17)", "Nat", "4", encoding);
+    }
+    assert_ne!(
         rewrite("2 + 2", "Nat", NumberEncoding::Binary),
-        "@cNat(@cDub(false, @cDub(false, @c1)))"
-    );
-    assert_eq!(
         rewrite("2 + 2", "Nat", NumberEncoding::MachineWord),
-        "@most_significant_digit_nat(4)"
-    );
-
-    // sqrt(17) == 4 in both, still in each encoding's own representation.
-    assert_eq!(
-        rewrite("sqrt(17)", "Nat", NumberEncoding::Binary),
-        "@cNat(@cDub(false, @cDub(false, @c1)))"
-    );
-    assert_eq!(
-        rewrite("sqrt(17)", "Nat", NumberEncoding::MachineWord),
-        "@most_significant_digit_nat(4)"
+        "the encodings represent a number differently"
     );
 }
 
-/// A value of at least 2^64 is a two-digit term: a `Nat` is `@concat_digit_nat(p, w)`,
-/// denoting `2^64 * p + w` with `p` a `Pos`, and a `Pos` is `@concat_digit_pos(p, w)`, denoting
-/// `2^64 * p + w + 1`, in bijective base 2^64.
+/// The normal form of a number around and beyond 2^64, where a `Nat` and a `Pos` get a second digit
+/// at a different value, is the lowered numeral.
 #[test]
 #[cfg_attr(miri, ignore)] // Test is too slow under miri
-fn test_multi_digit_normal_form() {
-    // 2^64 + 5 == 2^64 * 1 + 5 as a Nat; the Pos 1 is the bijective digit 0.
-    assert_eq!(
-        rewrite("18446744073709551621", "Nat", NumberEncoding::MachineWord),
-        "@concat_digit_nat(@most_significant_digit_pos(0), 5)"
-    );
-    // The same value as a Pos is 2^64 * 1 + 4 + 1.
-    assert_eq!(
-        rewrite("18446744073709551621", "Pos", NumberEncoding::MachineWord),
-        "@concat_digit_pos(@most_significant_digit_pos(0), 4)"
-    );
-    // A sum that crosses 2^64 is normalised to the same digit terms. 2^64 = 2^64 * 1 + 0 as a Nat,
-    // and as a Pos it is the single digit 2^64 - 1 + 1.
-    assert_eq!(
-        rewrite("18446744073709551615 + 1", "Nat", NumberEncoding::MachineWord),
-        "@concat_digit_nat(@most_significant_digit_pos(0), 0)"
-    );
-    assert_eq!(
-        rewrite("18446744073709551615 + 1", "Pos", NumberEncoding::MachineWord),
-        "@most_significant_digit_pos(18446744073709551615)"
-    );
+fn test_multi_digit_numbers_rewrite_to_the_lowered_numeral() {
+    for sort in ["Nat", "Pos"] {
+        for (expr, numeral) in [
+            ("18446744073709551615 + 1", "18446744073709551616"),
+            ("18446744073709551615 + 2", "18446744073709551617"),
+            ("18446744073709551615 + 6", "18446744073709551621"),
+            ("18446744073709551621", "18446744073709551621"),
+        ] {
+            assert_rewrites_to_numeral(expr, sort, numeral, NumberEncoding::MachineWord);
+        }
+    }
 }

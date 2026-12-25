@@ -21,6 +21,7 @@ use merc_data::SortCons;
 use merc_data::SortExpression as DataSortExpression;
 use merc_data::fold_data_expr;
 use merc_data::is_basic_sort;
+use merc_data::is_bool_literal;
 use merc_data::is_container_sort;
 use merc_data::is_function_sort;
 use merc_data::is_no_value;
@@ -39,6 +40,7 @@ use merc_syntax::Sort;
 use merc_syntax::SortExpression;
 use merc_syntax::SortExpressionKind;
 use merc_syntax::Spanned;
+use merc_syntax::function_names::IF;
 use merc_utilities::MercError;
 use merc_utilities::Span;
 use merc_utilities::TermTraverse;
@@ -308,7 +310,7 @@ impl Raised {
     /// The user-level expression of this value.
     fn user(&self) -> Result<DataExpr, String> {
         match self {
-            Raised::Number(number) => Ok(DataExprKind::Number(number.to_string()).into()),
+            Raised::Number(number) => Ok(DataExpr::number(number)),
             Raised::Expr(expr) => Ok(expr.clone()),
             Raised::Literal(literal) => Ok(literal.to_expr()),
             Raised::Word(expr, _) => Err(format!(
@@ -526,26 +528,23 @@ impl Raiser {
                 if is_internal_sort(&sort) {
                     return Err(format!("the variable {} has the internal sort {sort}", variable.name()));
                 }
-                Ok(Raised::Expr(
-                    DataExprKind::Id(self.variable_name(variable.name())).into(),
-                ))
+                Ok(Raised::Expr(DataExpr::id(self.variable_name(variable.name()))))
             }
-            DataExpressionKind::MachineNumber(number) => Ok(Raised::Word(
-                DataExprKind::Number(number.value().to_string()).into(),
-                Some(number.value()),
-            )),
+            DataExpressionKind::MachineNumber(number) => {
+                Ok(Raised::Word(DataExpr::number(number.value()), Some(number.value())))
+            }
             DataExpressionKind::FunctionSymbol(symbol) => {
                 let name = symbol.name();
                 let name = name.value();
                 match name {
-                    "true" => Ok(Raised::Expr(DataExprKind::Bool(true).into())),
-                    "false" => Ok(Raised::Expr(DataExprKind::Bool(false).into())),
+                    _ if is_bool_literal(node, true) => Ok(Raised::Expr(DataExprKind::Bool(true).into())),
+                    _ if is_bool_literal(node, false) => Ok(Raised::Expr(DataExprKind::Bool(false).into())),
                     EMPTY_LIST => Ok(Raised::Expr(DataExprKind::EmptyList.into())),
                     EMPTY_FSET => Ok(Raised::Expr(DataExprKind::EmptySet.into())),
                     EMPTY_FBAG => Ok(Raised::Expr(DataExprKind::EmptyBag.into())),
                     name if is_internal_name(name) => internal::raise_internal(self, node, name, &[], &[])
                         .unwrap_or_else(|| Err(format!("there is no rule to raise {name}: {}", symbol.sort()))),
-                    name => Ok(Raised::Expr(DataExprKind::Id(name.to_string()).into())),
+                    name => Ok(Raised::Expr(DataExpr::id(name))),
                 }
             }
             DataExpressionKind::Application(_) => self.raise_application(node, children),
@@ -621,7 +620,7 @@ impl Raiser {
             // The head is a child of its own, folded before the arguments.
             let (head, values) = children.split_first().expect("an application has a head");
             let arguments = values.iter().map(Raised::user).collect::<Result<Vec<_>, _>>()?;
-            return Ok(Raised::Expr(apply(head.user()?, arguments)));
+            return Ok(Raised::Expr(DataExpr::apply(head.user()?, arguments)));
         };
         let name = symbol.name();
         let name = name.value();
@@ -633,19 +632,19 @@ impl Raiser {
 
         match (name, children) {
             // A conditional of machine words or pairs is one of words or pairs again.
-            ("if", [condition, Raised::Word(..), _] | [condition, _, Raised::Word(..)]) => {
+            (IF, [condition, Raised::Word(..), _] | [condition, _, Raised::Word(..)]) => {
                 let condition = condition.user()?;
                 let (then, _) = children[1].word()?;
                 let (otherwise, _) = children[2].word()?;
-                return Ok(Raised::Word(internal::ite(condition, then, otherwise), None));
+                return Ok(Raised::Word(DataExpr::if_then_else(condition, then, otherwise), None));
             }
-            ("if", [condition, Raised::Pair(..), _] | [condition, _, Raised::Pair(..)]) => {
+            (IF, [condition, Raised::Pair(..), _] | [condition, _, Raised::Pair(..)]) => {
                 let condition = condition.user()?;
                 let (then_first, then_last) = children[1].pair()?;
                 let (else_first, else_last) = children[2].pair()?;
                 return Ok(Raised::Pair(
-                    internal::ite(condition.clone(), then_first, else_first),
-                    internal::ite(condition, then_last, else_last),
+                    DataExpr::if_then_else(condition.clone(), then_first, else_first),
+                    DataExpr::if_then_else(condition, then_last, else_last),
                 ));
             }
             // A list literal: a chain of |> ending in [].
@@ -661,27 +660,18 @@ impl Raiser {
         match values.as_slice() {
             [operand] => {
                 if let Some(op) = DataExprUnaryOp::ALL.iter().find(|op| op.to_string() == *name) {
-                    return Ok(Raised::Expr(internal::unary(op.clone(), operand.clone())));
+                    return Ok(Raised::Expr(DataExpr::unary(op.clone(), operand.clone())));
                 }
             }
             [lhs, rhs] => {
                 if let Some(op) = DataExprBinaryOp::ALL.iter().find(|op| op.to_string() == *name) {
-                    return Ok(Raised::Expr(internal::binary(op.clone(), lhs.clone(), rhs.clone())));
+                    return Ok(Raised::Expr(DataExpr::binary(op.clone(), lhs.clone(), rhs.clone())));
                 }
             }
             _ => {}
         }
-        Ok(Raised::Expr(apply(DataExprKind::Id(name.to_string()).into(), values)))
+        Ok(Raised::Expr(DataExpr::call(name, values)))
     }
-}
-
-/// `function` applied to `arguments`.
-fn apply(function: DataExpr, arguments: Vec<DataExpr>) -> DataExpr {
-    DataExprKind::Application {
-        function: Box::new(function),
-        arguments,
-    }
-    .into()
 }
 
 /// Whether `sort` is, or contains, a sort of the standard sorts whose name starts with `@`. A
