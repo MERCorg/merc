@@ -475,6 +475,42 @@ fn test_nested_quantifiers_are_enumerated_together() {
     );
 }
 
+/// The quantifiers are not merged: the solutions of the inner guard are enumerated for every solution
+/// of the outer one, and `n` keeps its value after the inner enumeration.
+#[test]
+#[cfg_attr(miri, ignore)] // Rewriting is too slow under miri
+fn test_nested_quantifiers_are_enumerated_for_every_outer_solution() {
+    let pbes = pbes(
+        "
+        pbes nu X = forall n: Nat . val(3 < n) || (exists m: Nat . val(m < n) && Y(n, m)) || Y(n, n);
+             nu Y(n, m: Nat) = true;
+        init X;
+        ",
+    );
+
+    let game = explore_with(&pbes, false).unwrap();
+    assert_eq!(solve(&game), Player::Even);
+    assert_eq!(
+        instantiations(&game).len(),
+        11,
+        "X, and Y for the ten pairs with m <= n < 4"
+    );
+}
+
+/// The guards `1 < n` and `!(n < 2)` have infinitely many solutions, and the first one decides the
+/// quantifier.
+#[test]
+#[cfg_attr(miri, ignore)] // Rewriting is too slow under miri
+fn test_enumeration_stops_when_the_quantifier_is_decided() {
+    for (formula, expected) in [
+        ("exists n: Nat . val(1 < n)", Player::Even),
+        ("forall n: Nat . val(n < 2)", Player::Odd),
+    ] {
+        let pbes = pbes(&format!("pbes nu X = {formula}; init X;"));
+        assert_eq!(solve(&explore_with(&pbes, false).unwrap()), expected, "for {formula}");
+    }
+}
+
 /// The instantiations of `game` with their owner, priority and winner, the instantiations among their
 /// successors, the label of the initial vertex, and the numbers of vertices and edges. Games that only
 /// differ in the numbering of their vertices have the same description.
