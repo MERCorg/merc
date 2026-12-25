@@ -61,7 +61,7 @@ impl ProcessSpecification {
 
         let tables = DeclarationTables::build(&mut data, &spec)?;
         let (typing, process_typing) = check::check_process_specification(&mut data, &tables, &spec)?;
-        add_context_sorts(&mut data, process_typing.sorts(), process_typing.expressions())?;
+        add_context_sorts(&mut data, process_typing.sorts(), process_typing.expressions.iter())?;
 
         Ok(ProcessSpecification {
             spec,

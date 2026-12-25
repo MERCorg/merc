@@ -92,6 +92,8 @@ pub use syntax_tree::MapId;
 pub use syntax_tree::ModalityOperator;
 pub use syntax_tree::MultiAction;
 pub use syntax_tree::MultiActionLabel;
+pub use syntax_tree::NodeId;
+pub use syntax_tree::NodeIdAllocator;
 pub use syntax_tree::Operator;
 pub use syntax_tree::PBES_EXPR_KEYWORDS;
 pub use syntax_tree::PRES_EXPR_KEYWORDS;

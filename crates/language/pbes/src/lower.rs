@@ -19,7 +19,6 @@ use merc_syntax::Quantifier;
 use merc_syntax::Traverse;
 use merc_syntax::UntypedPbes;
 use merc_utilities::MercError;
-use merc_utilities::Span;
 use merc_utilities::Step;
 use merc_utilities::Visit;
 
@@ -56,7 +55,6 @@ impl Pbes {
     /// When lowering does not support a construct that type checking accepted, which is a bug.
     pub fn from_specification(spec: &PbesSpecification) -> Pbes {
         let data = spec.data_specification();
-        let mut expressions = spec.expressions().iter();
         let variable = |declaration: &IdDecl| {
             let id = declaration
                 .var_id
@@ -66,21 +64,7 @@ impl Pbes {
                 lower_resolved_sort(data, spec.variable_sort(id)).copy(),
             )
         };
-        // Takes the checked expression of `source`, the next data expression in the order of
-        // [PbesSpecification::expressions]. Type checking keeps the span of the root, so in a
-        // specification that was parsed the spans tell when the two walks disagree.
-        let mut lower_next = |source: &DataExpr| -> DataExpression {
-            let checked = expressions
-                .next()
-                .expect("type checking recorded every data expression of the specification");
-            debug_assert!(
-                source.span == Span::default() || checked.expression().span == source.span,
-                "the expression checked at {:?} is lowered at {:?}",
-                checked.expression().span,
-                source.span
-            );
-            lower_expression(data, checked)
-        };
+        let value = |source: &DataExpr| lower_expression(data, spec.expressions().get(source));
 
         let global_variables = spec.global_variables().iter().map(variable).collect();
         let equations = spec
@@ -95,17 +79,13 @@ impl Pbes {
                 PbesEquation::new(
                     symbol,
                     PropositionalVariable::new(equation.variable.identifier.as_str(), &parameters),
-                    lower_formula(&equation.formula, &variable, &mut lower_next),
+                    lower_formula(&equation.formula, &variable, &value),
                 )
             })
             .collect();
         let init = spec.init();
-        let arguments: Vec<DataExpression> = init.arguments.iter().map(&mut lower_next).collect();
+        let arguments: Vec<DataExpression> = init.arguments.iter().map(value).collect();
         let initial_state = PropositionalVariableInstantiation::new(init.identifier.as_str(), &arguments);
-        assert!(
-            expressions.next().is_none(),
-            "lowering consumed every data expression that type checking recorded"
-        );
 
         let pbes = Pbes::new(
             lower_data_specification(data),
@@ -134,16 +114,15 @@ impl Pbes {
     }
 }
 
-/// Lowers `formula`, taking the lowering of each of its data expressions from `lower_next` in the
-/// order of [PbesSpecification]'s checking walk, and lowering a declared variable with `variable`.
+/// Lowers `formula`, lowering each of its data expressions with `value`, and a declared variable
+/// with `variable`.
 fn lower_formula(
     formula: &PbesExpr,
     variable: &impl Fn(&IdDecl) -> DataVariable,
-    lower_next: &mut impl FnMut(&DataExpr) -> DataExpression,
+    value: &impl Fn(&DataExpr) -> DataExpression,
 ) -> PbesExpression {
     // The lowered subformulas whose parent is not done yet. A node is lowered once its subtree is
-    // done, so its operands are on top, the rightmost last. The leaves are done left to right, as
-    // in the pre-order in which type checking recorded their data expressions.
+    // done, so its operands are on top, the rightmost last.
     let mut done: Vec<PbesExpression> = Vec::new();
     let _: Option<Infallible> = formula
         .visit_scoped(
@@ -153,10 +132,9 @@ fn lower_formula(
             |node, (), done| {
                 let mut pop = || done.pop().expect("the operands of a node are lowered before it");
                 let lowered = match &node.node {
-                    PbesExprKind::DataValExpr(expr) => PbesExpression::from(lower_next(expr)),
+                    PbesExprKind::DataValExpr(expr) => PbesExpression::from(value(expr)),
                     PbesExprKind::PropVarInst(instantiation) => {
-                        let arguments: Vec<DataExpression> =
-                            instantiation.arguments.iter().map(&mut *lower_next).collect();
+                        let arguments: Vec<DataExpression> = instantiation.arguments.iter().map(value).collect();
                         PropositionalVariableInstantiation::new(instantiation.identifier.as_str(), &arguments).into()
                     }
                     PbesExprKind::True => PbesExpression::true_constant(),

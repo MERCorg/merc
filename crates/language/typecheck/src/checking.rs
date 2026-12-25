@@ -3,6 +3,7 @@ use std::collections::HashMap;
 use merc_syntax::ActDecl;
 use merc_syntax::DataExpr;
 use merc_syntax::IdDecl;
+use merc_syntax::NodeId;
 use merc_syntax::SortExpression;
 use merc_syntax::Span;
 use merc_syntax::VarId;
@@ -24,6 +25,51 @@ use crate::typing_info;
 /// resolution already tied every occurrence to its binder's unique [VarId], so
 /// a binder can only ever be found by the occurrences it actually scopes over.
 pub type Scope = [(VarId, ResolvedSortId)];
+
+/// The checked data expressions of a specification, found by the [NodeId] of the expression in the
+/// syntax tree that was checked, so they can be looked up in any order and more than once.
+#[derive(Default)]
+pub struct TypedExpressions {
+    expressions: HashMap<NodeId, TypedExpression>,
+}
+
+impl TypedExpressions {
+    /// Records that `source` was checked as `checked`.
+    ///
+    /// # Panics
+    ///
+    /// When variable resolution did not assign `source` a [NodeId].
+    pub fn insert(&mut self, source: &DataExpr, checked: TypedExpression) {
+        let id = source
+            .node_id
+            .expect("variable resolution assigned every embedded data expression a NodeId");
+        let previous = self.expressions.insert(id, checked);
+        debug_assert!(previous.is_none(), "every node is checked once");
+    }
+
+    /// The checked expression of `source`, which is a node of the checked specification or a clone
+    /// of one.
+    ///
+    /// # Panics
+    ///
+    /// When `source` has no [NodeId], or one that was not checked.
+    pub fn get(&self, source: &DataExpr) -> &TypedExpression {
+        let checked = source
+            .node_id
+            .and_then(|id| self.expressions.get(&id))
+            .expect("the expression belongs to the checked specification");
+        debug_assert_eq!(
+            checked.expr.span, source.span,
+            "the expression was checked as part of this specification"
+        );
+        checked
+    }
+
+    /// Every checked expression, in no particular order.
+    pub fn iter(&self) -> impl Iterator<Item = &TypedExpression> {
+        self.expressions.values()
+    }
+}
 
 /// Prepares a raw expression for inference.
 pub(crate) fn prepare_expression<E>(data: &mut DataSpecification, expr: &DataExpr) -> Result<DataExpr, E>

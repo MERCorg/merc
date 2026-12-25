@@ -12,6 +12,5 @@ pub use error::ProcessError;
 pub use error::SortMismatch;
 pub use process_specification::ProcessSpecification;
 pub use typing::ActionTyping;
-pub use typing::BodyTyping;
-pub use typing::NodeTyping;
+pub use typing::Declaration;
 pub use typing::ProcessTyping;

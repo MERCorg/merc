@@ -2,6 +2,8 @@ use merc_syntax::DataExpr;
 use merc_syntax::DataExprKind;
 use merc_syntax::IdDecl;
 #[cfg(feature = "internal")]
+use merc_syntax::NodeIdAllocator;
+#[cfg(feature = "internal")]
 use merc_syntax::PropVarInst;
 use merc_syntax::UntypedDataSpecification;
 use merc_syntax::VarId;
@@ -113,11 +115,31 @@ impl Scope {
     }
 }
 
+/// As [resolve_in_embedded_expr], for every argument of `inst`.
 #[cfg(feature = "internal")]
-pub fn resolve_in_prop_var_inst(inst: &mut PropVarInst, scope: &mut Scope, ids: &mut VarIdAllocator) {
+pub fn resolve_in_prop_var_inst(
+    inst: &mut PropVarInst,
+    scope: &mut Scope,
+    ids: &mut VarIdAllocator,
+    nodes: &mut NodeIdAllocator,
+) {
     for argument in &mut inst.arguments {
-        resolve_in_data_expr(argument, scope, ids);
+        resolve_in_embedded_expr(argument, scope, ids, nodes);
     }
+}
+
+/// As [resolve_in_data_expr], for a data expression that is embedded in another syntax tree and is
+/// type checked on its own. Assigns its root a fresh [NodeId](merc_syntax::NodeId), by which its
+/// typing is found.
+#[cfg(feature = "internal")]
+pub fn resolve_in_embedded_expr(
+    expr: &mut DataExpr,
+    scope: &mut Scope,
+    ids: &mut VarIdAllocator,
+    nodes: &mut NodeIdAllocator,
+) {
+    expr.node_id = Some(nodes.alloc());
+    resolve_in_data_expr(expr, scope, ids);
 }
 
 /// Rewrites every `Id(name)` in `expr` found in `scope` into `Resolved(name, binder)`, extending
