@@ -894,6 +894,7 @@ dependencies = [
 [[package]]
 name = "mcrl2-sys"
 version = "1.0.0"
+source = "git+https://github.com/MERCorg/mCRL2-sys?rev=9d582ce7cbd479d66ab8329cbf431ba8f9c1af49#9d582ce7cbd479d66ab8329cbf431ba8f9c1af49"
 dependencies = [
  "cargo-emit",
  "cc",
