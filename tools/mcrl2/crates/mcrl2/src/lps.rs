@@ -39,6 +39,7 @@ use crate::DataExpressionRef;
 use crate::DataRewriter;
 use crate::DataSpecification;
 use crate::DataVariable;
+use crate::lock_global;
 
 /// A linear process specification.
 ///
@@ -189,6 +190,7 @@ pub fn tau_multi_action() -> ATerm {
 
 /// Read an LPS from a file in the binary mCRL2 format.
 pub fn read_lps(filename: &str) -> Result<LinearProcessSpecification, MercError> {
+    let _guard = lock_global();
     Ok(LinearProcessSpecification {
         lps: mcrl2_lps_load_from_lps_file(filename)?,
         constant_assignments: None,
@@ -197,7 +199,10 @@ pub fn read_lps(filename: &str) -> Result<LinearProcessSpecification, MercError>
 }
 
 /// Read an LPS from a textual mCRL2 process specification file.
+///
+/// Acquires the global lock because mCRL2's parser is not thread-safe.
 pub fn read_lps_text(filename: &str) -> Result<LinearProcessSpecification, MercError> {
+    let _guard = lock_global();
     Ok(LinearProcessSpecification {
         lps: mcrl2_lps_load_from_text_file(filename)?,
         constant_assignments: None,
