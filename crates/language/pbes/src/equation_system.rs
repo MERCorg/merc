@@ -6,6 +6,7 @@ use std::ops::ControlFlow;
 use merc_syntax::DataExpr;
 use merc_syntax::FixpointEquation;
 use merc_syntax::IdDecl;
+use merc_syntax::NodeIdAllocator;
 use merc_syntax::PropVarInst;
 use merc_syntax::SortExpression;
 use merc_syntax::SourceMap;
@@ -17,7 +18,6 @@ use merc_syntax::VarIdAllocator;
 use merc_typecheck::DataSpecification;
 use merc_typecheck::NumberEncoding;
 use merc_typecheck::ResolvedName;
-use merc_typecheck::TypedExpression;
 use merc_typecheck::TypingInfo;
 use merc_typecheck::internal::ResolvedSortId;
 use merc_typecheck::internal::SortReference;
@@ -25,6 +25,7 @@ use merc_typecheck::internal::VariableScope;
 use merc_typecheck::internal::add_context_sorts;
 use merc_typecheck::internal::checking;
 use merc_typecheck::internal::checking::Scope;
+use merc_typecheck::internal::checking::TypedExpressions;
 use merc_typecheck::internal::checking::collect_binder_sorts;
 use merc_typecheck::internal::checking::declare_variables;
 use merc_typecheck::internal::checking::typecheck_expression_against;
@@ -32,7 +33,7 @@ use merc_typecheck::internal::collect_sort_name_references;
 use merc_typecheck::internal::declared_span;
 use merc_typecheck::internal::push_resolved_name;
 use merc_typecheck::internal::push_sort_references;
-use merc_typecheck::internal::resolve_in_data_expr;
+use merc_typecheck::internal::resolve_in_embedded_expr;
 use merc_typecheck::internal::resolve_in_prop_var_inst;
 use merc_utilities::Step;
 
@@ -88,8 +89,8 @@ pub struct Specification<S: EquationSystem> {
     /// Every checked expression's `TypingInfo`, merged during the construction walk (see
     /// [`Self::typing_info`]).
     typing: TypingInfo,
-    /// Every embedded data expression, checked, in the order of [`Self::expressions`].
-    expressions: Vec<TypedExpression>,
+    /// Every embedded data expression, checked against the sort its position requires.
+    expressions: TypedExpressions,
     /// The resolved sort of every declared variable: the globals, the parameters and the
     /// variables of the binders.
     variable_sorts: HashMap<VarId, ResolvedSortId>,
@@ -123,7 +124,7 @@ impl<S: EquationSystem> Specification<S> {
             expressions,
             variable_sorts,
         } = check_specification::<S>(&mut data, &tables, &spec)?;
-        add_context_sorts(&mut data, variable_sorts.values().copied(), &expressions)?;
+        add_context_sorts(&mut data, variable_sorts.values().copied(), expressions.iter())?;
 
         Ok(Specification {
             spec,
@@ -159,11 +160,9 @@ impl<S: EquationSystem> Specification<S> {
         &self.spec.init
     }
 
-    /// Every embedded data expression, checked against the sort its position requires. The order is
-    /// that of the equations, then `init`; within an equation, the pre-order of its formula, where
-    /// a data expression node gives one expression and an instantiation one per argument, left to
-    /// right; for `init`, its arguments.
-    pub(crate) fn expressions(&self) -> &[TypedExpression] {
+    /// Every data expression embedded in a formula or in `init`, such as an argument of an
+    /// instantiation, checked against the sort its position requires.
+    pub(crate) fn expressions(&self) -> &TypedExpressions {
         &self.expressions
     }
 
@@ -190,23 +189,30 @@ impl<S: EquationSystem> Specification<S> {
     }
 }
 
-/// Resolves every free variable reference in `spec`'s equation bodies and `init`.
+/// Resolves every free variable reference in `spec`'s equation bodies and `init`, and assigns every
+/// data expression embedded in these a [NodeId](merc_syntax::NodeId).
 pub fn resolve_variables<S: EquationSystem>(spec: &mut UntypedEquationSystem<S::Expr>) {
     let mut ids = VarIdAllocator::default();
+    let mut nodes = NodeIdAllocator::default();
     let globals = VariableScope::from_declarations(&mut spec.global_variables, &mut ids);
 
     for equation in &mut spec.equations {
         let mut scope = globals.clone();
         scope.push_declarations(&mut equation.variable.parameters, &mut ids);
-        resolve_in_expr::<S>(&mut equation.formula, &mut scope, &mut ids);
+        resolve_in_expr::<S>(&mut equation.formula, &mut scope, &mut ids, &mut nodes);
     }
 
     // `init` sits outside every equation's own parameter scope — only globals apply.
     let mut scope = globals;
-    resolve_in_prop_var_inst(&mut spec.init, &mut scope, &mut ids);
+    resolve_in_prop_var_inst(&mut spec.init, &mut scope, &mut ids, &mut nodes);
 }
 
-fn resolve_in_expr<S: EquationSystem>(expr: &mut S::Expr, scope: &mut VariableScope, ids: &mut VarIdAllocator) {
+fn resolve_in_expr<S: EquationSystem>(
+    expr: &mut S::Expr,
+    scope: &mut VariableScope,
+    ids: &mut VarIdAllocator,
+    nodes: &mut NodeIdAllocator,
+) {
     // The number of variables every enclosing node pushed onto `scope`, popped again once its
     // subtree is done, since `exit` does not get to see the node itself.
     let mut state = (scope, Vec::new());
@@ -216,11 +222,11 @@ fn resolve_in_expr<S: EquationSystem>(expr: &mut S::Expr, scope: &mut VariableSc
         |expr, (), (scope, pushed)| {
             let count = match S::node_mut(expr) {
                 ExprNodeMut::Data(data_expr) => {
-                    resolve_in_data_expr(data_expr, scope, ids);
+                    resolve_in_embedded_expr(data_expr, scope, ids, nodes);
                     0
                 }
                 ExprNodeMut::Instantiation(inst) => {
-                    resolve_in_prop_var_inst(inst, scope, ids);
+                    resolve_in_prop_var_inst(inst, scope, ids, nodes);
                     0
                 }
                 ExprNodeMut::Binder(variables) => scope.push_declarations(variables, ids),
@@ -319,7 +325,7 @@ fn resolve_declared_sort(
 /// The results of [check_specification], see the fields of [Specification].
 struct Checked {
     typing: TypingInfo,
-    expressions: Vec<TypedExpression>,
+    expressions: TypedExpressions,
     variable_sorts: HashMap<VarId, ResolvedSortId>,
 }
 
@@ -331,7 +337,7 @@ fn check_specification<S: EquationSystem>(
     spec: &UntypedEquationSystem<S::Expr>,
 ) -> Result<Checked, EquationSystemError> {
     let mut typing = TypingInfo::default();
-    let mut expressions = Vec::new();
+    let mut expressions = TypedExpressions::default();
     let mut sort_references = Vec::new();
 
     for decl in &spec.global_variables {
@@ -394,23 +400,23 @@ fn collect_scope<S: EquationSystem>(
 }
 
 /// Type-checks a formula: every embedded data expression against the [EquationSystem::value_sort]
-/// and every `PropVarInst` against the equation table. Appends the checked data expressions to
-/// `expressions` in the order of [Specification::expressions].
+/// and every `PropVarInst` against the equation table. Records the checked data expressions in
+/// `expressions`.
 fn check_expr<S: EquationSystem>(
     data: &mut DataSpecification,
     tables: &DeclarationTables,
     scope: &Scope,
     expr: &S::Expr,
     typing: &mut TypingInfo,
-    expressions: &mut Vec<TypedExpression>,
+    expressions: &mut TypedExpressions,
 ) -> Result<(), EquationSystemError> {
     expr.try_visit(|expr| {
         match S::node(expr) {
             ExprNode::Data(data_expr) => {
                 let sort = S::value_sort(data);
-                expressions.push(typecheck_expression_against::<EquationSystemError>(
-                    data, scope, data_expr, sort, typing,
-                )?);
+                let checked =
+                    typecheck_expression_against::<EquationSystemError>(data, scope, data_expr, sort, typing)?;
+                expressions.insert(data_expr, checked);
             }
             ExprNode::Instantiation(inst) => check_prop_var_inst(data, tables, scope, inst, typing, expressions)?,
             ExprNode::Binder(_) | ExprNode::Other => {}
@@ -424,15 +430,15 @@ fn check_expr<S: EquationSystem>(
 /// missing), checks its argument count against the declared parameter count (`ArityMismatch`), and
 /// checks each argument against its parameter's sort. On success, also pushes a
 /// [`ResolvedName::PropositionalVariable`] at `inst.identifier`'s own span: an equation is never
-/// overloaded, so the equation table's single match is the answer. Appends the checked arguments
-/// to `expressions`.
+/// overloaded, so the equation table's single match is the answer. Records the checked
+/// arguments in `expressions`.
 fn check_prop_var_inst(
     data: &mut DataSpecification,
     tables: &DeclarationTables,
     scope: &Scope,
     inst: &PropVarInst,
     typing: &mut TypingInfo,
-    expressions: &mut Vec<TypedExpression>,
+    expressions: &mut TypedExpressions,
 ) -> Result<(), EquationSystemError> {
     let Some(&index) = tables.equations_by_name.get(&inst.identifier.node) else {
         return Err(EquationSystemError::UndeclaredPropositionalVariable {
@@ -461,9 +467,8 @@ fn check_prop_var_inst(
     }
 
     for (arg, sort) in inst.arguments.iter().zip(sorts) {
-        expressions.push(typecheck_expression_against::<EquationSystemError>(
-            data, scope, arg, *sort, typing,
-        )?);
+        let checked = typecheck_expression_against::<EquationSystemError>(data, scope, arg, *sort, typing)?;
+        expressions.insert(arg, checked);
     }
     Ok(())
 }

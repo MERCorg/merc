@@ -1,4 +1,5 @@
 use std::fmt;
+use std::num::NonZeroU32;
 
 use merc_pest_consume::Error;
 use merc_pest_consume::match_nodes;
@@ -79,6 +80,36 @@ impl crate::TakeRecursiveChildren for VarId {}
 
 /// Hands out fresh, spec-wide [VarId]s during variable resolution.
 pub type VarIdAllocator = IdAllocator<VarTag>;
+
+/// A unique type for the nodes of a syntax tree.
+pub struct NodeTag;
+
+/// The index type that identifies a node of a checked specification, spec-wide. The results of type
+/// checking a node are found by it, see [Spanned::node_id]. Every node of every syntax tree has room
+/// for one, so it is kept small.
+pub type NodeId = TagIndex<NonZeroU32, NodeTag>;
+
+/// Hands out fresh, spec-wide [NodeId]s during variable resolution.
+#[derive(Default)]
+pub struct NodeIdAllocator {
+    /// The number of ids handed out.
+    allocated: u32,
+}
+
+impl NodeIdAllocator {
+    /// Returns an id that this allocator has not returned before.
+    ///
+    /// # Panics
+    ///
+    /// When more than [u32::MAX] ids are allocated.
+    pub fn alloc(&mut self) -> NodeId {
+        let id = NonZeroU32::MIN
+            .checked_add(self.allocated)
+            .expect("a specification has fewer than 2^32 nodes");
+        self.allocated += 1;
+        NodeId::new(id)
+    }
+}
 
 /// A unique type for a state-formula fixpoint-variable (`mu X`/`nu X`) binder.
 pub struct StateVarTag;

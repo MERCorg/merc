@@ -65,6 +65,7 @@ pub mod internal {
     pub use crate::resolution::NameStack;
     pub use crate::resolution::Scope as VariableScope;
     pub use crate::resolution::resolve_in_data_expr;
+    pub use crate::resolution::resolve_in_embedded_expr;
     pub use crate::resolution::resolve_in_prop_var_inst;
     pub use crate::typing_info::SortReference;
     pub use crate::typing_info::collect_sort_name_references;
@@ -142,6 +143,7 @@ pub mod internal {
     pub mod checking {
         pub use crate::checking::ActionTable;
         pub use crate::checking::Scope;
+        pub use crate::checking::TypedExpressions;
         pub use crate::checking::check_expression_against;
         pub use crate::checking::collect_binder_sorts;
         pub use crate::checking::declare_variables;

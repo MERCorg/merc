@@ -1,58 +1,74 @@
 use std::collections::HashMap;
 
+use merc_syntax::DataExpr;
+use merc_syntax::IdDecl;
+use merc_syntax::NodeId;
+use merc_syntax::ProcessExpr;
 use merc_syntax::VarId;
 use merc_typecheck::TypedExpression;
 use merc_typecheck::internal::ResolvedSortId;
+use merc_typecheck::internal::checking::TypedExpressions;
 
 /// What the type checker resolved in a process specification, which a lowering to terms needs:
-/// the sort of every declared variable, the overload that every action and process instance
-/// resolved to, and the typing of every embedded data expression, which was checked against the
-/// sort that its position requires.
+/// the sort of every declared variable, the declaration that every action and process instance
+/// resolved to, and the typing of every embedded data expression.
 ///
-/// The [ResolvedSortId]s and [TypedExpression]s belong to the
-/// [ProcessSpecification::data_specification](crate::ProcessSpecification::data_specification) of
-/// the specification that this typing was obtained from.
+/// Everything is looked up by the node of the syntax tree that it belongs to, in any order. The
+/// nodes are those of the [ProcessSpecification](crate::ProcessSpecification) that this typing was
+/// obtained from, or clones of them. The [ResolvedSortId]s and [TypedExpression]s belong to its
+/// [data specification](crate::ProcessSpecification::data_specification).
 pub struct ProcessTyping {
-    /// The sort of every `glob` declaration, parallel to
-    /// [ProcessSpecification::global_variables](crate::ProcessSpecification::global_variables).
-    pub global_sorts: Vec<ResolvedSortId>,
-    /// Every distinct action label: a repeated `act` declaration with the same name and domain is
-    /// a single label. [NodeTyping::Action] indexes into this.
-    pub actions: Vec<ActionTyping>,
-    /// The parameter sorts of every `proc` declaration, parallel to
-    /// [ProcessSpecification::process_declarations](crate::ProcessSpecification::process_declarations).
-    pub parameter_sorts: Vec<Vec<ResolvedSortId>>,
-    /// The typing of every process body, parallel to
-    /// [ProcessSpecification::process_declarations](crate::ProcessSpecification::process_declarations).
-    pub bodies: Vec<BodyTyping>,
-    /// The typing of the `init` process, if there is one.
-    pub init: Option<BodyTyping>,
+    /// Indexed by [Declaration::Action].
+    pub(crate) actions: Vec<ActionTyping>,
+    pub(crate) variable_sorts: HashMap<VarId, ResolvedSortId>,
+    pub(crate) declarations: HashMap<NodeId, Declaration>,
+    pub(crate) expressions: TypedExpressions,
 }
 
 impl ProcessTyping {
+    /// Every distinct action label: a repeated `act` declaration with the same name and domain is
+    /// a single label.
+    pub fn actions(&self) -> &[ActionTyping] {
+        &self.actions
+    }
+
+    /// The sort of a declared variable: a global variable, a process parameter, or a variable of a
+    /// `sum` or `dist`.
+    ///
+    /// # Panics
+    ///
+    /// When `declaration` does not belong to the checked specification.
+    pub fn variable_sort(&self, declaration: &IdDecl) -> ResolvedSortId {
+        declaration
+            .var_id
+            .and_then(|id| self.variable_sorts.get(&id).copied())
+            .expect("the declaration belongs to the checked specification")
+    }
+
+    /// The declaration that `instance` resolved to, which is an instance `a(e₁, …, eₙ)` of an
+    /// action or process, or `P(x₁ = e₁, …, xₙ = eₙ)`. It is `None` for any other process
+    /// expression.
+    pub fn declaration(&self, instance: &ProcessExpr) -> Option<Declaration> {
+        instance.node_id.and_then(|id| self.declarations.get(&id).copied())
+    }
+
+    /// The typing of a data expression in a process, checked against the sort that its position
+    /// requires: an argument, an assigned value, a condition, the weight of a `dist` or a time.
+    ///
+    /// # Panics
+    ///
+    /// When `source` is not such an expression of the checked specification.
+    pub fn expression(&self, source: &DataExpr) -> &TypedExpression {
+        self.expressions.get(source)
+    }
+
     /// The sort of every declared variable and of every argument of an action label.
     pub(crate) fn sorts(&self) -> impl Iterator<Item = ResolvedSortId> {
-        self.global_sorts
+        self.actions
             .iter()
-            .chain(self.actions.iter().flat_map(|action| &action.domain))
-            .chain(self.parameter_sorts.iter().flatten())
-            .chain(self.bodies().flat_map(|body| body.variable_sorts.values()))
+            .flat_map(|action| &action.domain)
+            .chain(self.variable_sorts.values())
             .copied()
-    }
-
-    /// Every checked data expression.
-    pub(crate) fn expressions(&self) -> impl Iterator<Item = &TypedExpression> {
-        self.bodies().flat_map(|body| &body.nodes).flat_map(|node| match node {
-            NodeTyping::Structural => &[],
-            NodeTyping::Action { arguments, .. } | NodeTyping::Instance { arguments, .. } => arguments.as_slice(),
-            NodeTyping::Assignments { values, .. } => values.as_slice(),
-            NodeTyping::Expression(expression) => std::slice::from_ref(&**expression),
-        })
-    }
-
-    /// The typing of every process body and of `init`.
-    fn bodies(&self) -> impl Iterator<Item = &BodyTyping> {
-        self.bodies.iter().chain(&self.init)
     }
 }
 
@@ -62,39 +78,12 @@ pub struct ActionTyping {
     pub domain: Vec<ResolvedSortId>,
 }
 
-/// The typing of one process body, or of `init`.
-pub struct BodyTyping {
-    /// The sort of every variable in scope in the body: the globals, the process parameters and
-    /// every `sum` and `dist` binder, keyed by the identifier that variable resolution assigned.
-    pub variable_sorts: HashMap<VarId, ResolvedSortId>,
-    /// One entry for every node of the body, in the pre-order of
-    /// [Traverse::visit](merc_syntax::Traverse), which visits a node before its children and the
-    /// children in written order.
-    pub nodes: Vec<NodeTyping>,
-}
-
-/// What the type checker resolved for one process expression node.
-pub enum NodeTyping {
-    /// A node without an action, an instance or a data expression of its own.
-    Structural,
-    /// `a(e₁, …, eₙ)` that resolved to the action label with this index in
-    /// [ProcessTyping::actions], with its checked arguments.
-    Action {
-        action: usize,
-        arguments: Vec<TypedExpression>,
-    },
-    /// `P(e₁, …, eₙ)` that resolved to the process declaration with this index, with its checked
-    /// arguments, one for every parameter.
-    Instance {
-        process: usize,
-        arguments: Vec<TypedExpression>,
-    },
-    /// `P(x₁ = e₁, …, xₙ = eₙ)` that resolved to the process declaration with this index, with its
-    /// checked values, parallel to the assignments.
-    Assignments {
-        process: usize,
-        values: Vec<TypedExpression>,
-    },
-    /// The condition of `c -> p <> q`, the weight of `dist`, or the time of `p @ t`.
-    Expression(Box<TypedExpression>),
+/// The declaration that an instance resolved to.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum Declaration {
+    /// The action label with this index in [ProcessTyping::actions].
+    Action(usize),
+    /// The process with this index in
+    /// [ProcessSpecification::process_declarations](crate::ProcessSpecification::process_declarations).
+    Process(usize),
 }
