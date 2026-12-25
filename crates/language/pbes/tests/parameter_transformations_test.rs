@@ -13,10 +13,12 @@
 //!
 //! and both keep the solution by `pbessolve`.
 
+use std::cell::Cell;
 use std::collections::HashMap;
 use std::collections::HashSet;
 use std::convert::Infallible;
 use std::fs::File;
+use std::iter;
 use std::ops::ControlFlow;
 use std::path::Path;
 use std::path::PathBuf;
@@ -53,10 +55,14 @@ use merc_pbes::PbesSpecification;
 use merc_pbes::PbesTransformation;
 use merc_pbes::PropositionalVariable;
 use merc_pbes::PropositionalVariableInstantiation;
+use merc_pbes::SYMBOLIC_PBES_PREPROCESSING;
+use merc_pbes::SrfExplorer;
 use merc_pbes::SrfPbes;
 use merc_pbes::TransformedPbes;
 use merc_pbes::explore_pbes;
 use merc_pbes::explore_pbes_parallel;
+use merc_pbes::explore_pbes_symbolic;
+use merc_pbes::explore_pbes_symbolic_game;
 use merc_pbes::fold_pbes_expr;
 use merc_pbes::is_simple_expression;
 use merc_pbes::is_srf;
@@ -66,6 +72,7 @@ use merc_pbes::pbes_to_pre_srf;
 use merc_pbes::pbes_to_srf;
 use merc_pbes::quantifiers_inside;
 use merc_pbes::read_pbes;
+use merc_pbes::rename_shadowing_variables;
 use merc_pbes::simplify_pbes;
 use merc_pbes::simplify_srf_pbes;
 use merc_pbes::split_and;
@@ -79,6 +86,12 @@ use merc_sabre::InnermostRewriter;
 use merc_sabre::RewriteSpecification;
 use merc_sabre::Rewriter;
 use merc_sabre::utilities::VecSubstitution;
+use merc_symbolic::LddBackend;
+use merc_symbolic::ReachabilityOptions;
+use merc_symbolic::SatCount;
+use merc_symbolic::SummandGrouping;
+use merc_symbolic::SymbolicLpsOptions;
+use merc_symbolic::VariableOrder;
 use merc_syntax::DataExpr;
 use merc_syntax::FinitePbesConfig;
 use merc_syntax::IdDecl;
@@ -94,12 +107,16 @@ use merc_utilities::Span;
 use merc_utilities::TermTraverse;
 use merc_utilities::Timing;
 use merc_utilities::random_test;
+use merc_vpg::ExtendedParityGame;
 use merc_vpg::PG;
 use merc_vpg::Player;
+use merc_vpg::solve_symbolic_zielonka;
 use merc_vpg::solve_zielonka;
+use merc_vpg::verify_symbolic_strategy;
 use rand::Rng;
 use rand::RngExt;
 use rand::rngs::StdRng;
+use rand::seq::IndexedRandom;
 use rand::seq::SliceRandom;
 use test_case::test_case;
 
@@ -516,6 +533,18 @@ fn test_random_parameter_transformations_keep_the_solution() {
     });
 }
 
+/// Whether a quantifier in the formulas of `pbes` binds a variable with infinitely many values.
+fn quantifies_over_numbers(pbes: &Pbes) -> bool {
+    pbes.equations.iter().any(|equation| {
+        equation.formula.copy().any(|node| match node.kind() {
+            PbesKind::Forall(variables, _) | PbesKind::Exists(variables, _) => variables
+                .iter()
+                .any(|variable| variable.sort().protect() == SortExpression::nat()),
+            _ => false,
+        })
+    })
+}
+
 /// The number of quantified variables in the formulas of `pbes`, per distinct quantifier.
 fn quantified_variables(pbes: &Pbes) -> usize {
     let mut count = 0;
@@ -702,6 +731,27 @@ fn test_random_normalise_keeps_the_solution() {
     });
 }
 
+/// Renaming the variables that shadow another one keeps the solution, and leaves no shadowing.
+#[test]
+#[cfg_attr(miri, ignore)] // Too slow under miri.
+fn test_random_rename_shadowing_keeps_the_solution() {
+    let renamed = Cell::new(0);
+    random_setting_test(5, 20, |rng, setting, rewriter| {
+        let input = setting.random_pbes(rng, false);
+        renamed.set(renamed.get() + usize::from(input.check_no_shadowing().is_err()));
+
+        let result = rename_shadowing_variables(&input);
+        assert_eq!(result.check_well_typed(), Ok(()), "for\n{input}");
+        assert_eq!(result.check_no_shadowing(), Ok(()), "for\n{input}");
+        assert_eq!(
+            solution(&result, setting, rewriter),
+            solution(&input, setting, rewriter),
+            "renaming\n{input}\ngives\n{result}"
+        );
+    });
+    assert!(renamed.get() > 0, "no generated PBES has shadowing");
+}
+
 /// `X0 = !X0` is not monotone, and `X0 = !X0 => X0` is.
 #[test]
 #[cfg_attr(miri, ignore)] // Too slow under miri.
@@ -712,6 +762,81 @@ fn test_normalise_rejects_a_negated_instantiation() {
     assert!(normalise_pbes(&system("X0 => X0")).is_err());
     let result = normalise_pbes(&system("!X0 => X0")).unwrap();
     assert_eq!(result.equations, system("X0").equations, "both operands are the same");
+}
+
+/// Symbolic exploration and solving gives the solution, for every encoding and strategy.
+#[test]
+#[cfg_attr(miri, ignore)] // oxidd does not work with miri.
+fn test_random_symbolic_exploration_agrees_with_the_solution() {
+    let settings = if cfg!(debug_assertions) { 5 } else { 12 };
+    random_setting_test(settings, 4, |rng, setting, rewriter| {
+        let shared = InnerDataRewriter::new(RewriterKind::default(), &setting.data_specification).unwrap();
+        // The conversion to SRF can move the guard of a quantifier to another equation, and then the
+        // variable is not bounded, which the explorer requires.
+        let mut input = iter::repeat_with(|| setting.random_pbes(rng, false))
+            .find(|pbes| !quantifies_over_numbers(pbes))
+            .expect("the iterator is infinite");
+        input.data_specification = setting.data_specification.clone();
+        let expected = solution(&input, setting, rewriter);
+
+        let transformed = TransformedPbes::new(&input, &shared, SYMBOLIC_PBES_PREPROCESSING)
+            .expect("the PBES is well formed")
+            .to_pbes();
+        let srf = pbes_to_srf(&transformed, rng.random()).expect("the PBES is normalised");
+
+        let mut sizes = Vec::new();
+        for reset in [false, true] {
+            let storage = oxidd::ldd::new_manager(1 << 16, 1 << 14, rng.random_range(1..=2));
+            let encoding = SymbolicLpsOptions {
+                grouping: [SummandGrouping::None, SummandGrouping::Used, SummandGrouping::Simple]
+                    .choose(rng)
+                    .expect("there are groupings")
+                    .clone(),
+                order: if rng.random() {
+                    VariableOrder::WES
+                } else {
+                    VariableOrder::None
+                },
+            };
+            let options = ReachabilityOptions {
+                cached: rng.random(),
+                strategy: *[
+                    merc_symbolic::ExplorationStrategy::BreadthFirst,
+                    merc_symbolic::ExplorationStrategy::Chaining,
+                    merc_symbolic::ExplorationStrategy::Fixpoint,
+                    merc_symbolic::ExplorationStrategy::FixpointChaining,
+                    merc_symbolic::ExplorationStrategy::Saturation,
+                ]
+                .choose(rng)
+                .expect("there are strategies"),
+                ..Default::default()
+            };
+            let timing = Timing::new();
+
+            let explorer = || SrfExplorer::new(&srf, &shared, reset).expect("the SRF PBES is supported");
+            let result = explore_pbes_symbolic_game(&storage, explorer(), &encoding, &options, true, &timing)
+                .unwrap_or_else(|error| panic!("{error}, for\n{input}"));
+            let states = explore_pbes_symbolic(&storage, explorer(), &encoding, &options, &timing).unwrap();
+            let mut cache = Default::default();
+            let size = storage.len_cached(&result.vertices, &mut cache);
+            assert_eq!(size, storage.len_cached(&states, &mut cache));
+            sizes.push(size);
+
+            let game = ExtendedParityGame::new(result.game, result.initial_vertex, result.sinks);
+            let (winner, strategy) = solve_symbolic_zielonka(&game, false).unwrap();
+            verify_symbolic_strategy(&game.game, &game.initial_vertex, &strategy)
+                .unwrap_or_else(|error| panic!("{error}, for\n{input}"));
+            assert_eq!(
+                winner == Player::Even,
+                expected,
+                "with reset = {reset}, {encoding:?} and {options:?}, the game of\n{input}\nhas another solution"
+            );
+        }
+        let [SatCount::Exact(unchanged), SatCount::Exact(reset)] = sizes[..] else {
+            panic!("the game is small, but has {sizes:?} vertices");
+        };
+        assert!(reset <= unchanged, "resetting gives {sizes:?} vertices for\n{input}");
+    });
 }
 
 /// Both quantifiers become a quantifier over one variable, and with the conjunct or disjunct that
