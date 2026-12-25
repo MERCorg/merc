@@ -25,15 +25,44 @@ the crate or tool you work on; a `cargo run --bin merc-lps` from the root fails 
 
 ## Tests
 
+Test behaviour, not structure: what a caller can observe and the contract promises, for valid input
+and for input that is rejected with an error. A useful test meets all three conditions:
+
+- It survives every correct refactoring. If only the internals change, no test should.
+- It fails for some plausible wrong implementation. A test without an assertion, or one whose
+  assertion also holds for the wrong result, checks nothing.
+- No other test already catches the same mistakes. A small deterministic test next to a random one
+  is fine, for miri or as a readable example.
+
+Do not test:
+
+- **Debug assertions.** Input that violates a `debug_assert!` is outside the contract, so there is
+  no behaviour to test. The assertions are extra checks while the other tests run, not a subject of
+  their own. If the condition is a function, such as `check_well_typed`, test that function
+  directly. A panic is behaviour only if it occurs in every build profile and is documented under
+  `# Panics`; test it with `#[should_panic(expected = "...")]`.
+- **Structure.** Struct layout, `Send`, `Sync`, private helpers, trivial getters and `Debug` output.
+  Keep a layout invariant as a `const _: () = assert!(...)` next to the `unsafe` that relies on it.
+- **The text of an error**, when its variant can be matched.
+
+In a test, use `assert!` and never `debug_assert!`: the nightly CI runs the tests in release mode.
+
 Prefer randomized tests with `merc_utilities::random_test`, which assert the postcondition over
 arbitrary inputs; `MERC_SEED=<seed>` reproduces a failure. They are far too slow for miri: mark them
 `#[cfg_attr(miri, ignore)]` and add a small deterministic test of the same postcondition. The
 `property-tests` skill says which properties to test.
 
-Put tests that use only the public API in the crate's `tests/` directory; an inline
-`#[cfg(test)]` module is for tests that need private items. Do not test struct layout, `Send`,
-`Sync` or private helpers: keep a layout invariant as a `const _: () = assert!(...)` next to the
-`unsafe` that relies on it.
+Write the input of a test as text when it has a syntax: an mCRL2 specification, a term, an `.aut`
+file. Parse it, and type check and lower it when the code under test works on the lowered form. Text
+is shorter, reads like the definition, and does not change when a constructor does. Build a
+structure by hand only for input that the syntax cannot express or the type checker rejects, or in a
+crate that has no parser or lowering for it. Compare with text too, unless the test is about
+something that printing hides, such as sorts.
+
+Put every test that can be written against the public API in the crate's `tests/` directory, where
+the compiler ensures that it uses nothing else. An inline `#[cfg(test)]` module is only for what
+cannot be tested that way, such as an algorithm inside a private module that deserves its own
+random test. Never make an item public, or add a feature, only to move its test.
 
 Every file in `tests/` is a separate crate that is linked on its own, so add a test to the
 existing file that covers the same module or feature rather than creating a new file. A new file
