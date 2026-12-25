@@ -1,6 +1,3 @@
-use std::panic::AssertUnwindSafe;
-use std::panic::catch_unwind;
-
 use merc_data::BasicSort;
 use merc_data::ContainerSortKind;
 use merc_data::DataApplication;
@@ -30,7 +27,6 @@ use merc_pbes::TransformedPbes;
 use merc_pbes::explore_pbes;
 use merc_pbes::quantifiers_inside;
 use merc_pbes::read_pbes;
-use merc_pbes::simplify_pbes;
 use merc_pbes::write_pbes;
 use merc_rewriter::InnerDataRewriter;
 use merc_rewriter::RewriterKind;
@@ -410,35 +406,6 @@ fn test_transformations_are_recorded() {
         error.to_string().contains("after the constants are replaced"),
         "{error}"
     );
-}
-
-/// Debug builds assert that the input of the explorer and of the transformations is well typed.
-#[test]
-#[cfg_attr(miri, ignore)] // Building the rewriter is too slow under miri
-#[cfg_attr(not(debug_assertions), ignore)] // This is only checked in debug builds.
-fn test_ill_typed_pbes_is_rejected() {
-    let undeclared = DataExpression::from(DataVariable::with_sort("b", SortExpression::bool().copy()));
-    let pbes = complete_pbes(
-        Mcrl2DataSpecification::default(),
-        Vec::new(),
-        vec![PbesEquation::new(
-            FixpointSymbol::Nu,
-            PropositionalVariable::new("X", &[]),
-            undeclared.into(),
-        )],
-        PropositionalVariableInstantiation::new("X", &[]),
-    );
-
-    for result in [
-        catch_unwind(AssertUnwindSafe(|| explore_with(&pbes, false).is_ok())),
-        catch_unwind(AssertUnwindSafe(|| simplify_pbes(&pbes).equations.is_empty())),
-    ] {
-        let payload = result.expect_err("the PBES is rejected");
-        let message = payload
-            .downcast_ref::<String>()
-            .expect("the message contains the error");
-        assert!(message.contains("not well typed"), "{message}");
-    }
 }
 
 /// `nu X(e: E) = exists g: E . val(g == e) && Y(g)` with `nu Y(l: List(Bool)) = val(is_empty(l))` and

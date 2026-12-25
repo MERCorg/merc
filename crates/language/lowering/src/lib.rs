@@ -18,3 +18,4 @@ pub use raise::PrettyDataSpecification;
 pub use raise::RaiseContext;
 pub use raise::raise_data_expression;
 pub use raise::raise_sort;
+pub use raise::try_raise_data_expression;

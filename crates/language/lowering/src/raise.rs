@@ -3,6 +3,7 @@ use std::collections::HashSet;
 use std::convert::Infallible;
 use std::fmt;
 use std::ops::ControlFlow;
+use std::rc::Rc;
 
 use merc_aterm::ATerm;
 use merc_aterm::ATermList;
@@ -25,6 +26,7 @@ use merc_data::is_function_sort;
 use merc_data::is_no_value;
 use merc_data::is_structured_sort;
 use merc_syntax::Assignment;
+use merc_syntax::BagElement;
 use merc_syntax::ComplexSort;
 use merc_syntax::ConstructorDecl;
 use merc_syntax::DataExpr;
@@ -37,6 +39,7 @@ use merc_syntax::Sort;
 use merc_syntax::SortExpression;
 use merc_syntax::SortExpressionKind;
 use merc_syntax::Spanned;
+use merc_utilities::MercError;
 use merc_utilities::Span;
 use merc_utilities::TermTraverse;
 
@@ -52,11 +55,9 @@ mod internal;
 /// infix or prefix, and only the parentheses that their precedence requires are written. See
 /// [raise_data_expression] and [DataExpr::pretty].
 ///
-/// The [Display](fmt::Display) of [DataExpression] itself prints the term structure instead.
-///
-/// # Panics
-///
-/// On the expressions for which [raise_data_expression] panics.
+/// An expression that cannot be raised is displayed as its term structure, which is also what the
+/// [Display](fmt::Display) of [DataExpression] itself prints. That is not specification text, but a
+/// label or an error message can still show it.
 pub struct Pretty<'a>(pub DataExpressionRef<'a>);
 
 impl<'a> From<&'a DataExpression> for Pretty<'a> {
@@ -67,11 +68,15 @@ impl<'a> From<&'a DataExpression> for Pretty<'a> {
 
 impl fmt::Display for Pretty<'_> {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        write!(
-            f,
-            "{}",
-            raise_data_expression(&self.0.protect(), &RaiseContext::default()).pretty()
-        )
+        write!(f, "{}", pretty_or_term(&self.0.protect(), &RaiseContext::default()))
+    }
+}
+
+/// The specification text of `expr`, or its term structure when it cannot be raised.
+fn pretty_or_term(expr: &DataExpression, context: &RaiseContext) -> String {
+    match try_raise_data_expression(expr, context) {
+        Ok(raised) => raised.pretty().to_string(),
+        Err(_) => expr.to_string(),
     }
 }
 
@@ -90,8 +95,7 @@ impl fmt::Display for PrettyDataSpecification<'_> {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         let data = self.0.user_defined();
         let context = RaiseContext::from_data_specification(self.0);
-        let pretty =
-            |expr: DataExpressionRef<'_>| raise_data_expression(&expr.protect(), &context).pretty().to_string();
+        let pretty = |expr: DataExpressionRef<'_>| pretty_or_term(&expr.protect(), &context);
 
         let sorts: Vec<_> = data
             .sorts()
@@ -250,15 +254,28 @@ impl RaiseContext {
 /// # Panics
 ///
 /// When `expr` violates P2, P3 or P4. The message names the symbol, variable or sort that cannot
-/// be raised.
+/// be raised. See [try_raise_data_expression] for expressions that may do so.
 pub fn raise_data_expression(expr: &DataExpression, context: &RaiseContext) -> DataExpr {
+    match try_raise_data_expression(expr, context) {
+        Ok(result) => result,
+        Err(error) => panic!("{error}"),
+    }
+}
+
+/// See [raise_data_expression], for an expression that may violate P2, P3 or P4. Rewriting an
+/// expression with set or bag comprehensions can give such an expression.
+///
+/// # Errors
+///
+/// When `expr` violates P2, P3 or P4. The message names the symbol, variable or sort that cannot
+/// be raised.
+pub fn try_raise_data_expression(expr: &DataExpression, context: &RaiseContext) -> Result<DataExpr, MercError> {
     let mut raiser = Raiser::new(expr, context);
     let mut cache = HashMap::new();
     let raised = fold_data_expr(&expr.copy(), &mut cache, |node, children| raiser.raise(node, children));
-    match raised.user() {
-        Ok(result) => result,
-        Err(reason) => panic!("cannot raise {expr}: {reason}"),
-    }
+    raised
+        .user()
+        .map_err(|reason| format!("cannot raise {expr}: {reason}").into())
 }
 
 /// Whether `name` is the name of an internal symbol, sort or variable of the standard sorts.
@@ -273,6 +290,8 @@ enum Raised {
     Number(Natural),
     /// A user-level expression.
     Expr(DataExpr),
+    /// A non-empty list, set or bag literal.
+    Literal(Rc<Literal>),
     /// A machine word: an expression of sort `Nat` whose value is the word, below
     /// 2^64, and the word itself when it is a constant.
     Word(DataExpr, Option<u64>),
@@ -291,6 +310,7 @@ impl Raised {
         match self {
             Raised::Number(number) => Ok(DataExprKind::Number(number.to_string()).into()),
             Raised::Expr(expr) => Ok(expr.clone()),
+            Raised::Literal(literal) => Ok(literal.to_expr()),
             Raised::Word(expr, _) => Err(format!(
                 "the machine word {} is used as a user-level value",
                 expr.pretty()
@@ -327,9 +347,63 @@ impl Raised {
         match self {
             Raised::Number(number) => format!("the number {number}"),
             Raised::Expr(expr) => format!("the expression {}", expr.pretty()),
+            Raised::Literal(literal) => format!("the expression {}", literal.to_expr().pretty()),
             Raised::Word(expr, _) => format!("the machine word {}", expr.pretty()),
             Raised::Pair(first, last) => format!("the pair ({}, {})", first.pretty(), last.pretty()),
             Raised::Unraisable(reason) => reason.clone(),
+        }
+    }
+}
+
+/// The kind of a [Literal].
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum LiteralKind {
+    List,
+    Set,
+    Bag,
+}
+
+/// A non-empty list, set or bag literal: its first element and the literal of the others. Every
+/// suffix of a literal is a subterm with a value of its own, so the suffixes are shared; a vector
+/// of elements for each of them would be quadratic in the length of the literal.
+#[derive(Debug)]
+struct Literal {
+    kind: LiteralKind,
+    element: DataExpr,
+    /// The multiplicity of the element, for a bag.
+    multiplicity: Option<DataExpr>,
+    rest: Option<Rc<Literal>>,
+}
+
+impl Literal {
+    /// The syntax tree of this literal.
+    fn to_expr(&self) -> DataExpr {
+        let elements = std::iter::successors(Some(self), |literal| literal.rest.as_deref());
+        match self.kind {
+            LiteralKind::List => DataExprKind::List(elements.map(|literal| literal.element.clone()).collect()),
+            LiteralKind::Set => DataExprKind::Set(elements.map(|literal| literal.element.clone()).collect()),
+            LiteralKind::Bag => DataExprKind::Bag(
+                elements
+                    .map(|literal| BagElement {
+                        expr: literal.element.clone(),
+                        multiplicity: literal
+                            .multiplicity
+                            .clone()
+                            .expect("an element of a bag has a multiplicity"),
+                    })
+                    .collect(),
+            ),
+        }
+        .into()
+    }
+}
+
+impl Drop for Literal {
+    /// Drops the elements in a loop, since a literal can be too long to drop recursively.
+    fn drop(&mut self) {
+        let mut rest = self.rest.take();
+        while let Some(mut literal) = rest.and_then(Rc::into_inner) {
+            rest = literal.rest.take();
         }
     }
 }
@@ -576,15 +650,8 @@ impl Raiser {
             }
             // A list literal: a chain of |> ending in [].
             ("|>", [element, rest]) => {
-                let element = element.user()?;
-                match &rest.user()?.node {
-                    DataExprKind::EmptyList => return Ok(Raised::Expr(DataExprKind::List(vec![element]).into())),
-                    DataExprKind::List(elements) => {
-                        let mut elements = elements.clone();
-                        elements.insert(0, element);
-                        return Ok(Raised::Expr(DataExprKind::List(elements).into()));
-                    }
-                    _ => {}
+                if let Some(literal) = internal::prepend(LiteralKind::List, element.user()?, None, rest) {
+                    return Ok(literal);
                 }
             }
             _ => {}
@@ -717,6 +784,11 @@ impl From<u64> for Natural {
 }
 
 impl Natural {
+    /// Whether `self` is 0.
+    fn is_zero(&self) -> bool {
+        self.digits == [0]
+    }
+
     /// Whether `self` is 1.
     fn is_one(&self) -> bool {
         self.digits == [1]
