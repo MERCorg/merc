@@ -198,8 +198,8 @@ pub fn sqrt_quadrupleword_overflow(n1: u64, n2: u64, n3: u64, n4: u64) -> u64 {
 }
 
 // Operations on digits of the bijective base 2^64, in which the digit word `w` stands for the
-// value `w + 1`. All of them are total, and return mCRL2's values bit for bit, also on arguments
-// where the specification never applies them.
+// value `w + 1`. All of them are total: the result is also defined for machine words on which a
+// computation with digits never applies them.
 
 /// `max((w + 1) * v + c - 1, 0)`, which is below 2^128.
 fn times_bij_value(w: u64, v: u64, c: u64) -> u128 {
@@ -213,7 +213,7 @@ fn times_bij_value(w: u64, v: u64, c: u64) -> u128 {
 /// # Postconditions
 ///
 /// For `v >= 1`, `(w + 1) * v + c = 2^64 * times_bij_overflow_word(w, v, c) + times_bij_word(w, v, c) + 1`.
-/// For `v = 0` the value is that of the formula, which mCRL2's specification never uses.
+/// For `v = 0` the result is the low machine word of the formula.
 pub fn times_bij_word(w: u64, v: u64, c: u64) -> u64 {
     times_bij_value(w, v, c) as u64
 }
@@ -292,8 +292,8 @@ pub fn div_pos_doubleword(v: u64, w: u64, d: u64) -> u64 {
 /// # Postconditions
 ///
 /// For `v >= d`, the high word of `((v + 1) * 2^64 + w) div (d + 1)` is
-/// `div_pos_doubleword_overflow(v, w, d) + 1`. For `v < d` the result is the maximal word, a value
-/// that mCRL2's specification never uses.
+/// `div_pos_doubleword_overflow(v, w, d) + 1`. For `v < d` the quotient has no high digit,
+/// and the result is the maximal machine word.
 pub fn div_pos_doubleword_overflow(v: u64, _w: u64, d: u64) -> u64 {
     ((v as u128 + 1) / (d as u128 + 1)).wrapping_sub(1) as u64
 }

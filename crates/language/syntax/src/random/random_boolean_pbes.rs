@@ -127,7 +127,7 @@ impl Generator<'_> {
 
     /// The variable `config.variables[index]`.
     fn variable(&self, index: usize) -> DataExpr {
-        DataExprKind::Id(self.config.variables[index].to_string()).into()
+        DataExpr::id(self.config.variables[index])
     }
 
     /// A random Boolean data expression over the variables at the positions in `scope`.
@@ -139,23 +139,11 @@ impl Generator<'_> {
                 self.variable(scope[rng.random_range(0..scope.len())])
             }
         };
-        let binary = |op, lhs, rhs| -> DataExpr {
-            DataExprKind::Binary {
-                op,
-                lhs: Box::new(lhs),
-                rhs: Box::new(rhs),
-            }
-            .into()
-        };
         match rng.random_range(0..6) {
-            0 => DataExprKind::Unary {
-                op: DataExprUnaryOp::Negation,
-                expr: Box::new(atom(rng)),
-            }
-            .into(),
-            1 => binary(DataExprBinaryOp::Conj, atom(rng), atom(rng)),
-            2 => binary(DataExprBinaryOp::Disj, atom(rng), atom(rng)),
-            3 => binary(DataExprBinaryOp::Equal, atom(rng), atom(rng)),
+            0 => DataExpr::unary(DataExprUnaryOp::Negation, atom(rng)),
+            1 => DataExpr::binary(DataExprBinaryOp::Conj, atom(rng), atom(rng)),
+            2 => DataExpr::binary(DataExprBinaryOp::Disj, atom(rng), atom(rng)),
+            3 => DataExpr::binary(DataExprBinaryOp::Equal, atom(rng), atom(rng)),
             _ => atom(rng),
         }
     }

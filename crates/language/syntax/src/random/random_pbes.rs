@@ -6,7 +6,6 @@ use merc_utilities::Span;
 
 use crate::DataExpr;
 use crate::DataExprBinaryOp;
-use crate::DataExprKind;
 use crate::FixedPointOperator;
 use crate::IdDecl;
 use crate::PbesEquation;
@@ -267,14 +266,11 @@ fn random_quantifier<R: Rng>(
     let body = random_pbes_expr(rng, depth, &new_freevars, config, negated);
 
     // Bound the quantifier variable to ensure termination: forall t. t < 3 => body  /  exists t. t < 3 && body
-    let bound = PbesExprKind::DataValExpr(
-        DataExprKind::Binary {
-            op: DataExprBinaryOp::LessThan,
-            lhs: Box::new(DataExprKind::Id(var_name).into()),
-            rhs: Box::new(DataExprKind::Number("3".to_string()).into()),
-        }
-        .into(),
-    )
+    let bound = PbesExprKind::DataValExpr(DataExpr::binary(
+        DataExprBinaryOp::LessThan,
+        DataExpr::id(var_name),
+        DataExpr::number(3),
+    ))
     .into();
     let bounded_body = match quantifier {
         Quantifier::Forall => PbesExprKind::Binary {

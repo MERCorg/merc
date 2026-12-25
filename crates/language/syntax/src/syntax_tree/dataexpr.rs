@@ -14,6 +14,7 @@ use crate::Mcrl2Parser;
 use crate::ParseResult;
 use crate::Quantifier;
 use crate::Rule;
+use crate::function_names::IF;
 use crate::respan;
 use crate::spanned::Spanned;
 
@@ -215,6 +216,58 @@ impl fmt::Display for DataExprUnaryOp {
             DataExprUnaryOp::Minus => write!(f, "-"),
             DataExprUnaryOp::Size => write!(f, "#"),
         }
+    }
+}
+
+/// Constructors of expressions without a source location.
+impl DataExpr {
+    /// The identifier `name`.
+    pub fn id(name: impl Into<String>) -> Self {
+        DataExprKind::Id(name.into()).into()
+    }
+
+    /// The numeral that `value` prints as.
+    pub fn number(value: impl ToString) -> Self {
+        DataExprKind::Number(value.to_string()).into()
+    }
+
+    /// `function(arguments)`.
+    pub fn apply(function: DataExpr, arguments: Vec<DataExpr>) -> Self {
+        DataExprKind::Application {
+            function: Box::new(function),
+            arguments,
+        }
+        .into()
+    }
+
+    /// `name(arguments)`, for the function called `name`. The standard functions are in
+    /// [function_names](crate::function_names).
+    pub fn call(name: &str, arguments: Vec<DataExpr>) -> Self {
+        DataExpr::apply(DataExpr::id(name), arguments)
+    }
+
+    /// `if(condition, then, otherwise)`.
+    pub fn if_then_else(condition: DataExpr, then: DataExpr, otherwise: DataExpr) -> Self {
+        DataExpr::call(IF, vec![condition, then, otherwise])
+    }
+
+    /// `op expr`.
+    pub fn unary(op: DataExprUnaryOp, expr: DataExpr) -> Self {
+        DataExprKind::Unary {
+            op,
+            expr: Box::new(expr),
+        }
+        .into()
+    }
+
+    /// `lhs op rhs`.
+    pub fn binary(op: DataExprBinaryOp, lhs: DataExpr, rhs: DataExpr) -> Self {
+        DataExprKind::Binary {
+            op,
+            lhs: Box::new(lhs),
+            rhs: Box::new(rhs),
+        }
+        .into()
     }
 }
 
