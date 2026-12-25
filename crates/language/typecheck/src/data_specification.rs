@@ -381,10 +381,10 @@ impl DataSpecification {
         not(feature = "internal"),
         expect(dead_code, reason = "only the `internal` API uses it")
     )]
-    pub(crate) fn add_context_sorts(
+    pub(crate) fn add_context_sorts<'a>(
         &mut self,
         variables: impl IntoIterator<Item = ResolvedSortId>,
-        expressions: &[TypedExpression],
+        expressions: impl IntoIterator<Item = &'a TypedExpression>,
     ) -> Result<(), InferenceError> {
         let mut sorts = expression_sorts(&self.context, &self.spec, expressions);
         sorts.extend(

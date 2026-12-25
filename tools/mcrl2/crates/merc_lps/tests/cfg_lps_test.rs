@@ -1,4 +1,3 @@
-use std::fs::File;
 use std::path::Path;
 use std::process::Command;
 
@@ -6,6 +5,7 @@ use mcrl2::EXPLICIT_LPS_PREPROCESSING;
 use mcrl2::LinearProcessSpecification;
 use mcrl2::preprocess;
 use mcrl2::read_lps;
+use mcrl2::read_lps_text;
 use merc_explore::CachingStrategy;
 use merc_explore::ExplorationStrategy;
 use merc_io::temp_dir;
@@ -24,11 +24,17 @@ use mcrl2::RewriteStrategy;
 use merc_lps::Mcrl2MultiActionLabel;
 use merc_lps::explore_lps_explicit;
 
-/// Reads the LPS at `lps_path` and preprocesses it exactly as the `merc-lps`
+/// Reads the LPS at `lps_path`, a `.lps` file or the text of an LPS, and preprocesses it exactly as the `merc-lps`
 /// tool does, since the explorers themselves take the LPS as given. Each
 /// exploration consumes its own LPS, so this is called once per exploration.
 fn read_preprocessed_lps(lps_path: &Path) -> LinearProcessSpecification {
-    let lps = read_lps(lps_path.to_str().unwrap()).expect("Failed to read LPS");
+    let filename = lps_path.to_str().unwrap();
+    let lps = if lps_path.extension().is_some_and(|extension| extension == "lps") {
+        read_lps(filename)
+    } else {
+        read_lps_text(filename)
+    }
+    .expect("Failed to read LPS");
     preprocess(&lps, EXPLICIT_LPS_PREPROCESSING).expect("Failed to preprocess LPS")
 }
 
@@ -166,27 +172,12 @@ fn test_cfg_user_defined_equality() {
 #[test]
 #[cfg_attr(miri, ignore)]
 fn test_cfg_random_lps() {
-    let Ok(mcrl2_path) = std::env::var("MCRL2_PATH") else {
-        println!("Skipping test: MCRL2_PATH not set");
-        return;
-    };
-
-    let txt2lps = Path::new(&mcrl2_path).join("txt2lps");
-
     let temp_dir = temp_dir("test_cfg_random_lps").unwrap();
     let spec_path = temp_dir.path().join("spec.mcrl2");
-    let lps_path = temp_dir.path().join("spec.lps");
 
     random_test(20, |rng| {
         let spec = random_lps(rng, 5, 3, 0.4);
         std::fs::write(&spec_path, spec.to_string()).expect("Failed to write random LPS spec");
-
-        let status =
-            traced_command(Command::new(&txt2lps).arg(&spec_path).arg(&lps_path)).expect("Failed to execute txt2lps");
-        assert!(status.success(), "txt2lps failed with status: {status}");
-
-        // Ensure the generated LPS can be read back before exploring it.
-        let _ = File::open(&lps_path).expect("Failed to open generated LPS");
-        assert_cfg_matches_explicit(&lps_path);
+        assert_cfg_matches_explicit(&spec_path);
     });
 }

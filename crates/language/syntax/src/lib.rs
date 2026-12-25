@@ -35,6 +35,7 @@ pub use parse::Rule;
 pub use parse::parse_action_names;
 pub use parse::parse_allow_action_names;
 pub use parse::parse_comm_expr_set;
+pub use random::random_boolean_lps::random_boolean_lps;
 pub use random::random_boolean_pbes::BooleanPbesConfig;
 pub use random::random_boolean_pbes::random_boolean_pbes;
 pub use random::random_data_expression::random_boolean_data_expression;
