@@ -104,10 +104,10 @@ pub mod internal {
     /// Makes the lowering of `data` include the system-defined operations of the sorts of
     /// `variables`, of the sorts that `expressions` use, and of the sorts these need.
     /// `expressions` were checked against `data`.
-    pub fn add_context_sorts(
+    pub fn add_context_sorts<'a>(
         data: &mut DataSpecification,
         variables: impl IntoIterator<Item = ResolvedSortId>,
-        expressions: &[crate::TypedExpression],
+        expressions: impl IntoIterator<Item = &'a crate::TypedExpression>,
     ) -> Result<(), crate::InferenceError> {
         data.add_context_sorts(variables, expressions)
     }

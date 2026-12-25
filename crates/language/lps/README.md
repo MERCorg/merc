@@ -14,7 +14,8 @@ supported.
 A `.lps` file stores only the user defined part of the data specification.
 Reading one normalises its sorts and adds the system defined part, so that a
 rewriter can be built from the result, and writing leaves that part out again. An
-LPS that is built in memory is assumed to be normalised and complete as well.
+LPS that is lowered from text is normalised and complete in the same way; one that
+is built term by term is assumed to be.
 
 The crate also explores the state space of a linear process explicitly,
 optionally in parallel, or symbolically, using only the term rewriters and
@@ -38,6 +39,24 @@ for summand in &lps.action_summands {
     println!("{} -> {}", summand.condition, summand.action);
 }
 write_lps(&lps, File::create("copy.lps").unwrap()).unwrap();
+```
+
+A specification that is already linear can also be written as text, which
+`LinearProcessSpecification::from_text` parses, type checks and lowers to terms.
+Nothing is linearised or simplified:
+
+```rust
+use merc_lps::LinearProcessSpecification;
+
+let lps = LinearProcessSpecification::from_text("
+    act a: Nat;
+    proc P(n: Nat) =
+        sum b: Bool . (n < 3) -> a(n) . P(n = if(b, n + 1, 0))
+      + (n == 3) -> delta;
+    init P(0);
+").unwrap();
+assert_eq!(lps.action_summands.len(), 1);
+assert_eq!(lps.deadlock_summands.len(), 1);
 ```
 
 The `merc-lps` tool in `tools/lps` exposes the exploration.

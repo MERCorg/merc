@@ -30,6 +30,7 @@ log.workspace = true
 rayon.workspace = true
 
 [dev-dependencies]
+merc_native_lps.workspace = true
 merc_reduction.workspace = true
 merc_syntax.workspace = true
 tempfile.workspace = true

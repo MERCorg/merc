@@ -73,6 +73,9 @@ merc_lowering = { path = "../../crates/language/lowering" }
 merc_typecheck = { path = "../../crates/language/typecheck" }
 merc_syntax = { path = "../../crates/language/syntax" }
 
+# The LPS crate of the root workspace, which has the same name as the one here.
+merc_native_lps = { package = "merc_lps", path = "../../crates/language/lps" }
+
 oxidd = { version = "0.13", features = ["multi-threading"] }
 
 # [patch."https://github.com/MERCorg/mCRL2-sys"]

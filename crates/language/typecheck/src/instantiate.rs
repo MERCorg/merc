@@ -761,10 +761,10 @@ fn collect_component_sorts(sort: &SortExpression, out: &mut Vec<SortExpression>)
 /// were checked against the specification of `ctx` and `spec`: the sorts of
 /// their nodes, of the arguments and results of the functions they apply, and
 /// of the variables they bind.
-pub(crate) fn expression_sorts(
+pub(crate) fn expression_sorts<'a>(
     ctx: &TypeCheckContext,
     spec: &UntypedDataSpecification,
-    expressions: &[TypedExpression],
+    expressions: impl IntoIterator<Item = &'a TypedExpression>,
 ) -> Vec<SortExpression> {
     let mut sorts = Vec::new();
     let mut ids: HashSet<ResolvedSortId> = HashSet::new();
