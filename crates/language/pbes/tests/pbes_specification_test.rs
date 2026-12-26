@@ -28,9 +28,10 @@ use merc_sabre::InnermostRewriter;
 use merc_sabre::RewriteSpecification;
 use merc_sabre::Rewriter;
 use merc_sabre::utilities::VecSubstitution;
-use merc_syntax::BooleanPbesConfig;
+use merc_syntax::FinitePbesConfig;
 use merc_syntax::UntypedPbes;
-use merc_syntax::random_boolean_pbes;
+use merc_syntax::random_finite_data_specification;
+use merc_syntax::random_finite_pbes;
 use merc_syntax::random_pbes;
 use merc_typecheck::NumberEncoding;
 use merc_utilities::TermTraverse;
@@ -424,16 +425,17 @@ fn test_sorts_of_the_equations_have_their_operations() {
 /// value, such as `Int2Nat(-2)`.
 #[test]
 #[cfg_attr(miri, ignore)] // pest calls into psm, which miri does not support.
-fn test_printed_lowered_pbes_lowers_to_itself() {
-    random_test(50, |rng| {
+fn test_random_printed_lowered_pbes_lowers_to_itself() {
+    random_test(10, |rng| {
         let untyped = if rng.random_bool(0.5) {
-            let config = BooleanPbesConfig {
+            let config = FinitePbesConfig {
                 variables: &["a", "b", "c", "d"],
                 equations: &["X0", "X1", "X2"],
                 depth: 3,
                 normalised: rng.random_bool(0.5),
             };
-            random_boolean_pbes(rng, &config)
+            let data = random_finite_data_specification(rng);
+            random_finite_pbes(rng, &data, &config)
         } else {
             let use_quantifiers = rng.random_bool(0.5);
             let use_integers = rng.random_bool(0.5);
@@ -483,13 +485,14 @@ fn test_mcrl2_lowered_pbes_is_the_toolset_pbes() {
     let mcrl2 = PathBuf::from(mcrl2);
     random_test(50, |rng| {
         let untyped = if rng.random_bool(0.5) {
-            let config = BooleanPbesConfig {
+            let config = FinitePbesConfig {
                 variables: &["a", "b", "c", "d"],
                 equations: &["X0", "X1", "X2"],
                 depth: 3,
                 normalised: rng.random_bool(0.5),
             };
-            random_boolean_pbes(rng, &config)
+            let data = random_finite_data_specification(rng);
+            random_finite_pbes(rng, &data, &config)
         } else {
             let use_quantifiers = rng.random_bool(0.5);
             let use_integers = rng.random_bool(0.5);

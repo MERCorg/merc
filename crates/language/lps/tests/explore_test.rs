@@ -56,7 +56,6 @@ use merc_symbolic::LddLenCache;
 use merc_symbolic::ReachabilityOptions;
 use merc_symbolic::SymbolicLpsOptions;
 use merc_symbolic::ldd_len;
-use merc_syntax::random_boolean_lps;
 use merc_utilities::MercError;
 use merc_utilities::Timing;
 use merc_utilities::random_test;
@@ -559,9 +558,9 @@ fn test_undecided_locations_are_not_control_flow() {
     assert!(cfg.control_flow_parameters().is_empty());
 }
 
-/// A random LPS over at most three Boolean parameters, see [random_boolean_lps].
+/// The lowering of a [random_lps](merc_syntax::random_lps) over at most three parameters.
 fn random_lps<R: Rng>(rng: &mut R) -> LinearProcessSpecification {
-    let spec = random_boolean_lps(rng, &["p", "q", "r"], 3);
+    let spec = merc_syntax::random_lps(rng, &["p", "q", "r"], 3);
     LinearProcessSpecification::from_specification(&ProcessSpecification::from_untyped(spec).unwrap()).unwrap()
 }
 

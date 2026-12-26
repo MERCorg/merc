@@ -34,7 +34,6 @@ use merc_native_lps::RewriterKind;
 use merc_native_lps::explore_lps_explicit as explore_native_lps_explicit;
 use merc_reduction::Equivalence;
 use merc_reduction::compare_lts;
-use merc_syntax::random_boolean_lps;
 use merc_syntax::random_lps;
 use merc_utilities::Timing;
 use merc_utilities::random_test;
@@ -302,7 +301,7 @@ fn test_mcrl2_explore_dining3_local_cache() {
 /// [`explore_lps_explicit`], and asserts strong bisimilarity against `lps2lts`.
 ///
 /// Random specs are written to a temp file and converted with `txt2lps` (no
-/// linearisation step required for the FSM-shaped output of [`random_lps`]).
+/// linearisation step required for the output of [`random_lps`]).
 fn compare_random_lps_with_lps2lts(strategy: CachingStrategy) {
     let Ok(mcrl2_path) = std::env::var("MCRL2_PATH") else {
         println!("Skipping test: MCRL2_PATH not set");
@@ -318,7 +317,7 @@ fn compare_random_lps_with_lps2lts(strategy: CachingStrategy) {
     let aut_path = temp_dir.path().join("reference.aut");
 
     random_test(20, |rng| {
-        let spec = random_lps(rng, 5, 3, 0.4);
+        let spec = random_lps(rng, &["p", "q", "r"], 6);
         std::fs::write(&spec_path, spec.to_string()).expect("Failed to write random LPS spec");
 
         let status =
@@ -487,7 +486,7 @@ fn test_explore_parallel_random_lps() {
     let spec_path = temp_dir.path().join("spec.mcrl2");
 
     random_test(20, |rng| {
-        let spec = random_lps(rng, 5, 3, 0.4);
+        let spec = random_lps(rng, &["p", "q", "r"], 6);
         std::fs::write(&spec_path, spec.to_string()).expect("Failed to write random LPS spec");
         assert_parallel_matches_sequential(&spec_path);
     });
@@ -581,7 +580,7 @@ fn test_lps_from_text_agrees_with_mcrl2() {
 fn test_random_lps_from_text_agrees_with_mcrl2() {
     let iterations = if cfg!(debug_assertions) { 10 } else { 100 };
     random_test(iterations, |rng| {
-        let spec = random_boolean_lps(rng, &["p", "q", "r"], 5);
+        let spec = random_lps(rng, &["p", "q", "r"], 5);
         assert_native_lps_matches_mcrl2(&spec.to_string());
     });
 }

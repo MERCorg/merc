@@ -2,8 +2,11 @@ use rand::Rng;
 use rand::RngExt;
 use rand::seq::IndexedRandom;
 
-use merc_utilities::Span;
-
+use super::random_data_expression::declare;
+use super::random_scope::random_finite_sort;
+use super::random_scope::random_global_variables;
+use super::random_scope::random_parameters;
+use super::random_scope::unused_name;
 use crate::DataExpr;
 use crate::DataExprBinaryOp;
 use crate::FixedPointOperator;
@@ -16,23 +19,33 @@ use crate::PropVarDecl;
 use crate::PropVarInst;
 use crate::Quantifier;
 use crate::Sort;
-use crate::SortDecl;
-use crate::SortExpression;
 use crate::SortExpressionKind;
+use crate::UntypedDataSpecification;
 use crate::UntypedPbes;
-use crate::random_boolean_data_expression;
 use crate::random_data_specification;
 use crate::random_value_expression;
 
-/// Generates a random PBES whose predicate variables additionally carry one parameter typed with
-/// a sort from a freshly generated [`crate::random_data_specification`] (a struct, container, or
-/// function sort), exercising the type checker on richer parameter sorts than plain Bool/Nat
-/// parameters alone would.
+/// The names of the quantified variables, which are not names of parameters.
+const QUANTIFIED_VARIABLES: &[&str] = &["t", "u", "v", "w"];
+
+/// A random PBES over a [random_data_specification] with the given `sort_count` and `max_sort_depth`.
+/// The predicate variables have Boolean parameters, natural numbers if `use_integers` is set, and a
+/// parameter of a declared sort if there is one.
 ///
-/// `sort_count`/`max_sort_depth` control the generated data specification, exactly as in
-/// `random_data_specification`. `atom_count` and `propvar_count` together control the expression
-/// size: their sum determines the recursion depth, and their ratio determines how often a leaf is
-/// a predicate variable instantiation versus a `val(...)` atom.
+/// The sum of `atom_count` and `propvar_count` determines the size of the formulas, and their ratio
+/// how often a leaf is a predicate variable rather than a `val(...)`. The formulas have quantifiers
+/// if `use_quantifiers` is set, over finite sorts, or natural numbers with a bound of three.
+///
+/// # Postconditions
+///
+/// - It type checks, and is monotone: every predicate variable is below an even number of negations
+///   and left-hand sides of implications.
+/// - If `sort_count` is zero and `use_integers` is false, all parameters are Booleans and there are no
+///   global variables.
+///
+/// # Panics
+///
+/// If `equation_count` is zero.
 #[allow(clippy::too_many_arguments)] // each parameter tunes an independent generator knob
 pub fn random_pbes<R: Rng>(
     rng: &mut R,
@@ -45,315 +58,160 @@ pub fn random_pbes<R: Rng>(
     use_integers: bool,
 ) -> UntypedPbes {
     let data_specification = random_data_specification(rng, sort_count, max_sort_depth);
-    let pred_vars: Vec<PredVar> = (0..equation_count)
-        .map(|i| make_pred_var(rng, i, use_integers, &data_specification.sort_declarations))
-        .collect();
-    let mut pbes = random_pbes_from_pred_vars(
-        rng,
-        pred_vars,
-        atom_count,
-        propvar_count,
-        use_quantifiers,
-        &data_specification.sort_declarations,
-    );
-    pbes.data_specification = data_specification;
-    pbes
-}
-
-const PRED_INTS: &[&str] = &["m", "n"];
-const PRED_BOOLS: &[&str] = &["b", "c"];
-const QUANT_INTS: &[&str] = &["t", "u", "v", "w"];
-
-/// Parameters held constant throughout the random PBES generation.
-struct PbesGenConfig<'a> {
-    /// The predicate variables available for instantiation in leaves.
-    predicate_vars: &'a [PredVar],
-
-    /// Whether quantifiers may be generated.
-    use_quantifiers: bool,
-
-    /// Probability that a leaf is a predicate variable instantiation rather than
-    /// a `val(...)` atom.
-    propvar_probability: f64,
-
-    /// The declared sorts of the random data specification a predicate variable's rich
-    /// (non-Bool, non-integer) parameters, if any, are drawn from.
-    sort_decls: &'a [SortDecl],
-}
-
-fn random_pbes_from_pred_vars<R: Rng>(
-    rng: &mut R,
-    pred_vars: Vec<PredVar>,
-    atom_count: usize,
-    propvar_count: usize,
-    use_quantifiers: bool,
-    sort_decls: &[SortDecl],
-) -> UntypedPbes {
-    let total = (atom_count + propvar_count).max(1);
-    let propvar_prob = propvar_count as f64 / total as f64;
-    let depth = total.ilog2() as usize + 1;
-
-    let config = PbesGenConfig {
-        predicate_vars: &pred_vars,
-        use_quantifiers,
-        propvar_probability: propvar_prob,
-        sort_decls,
-    };
-
-    let mut equations = Vec::new();
-    for pv in &pred_vars {
-        let freevars = pv.expr_freevars();
-        let formula = random_pbes_expr(rng, depth, &freevars, &config, false);
-        let operator = if rng.random_bool(0.5) {
-            FixedPointOperator::Least
-        } else {
-            FixedPointOperator::Greatest
-        };
-        equations.push(PbesEquation::new(operator, pv.to_decl(), formula));
+    let global_variables = random_global_variables(rng, &data_specification);
+    let mut pool = vec![("b", Sort::Bool), ("c", Sort::Bool)];
+    if use_integers {
+        pool.extend([("m", Sort::Nat), ("n", Sort::Nat)]);
     }
-
-    let first = &pred_vars[0];
-    let init_args: Vec<DataExpr> = first
-        .params
-        .iter()
-        .map(|(_, sort)| random_value_expression(rng, sort_decls, sort, &[], 2))
+    let variables: Vec<PropVarDecl> = (0..equation_count)
+        .map(|index| {
+            let parameters = random_parameters(rng, &data_specification, &pool, &format!("rich{index}"));
+            PropVarDecl::new(format!("X{index}"), parameters)
+        })
         .collect();
-    let init = PropVarInst::new(first.name.clone(), init_args);
+
+    let size = (atom_count + propvar_count).max(1);
+    let generator = Generator {
+        data: &data_specification,
+        variables: &variables,
+        use_quantifiers,
+        use_integers,
+        instantiation_probability: propvar_count as f64 / size as f64,
+    };
+    let equations = variables
+        .iter()
+        .map(|variable| {
+            let scope = [global_variables.as_slice(), &variable.parameters].concat();
+            let formula = generator.formula(rng, size.ilog2() as usize + 1, &scope, false);
+            PbesEquation::new(random_fixed_point(rng), variable.clone(), formula)
+        })
+        .collect();
+    let init = random_instantiation(rng, &data_specification, &variables[0], &global_variables);
 
     UntypedPbes {
-        data_specification: Default::default(),
-        global_variables: Vec::new(),
+        global_variables,
         equations,
         init,
+        data_specification,
     }
 }
 
-fn random_leaf<R: Rng>(rng: &mut R, freevars: &[IdDecl], config: &PbesGenConfig, negated: bool) -> PbesExpr {
-    if !config.predicate_vars.is_empty() && rng.random_bool(config.propvar_probability) {
-        let pv = config
-            .predicate_vars
-            .choose(rng)
-            .expect("There is at least one predicate variable");
-        let args = pv
-            .params
-            .iter()
-            .map(|(_, sort)| random_param_value(rng, sort, freevars, config.sort_decls))
-            .collect();
-        let inst = PropVarInst::new(pv.name.clone(), args);
-        if negated {
-            PbesExprKind::Negation(Box::new(PbesExprKind::PropVarInst(inst).into())).into()
-        } else {
-            PbesExprKind::PropVarInst(inst).into()
-        }
+pub(super) fn random_fixed_point<R: Rng>(rng: &mut R) -> FixedPointOperator {
+    if rng.random_bool(0.5) {
+        FixedPointOperator::Least
     } else {
-        PbesExprKind::DataValExpr(random_boolean_data_expression(rng, freevars)).into()
+        FixedPointOperator::Greatest
     }
 }
 
-/// Generates a value for a predicate-variable parameter of the given sort. Delegates to
-/// [`random_value_expression`] uniformly: unlike calling `random_integer_data_expression`
-/// directly, it keeps a `Pos`/`Nat` target well-sorted (that generator's `Subtract` can produce
-/// `0` or go negative, neither of which is a valid `Pos`/`Nat` value on its own).
-fn random_param_value<R: Rng>(
+/// An instantiation of `variable` with random arguments over the variables in `scope`.
+pub(super) fn random_instantiation<R: Rng>(
     rng: &mut R,
-    sort: &SortExpression,
-    freevars: &[IdDecl],
-    sort_decls: &[SortDecl],
-) -> DataExpr {
-    random_value_expression(rng, sort_decls, sort, freevars, 2)
-}
-
-/// Generates a random PBES expression with the given parameters.
-///
-/// `depth` controls the maximum depth of the generated expression. `config` controls how likely a
-/// leaf is to be a predicate variable instantiation versus a `val(...)` atom, and whether
-/// quantifiers may be generated. If `negated` is true, the top-level polarity is negative, which
-/// biases the generator to produce more negations and implications, which flip polarity.
-fn random_pbes_expr<R: Rng>(
-    rng: &mut R,
-    depth: usize,
-    freevars: &[IdDecl],
-    config: &PbesGenConfig,
-    negated: bool,
-) -> PbesExpr {
-    if depth == 0 {
-        return random_leaf(rng, freevars, config, negated);
-    }
-
-    // Binary operators are over-represented to bias toward non-trivial trees.
-    let op_table: &[u8] = if config.use_quantifiers {
-        &[0, 1, 2, 3, 0, 1, 2, 3, 4, 5]
-    } else {
-        &[0, 1, 2, 3]
-    };
-    let op = *op_table.choose(rng).expect("The operator table is not empty");
-
-    match op {
-        0 => {
-            let inner = random_pbes_expr(rng, depth - 1, freevars, config, !negated);
-            PbesExprKind::Negation(Box::new(inner)).into()
-        }
-        1 => {
-            let l = random_pbes_expr(rng, depth - 1, freevars, config, negated);
-            let r = random_pbes_expr(rng, depth - 1, freevars, config, negated);
-            PbesExprKind::Binary {
-                op: PbesExprBinaryOp::Conjunction,
-                lhs: Box::new(l),
-                rhs: Box::new(r),
-            }
-            .into()
-        }
-        2 => {
-            let l = random_pbes_expr(rng, depth - 1, freevars, config, negated);
-            let r = random_pbes_expr(rng, depth - 1, freevars, config, negated);
-            PbesExprKind::Binary {
-                op: PbesExprBinaryOp::Disjunction,
-                lhs: Box::new(l),
-                rhs: Box::new(r),
-            }
-            .into()
-        }
-        3 => {
-            // Antecedent flips polarity for monotonicity.
-            let l = random_pbes_expr(rng, depth - 1, freevars, config, !negated);
-            let r = random_pbes_expr(rng, depth - 1, freevars, config, negated);
-            PbesExprKind::Binary {
-                op: PbesExprBinaryOp::Implies,
-                lhs: Box::new(l),
-                rhs: Box::new(r),
-            }
-            .into()
-        }
-        4 => random_quantifier(rng, Quantifier::Forall, depth - 1, freevars, config, negated),
-        5 => random_quantifier(rng, Quantifier::Exists, depth - 1, freevars, config, negated),
-        _ => unreachable!(),
-    }
-}
-
-/// Generates a random quantifier expression. The quantifier variable is always of type Nat and is
-/// artificially bounded (e.g. `forall t. t < 3 => body`) to ensure termination of the generator,
-/// and is added to `freevars` when generating the body. If `negated` is true, the quantifier is
-/// generated with negative polarity, which biases the generator to produce more negations and
-/// implications, which flip polarity.
-fn random_quantifier<R: Rng>(
-    rng: &mut R,
-    quantifier: Quantifier,
-    depth: usize,
-    freevars: &[IdDecl],
-    config: &PbesGenConfig,
-    negated: bool,
-) -> PbesExpr {
-    let available: Vec<&str> = QUANT_INTS
+    data: &UntypedDataSpecification,
+    variable: &PropVarDecl,
+    scope: &[IdDecl],
+) -> PropVarInst {
+    let arguments = variable
+        .parameters
         .iter()
-        .filter(|&&q| !freevars.iter().any(|fv| fv.identifier.node == q))
-        .copied()
+        .map(|parameter| random_value_expression(rng, data, &parameter.sort, scope, 2))
         .collect();
+    PropVarInst::new(variable.identifier.to_string(), arguments)
+}
 
-    if available.is_empty() {
-        return random_leaf(rng, freevars, config, negated);
-    }
-
-    let var_name = (*available.choose(rng).expect("available is non-empty")).to_string();
-    let var_decl = IdDecl::new(
-        var_name.clone(),
-        SortExpressionKind::Simple(Sort::Nat).into(),
-        Span::default(),
-    );
-
-    let mut new_freevars = freevars.to_vec();
-    new_freevars.push(as_expr_decl(&var_name, &SortExpressionKind::Simple(Sort::Nat).into()));
-
-    let body = random_pbes_expr(rng, depth, &new_freevars, config, negated);
-
-    // Bound the quantifier variable to ensure termination: forall t. t < 3 => body  /  exists t. t < 3 && body
-    let bound = PbesExprKind::DataValExpr(DataExpr::binary(
-        DataExprBinaryOp::LessThan,
-        DataExpr::id(var_name),
-        DataExpr::number(3),
-    ))
-    .into();
-    let bounded_body = match quantifier {
-        Quantifier::Forall => PbesExprKind::Binary {
-            op: PbesExprBinaryOp::Implies,
-            lhs: Box::new(bound),
-            rhs: Box::new(body),
-        }
-        .into(),
-        Quantifier::Exists => PbesExprKind::Binary {
-            op: PbesExprBinaryOp::Conjunction,
-            lhs: Box::new(bound),
-            rhs: Box::new(body),
-        }
-        .into(),
-    };
-
-    PbesExprKind::Quantifier {
-        quantifier,
-        variables: vec![var_decl],
-        body: Box::new(bounded_body),
+fn binary(op: PbesExprBinaryOp, lhs: PbesExpr, rhs: PbesExpr) -> PbesExpr {
+    PbesExprKind::Binary {
+        op,
+        lhs: Box::new(lhs),
+        rhs: Box::new(rhs),
     }
     .into()
 }
 
-fn as_expr_decl(name: &str, sort: &SortExpression) -> IdDecl {
-    IdDecl::new(name.to_string(), sort.clone(), Span::default())
+struct Generator<'a> {
+    data: &'a UntypedDataSpecification,
+    /// The predicate variables.
+    variables: &'a [PropVarDecl],
+    use_quantifiers: bool,
+    use_integers: bool,
+    /// The probability that a leaf is a predicate variable instantiation rather than a `val(...)`.
+    instantiation_probability: f64,
 }
 
-struct PredVar {
-    name: String,
-    params: Vec<(String, SortExpression)>,
-}
-
-impl PredVar {
-    fn to_decl(&self) -> PropVarDecl {
-        let params = self
-            .params
-            .iter()
-            .map(|(name, sort)| IdDecl::new(name.clone(), sort.clone(), Span::default()))
-            .collect();
-        PropVarDecl::new(self.name.clone(), params)
-    }
-
-    fn expr_freevars(&self) -> Vec<IdDecl> {
-        self.params
-            .iter()
-            .map(|(name, sort)| as_expr_decl(name, sort))
-            .collect()
-    }
-}
-
-/// Generates a predicate variable's parameter list: 0-2 classic Bool/Nat parameters, plus one
-/// additional parameter typed with a sort declared in `sort_decls` -- exercising the type checker
-/// on struct/container/function parameter sorts that plain Bool/Nat parameters never generate.
-fn make_pred_var<R: Rng>(rng: &mut R, index: usize, use_integers: bool, sort_decls: &[SortDecl]) -> PredVar {
-    let size = rng.random_range(0..=2usize);
-    let mut pool: Vec<&str> = if use_integers {
-        PRED_INTS.iter().chain(PRED_BOOLS.iter()).copied().collect()
-    } else {
-        PRED_BOOLS.to_vec()
-    };
-    let mut params = Vec::new();
-    for _ in 0..size {
-        if pool.is_empty() {
-            break;
+impl Generator<'_> {
+    fn leaf<R: Rng>(&self, rng: &mut R, scope: &[IdDecl], negated: bool) -> PbesExpr {
+        if !rng.random_bool(self.instantiation_probability) {
+            let sort = SortExpressionKind::Simple(Sort::Bool).into();
+            return PbesExprKind::DataValExpr(random_value_expression(rng, self.data, &sort, scope, 2)).into();
         }
-        let idx = rng.random_range(0..pool.len());
-        let name = pool.remove(idx).to_string();
-        let sort = if PRED_BOOLS.contains(&name.as_str()) {
-            Sort::Bool
+        let variable = self.variables.choose(rng).expect("this is a right-hand side");
+        let instantiation = PbesExprKind::PropVarInst(random_instantiation(rng, self.data, variable, scope)).into();
+        if negated {
+            PbesExprKind::Negation(Box::new(instantiation)).into()
         } else {
-            Sort::Nat
+            instantiation
+        }
+    }
+
+    /// A random formula over the variables in `scope` that nests at most `depth` operators, not
+    /// counting the negation of a leaf. It occurs below an odd number of negations if it is `negated`.
+    fn formula<R: Rng>(&self, rng: &mut R, depth: usize, scope: &[IdDecl], negated: bool) -> PbesExpr {
+        if depth == 0 {
+            return self.leaf(rng, scope, negated);
+        }
+        // Without quantifiers, the last operator is not chosen.
+        match rng.random_range(0..if self.use_quantifiers { 5 } else { 4 }) {
+            0 => PbesExprKind::Negation(Box::new(self.formula(rng, depth - 1, scope, !negated))).into(),
+            1 => binary(
+                PbesExprBinaryOp::Conjunction,
+                self.formula(rng, depth - 1, scope, negated),
+                self.formula(rng, depth - 1, scope, negated),
+            ),
+            2 => binary(
+                PbesExprBinaryOp::Disjunction,
+                self.formula(rng, depth - 1, scope, negated),
+                self.formula(rng, depth - 1, scope, negated),
+            ),
+            3 => binary(
+                PbesExprBinaryOp::Implies,
+                self.formula(rng, depth - 1, scope, !negated),
+                self.formula(rng, depth - 1, scope, negated),
+            ),
+            _ => self.quantifier(rng, depth - 1, scope, negated),
+        }
+    }
+
+    fn quantifier<R: Rng>(&self, rng: &mut R, depth: usize, scope: &[IdDecl], negated: bool) -> PbesExpr {
+        let Some(name) = unused_name(QUANTIFIED_VARIABLES, scope) else {
+            return self.leaf(rng, scope, negated);
         };
-        params.push((name, SortExpressionKind::Simple(sort).into()));
-    }
+        let is_number = self.use_integers && rng.random_bool(0.5);
+        let sort = if is_number {
+            SortExpressionKind::Simple(Sort::Nat).into()
+        } else {
+            random_finite_sort(rng, self.data)
+        };
+        let variable = declare(name, sort);
+        let scope = [scope, std::slice::from_ref(&variable)].concat();
+        let mut body = self.formula(rng, depth, &scope, negated);
 
-    if let Some(decl) = sort_decls.choose(rng) {
-        let sort_ref = SortExpressionKind::Reference(decl.identifier.clone()).into();
-        params.push((format!("rich{index}"), sort_ref));
-    }
-
-    PredVar {
-        name: format!("X{index}"),
-        params,
+        let quantifier = *[Quantifier::Forall, Quantifier::Exists]
+            .choose(rng)
+            .expect("there are quantifiers");
+        if is_number {
+            // `forall n. n < 3 => body` or `exists n. n < 3 && body`.
+            let bound = DataExpr::binary(DataExprBinaryOp::LessThan, DataExpr::id(name), DataExpr::number(3));
+            let op = match quantifier {
+                Quantifier::Forall => PbesExprBinaryOp::Implies,
+                Quantifier::Exists => PbesExprBinaryOp::Conjunction,
+            };
+            body = binary(op, PbesExprKind::DataValExpr(bound).into(), body);
+        }
+        PbesExprKind::Quantifier {
+            quantifier,
+            variables: vec![variable],
+            body: Box::new(body),
+        }
+        .into()
     }
 }

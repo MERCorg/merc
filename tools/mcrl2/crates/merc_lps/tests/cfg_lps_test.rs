@@ -176,7 +176,7 @@ fn test_cfg_random_lps() {
     let spec_path = temp_dir.path().join("spec.mcrl2");
 
     random_test(20, |rng| {
-        let spec = random_lps(rng, 5, 3, 0.4);
+        let spec = random_lps(rng, &["p", "q", "r"], 6);
         std::fs::write(&spec_path, spec.to_string()).expect("Failed to write random LPS spec");
         assert_cfg_matches_explicit(&spec_path);
     });

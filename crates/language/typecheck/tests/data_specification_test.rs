@@ -2,16 +2,18 @@
 
 use std::collections::HashSet;
 
+use merc_syntax::IdDecl;
 use merc_syntax::SortExpression;
 use merc_syntax::SortExpressionKind;
 use merc_syntax::SourceMap;
 use merc_syntax::UntypedDataSpecification;
+use merc_syntax::random_data_specification;
 use merc_typecheck::DataSpecification;
 use merc_typecheck::InferenceError;
 use merc_typecheck::NumberEncoding;
 use merc_typecheck::WellTypedError;
+use merc_utilities::Span;
 use merc_utilities::random_test;
-use rand::Rng;
 use rand::RngExt;
 
 /// Type checks `text`, asserting it is accepted (`expect_ok`) or rejected.
@@ -522,37 +524,6 @@ fn test_constant_mapping_converted_from_pos_to_nat() {
     );
 }
 
-/// Picks either one of the already-declared sorts or a built-in sort.
-fn random_leaf<R: Rng>(rng: &mut R, earlier: &[String]) -> String {
-    const BASICS: [&str; 5] = ["Bool", "Nat", "Pos", "Int", "Real"];
-    if !earlier.is_empty() && rng.random_bool(0.6) {
-        earlier[rng.random_range(0..earlier.len())].clone()
-    } else {
-        BASICS[rng.random_range(0..BASICS.len())].to_string()
-    }
-}
-
-/// Builds a random (non-structured) sort expression over `earlier` sorts and the
-/// built-in sorts, up to `depth` container/function nestings.
-fn random_sort<R: Rng>(rng: &mut R, earlier: &[String], depth: u32) -> String {
-    if depth == 0 || rng.random_bool(0.4) {
-        return random_leaf(rng, earlier);
-    }
-    match rng.random_range(0..3u32) {
-        0 => {
-            const CONTAINERS: [&str; 5] = ["List", "Set", "Bag", "FSet", "FBag"];
-            let container = CONTAINERS[rng.random_range(0..CONTAINERS.len())];
-            format!("{container}({})", random_sort(rng, earlier, depth - 1))
-        }
-        1 => format!(
-            "({} -> {})",
-            random_leaf(rng, earlier),
-            random_sort(rng, earlier, depth - 1)
-        ),
-        _ => random_leaf(rng, earlier),
-    }
-}
-
 /// Collects the names of every resolved (nominal) sort in `sort`.
 fn collect_resolved_names(sort: &SortExpression, out: &mut Vec<String>) {
     match &sort.node {
@@ -594,37 +565,29 @@ fn collect_resolved_names(sort: &SortExpression, out: &mut Vec<String>) {
 #[cfg_attr(miri, ignore)]
 fn test_random_acyclic_aliases_are_normalized() {
     random_test(100, |rng| {
-        let count = rng.random_range(2..8usize);
-        let names: Vec<String> = (0..count).map(|i| format!("D{i}")).collect();
+        let sort_count = rng.random_range(2..8);
+        let mut spec = random_data_specification(rng, sort_count, 3);
+        spec.map_declarations.clear();
+        spec.equation_declarations.clear();
+
         let mut non_struct_aliases: HashSet<String> = HashSet::new();
-
-        let mut sorts = String::from("sort ");
-        for (i, name) in names.iter().enumerate() {
-            let earlier = &names[0..i];
-            match rng.random_range(0..3u32) {
-                // Abstract sort.
-                0 => sorts.push_str(&format!("{name};\n")),
-                // Non-structured alias over earlier sorts.
-                1 => {
-                    sorts.push_str(&format!("{name} = {};\n", random_sort(rng, earlier, 3)));
-                    non_struct_aliases.insert(name.clone());
-                }
-                // Structured-sort alias (a named representative, kept by normalization).
-                _ => {
-                    let argument = random_leaf(rng, earlier);
-                    sorts.push_str(&format!("{name} = struct c{i}a({argument}) | c{i}b;\n"));
-                }
+        for (index, declaration) in spec.sort_declarations.iter_mut().enumerate() {
+            if rng.random_bool(0.3) {
+                // An abstract sort.
+                declaration.expr = None;
             }
+            if let Some(definition) = &declaration.expr
+                && !matches!(definition.node, SortExpressionKind::Struct { .. })
+            {
+                non_struct_aliases.insert(declaration.identifier.clone());
+            }
+            // Force every sort into a mapping so its normalized form is inspectable.
+            let sort = SortExpressionKind::Reference(declaration.identifier.clone()).into();
+            spec.map_declarations
+                .push(IdDecl::new(format!("g{index}"), sort, Span::default()));
         }
+        let text = spec.to_string();
 
-        // Force every sort into a mapping so its normalized form is inspectable.
-        let mut maps = String::from("map ");
-        for (i, name) in names.iter().enumerate() {
-            maps.push_str(&format!("g{i}: {name};\n"));
-        }
-        let text = format!("{sorts}{maps}");
-
-        let spec = UntypedDataSpecification::parse(&text).unwrap_or_else(|e| panic!("should parse:\n{text}\n{e:?}"));
         let checked =
             DataSpecification::from_untyped(spec).unwrap_or_else(|e| panic!("should type check:\n{text}\n{e:?}"));
 

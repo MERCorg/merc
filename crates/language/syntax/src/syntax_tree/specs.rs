@@ -30,6 +30,7 @@ use super::ProcessName;
 use super::PropVarName;
 use super::Show;
 use super::SortExpression;
+use super::SortExpressionKind;
 use super::SortId;
 use super::TypeVarId;
 
@@ -86,6 +87,59 @@ impl UntypedDataSpecification {
             .extend_from_slice(&other_spec.equation_declarations);
         self.type_var_declarations
             .extend_from_slice(&other_spec.type_var_declarations);
+    }
+
+    /// Declares the mapping `name` from the sorts of `parameters` to `range`, or a constant when there
+    /// are none.
+    pub(crate) fn declare_mapping(&mut self, name: &str, parameters: &[IdDecl], range: SortExpression) {
+        let domain = parameters
+            .iter()
+            .map(|parameter| parameter.sort.clone())
+            .reduce(|lhs, rhs| {
+                SortExpressionKind::Product {
+                    lhs: Box::new(lhs),
+                    rhs: Box::new(rhs),
+                }
+                .into()
+            });
+        let sort = match domain {
+            Some(domain) => SortExpressionKind::Function {
+                domain: Box::new(domain),
+                range: Box::new(range),
+            }
+            .into(),
+            None => range,
+        };
+        self.map_declarations
+            .push(IdDecl::new(name.to_string(), sort, Span::default()));
+    }
+
+    /// Adds the mapping `name` with the equation `name(parameters) = body`, where `body` has the sort
+    /// `range`, or a constant when there are no parameters. They have no source location.
+    pub fn define(&mut self, name: &str, parameters: Vec<IdDecl>, range: SortExpression, body: DataExpr) {
+        self.declare_mapping(name, &parameters, range);
+        let mut lhs = DataExpr::id(name);
+        if !parameters.is_empty() {
+            let arguments = parameters
+                .iter()
+                .map(|parameter| DataExpr::id(parameter.identifier.as_str()))
+                .collect();
+            lhs = DataExpr::apply(lhs, arguments);
+        }
+        self.equation_declarations.push(
+            EqnSpecData {
+                variables: parameters,
+                equations: vec![EqnDecl {
+                    condition: None,
+                    lhs,
+                    rhs: body,
+                    span: Span::default(),
+                    id: None,
+                }],
+                id: None,
+            }
+            .into(),
+        );
     }
 }
 

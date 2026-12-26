@@ -325,9 +325,9 @@ fn test_random_raised_normal_forms_have_no_internal_symbols_and_the_same_value()
         .collect();
 
     let mut checked = Checked::default();
-    random_test(1, |rng| {
+    random_test(3, |rng| {
         for encoding in ENCODINGS {
-            let cases: Vec<(SortExpression, DataExpr)> = (0..75)
+            let cases: Vec<(SortExpression, DataExpr)> = (0..25)
                 .map(|_| {
                     let sort = sorts.choose(rng).expect("not empty").clone();
                     let expr = random_expression(rng, &sort, encoding);

@@ -347,13 +347,19 @@ impl PbesSrfLps {
 
         let mut initial_state = Vec::with_capacity(1 + num_params);
         initial_state.push(initial_eq_idx);
+        // The states consist of normal forms: the rewriter does not rewrite the values that it
+        // substitutes for the parameters.
+        let context = LearnSuccessorsContext::from_data_spec(&data_spec, &rewriter);
         for arg in initial_pvi.arguments().iter() {
+            // SAFETY: `arg` protects its term during the rewriting.
+            let rewritten = context.rewrite_under_sigma(&unsafe { DataExpressionRef::from_address(arg.address()) });
             // SAFETY: the term is interned into `value_mapping`, a `Protected`
             // container that keeps every interned term live through GC marking
             // for as long as the mapping exists.
-            let (idx, _) = value_mapping.insert(unsafe { DataExpressionRef::from_address(arg.address()) });
+            let (idx, _) = value_mapping.insert(unsafe { DataExpressionRef::from_address(rewritten.address()) });
             initial_state.push(idx);
         }
+        drop(context);
 
         // Flatten (equation, srf_summand) pairs into a single summand list,
         // recording which flat indices belong to each equation.

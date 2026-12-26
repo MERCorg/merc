@@ -116,6 +116,26 @@ fn test_unused_quantified_variable_is_removed() {
     assert_eq!(solve(&explore_with(&pbes, true).unwrap()), Player::Even);
 }
 
+/// The condition of an implication bounds a universal quantifier, however it is written, so only the
+/// values below 3 are enumerated.
+#[test]
+#[cfg_attr(miri, ignore)] // Rewriting is too slow under miri
+fn test_condition_of_an_implication_bounds_a_quantifier() {
+    for body in [
+        "val(n < 3) => X(n)",
+        "(val(n < 5) && val(n < 3)) => X(n)",
+        "!!val(n < 3) => X(n)",
+        "val(!(n < 3)) || X(n)",
+    ] {
+        let pbes = pbes(&format!("pbes nu X(m: Nat) = forall n: Nat . {body}; init X(0);"));
+        for prepare in [false, true] {
+            let game = explore_with(&pbes, prepare).unwrap();
+            assert_eq!(solve(&game), Player::Even, "for {body}");
+            assert_eq!(instantiations(&game), ["X(0)", "X(1)", "X(2)"], "for {body}");
+        }
+    }
+}
+
 /// The outer fixpoint decides an infinite alternation.
 #[test]
 #[cfg_attr(miri, ignore)] // Building the rewriter is too slow under miri

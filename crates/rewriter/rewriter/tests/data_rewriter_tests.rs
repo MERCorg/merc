@@ -1,7 +1,6 @@
 //! Tests that the data rewriter gives the normal forms of the engine it wraps, decides quantifiers
 //! and enumerates solutions, for every kind that supports it.
 
-use std::fmt::Write;
 use std::ops::ControlFlow;
 
 use merc_data::BinderType;
@@ -25,91 +24,89 @@ use merc_sabre::SabreRewriter;
 use merc_sabre::test_utility::assert_contexts_are_independent;
 use merc_sabre::test_utility::create_rewrite_rule;
 use merc_sabre::utilities::SliceSubstitution;
+use merc_syntax::ComplexSort;
+use merc_syntax::DataExpr;
+use merc_syntax::DataExprBinaryOp;
+use merc_syntax::Sort;
+use merc_syntax::SortExpression;
+use merc_syntax::SortExpressionKind;
 use merc_syntax::UntypedDataSpecification;
+use merc_syntax::random_finite_data_specification;
+use merc_syntax::random_value_expression;
 use merc_typecheck::DataSpecification;
 use merc_utilities::random_test;
+use rand::Rng;
 use rand::RngExt;
-use rand::rngs::StdRng;
+use rand::seq::IndexedRandom;
 
 /// The kinds that decide quantifiers.
 const DECIDING: [RewriterKind; 3] = [RewriterKind::Innermost, RewriterKind::Jitty, RewriterKind::Sabre];
 
-/// Returns a specification that defines a constant for each of the `expressions`, with the given
-/// sort, and the lowered expressions.
-fn lower(sort: &str, expressions: &[String]) -> (Mcrl2DataSpecification, Vec<DataExpression>) {
-    let mut source = String::new();
-    for (index, expression) in expressions.iter().enumerate() {
-        writeln!(source, "map goal{index}: {sort}; eqn goal{index} = {expression};").unwrap();
-    }
-    let untyped = UntypedDataSpecification::parse(&source).unwrap();
+/// Returns the lowered specification, and the definitions of its constants `goal0`, `goal1`, etc.
+fn lower_goals(untyped: UntypedDataSpecification) -> (Mcrl2DataSpecification, Vec<DataExpression>) {
     let data_spec = lower_data_specification(&DataSpecification::from_untyped(untyped).unwrap());
-
-    let lowered: Vec<DataExpression> = (0..expressions.len())
-        .map(|index| {
-            let name = format!("goal{index}");
-            data_spec
-                .equations()
-                .iter()
-                .find(|equation| {
-                    equation
-                        .lhs()
-                        .protect()
-                        .try_data_function_symbol()
-                        .is_some_and(|symbol| symbol.name().value() == name)
-                })
-                .expect("every goal has an equation")
-                .rhs()
-                .protect()
+    let goals = data_spec
+        .equations()
+        .iter()
+        .filter(|equation| {
+            let lhs = equation.lhs().protect();
+            lhs.try_data_function_symbol()
+                .is_some_and(|symbol| symbol.name().value().starts_with("goal"))
         })
+        .map(|equation| equation.rhs().protect())
         .collect();
-    (data_spec, lowered)
+    (data_spec, goals)
 }
 
-/// Returns a random closed boolean expression.
-fn random_expression(rng: &mut StdRng, depth: usize) -> String {
-    if depth == 0 {
-        return ["true", "false"][rng.random_range(0..2)].to_string();
+/// Returns a random specification with ten terms to rewrite.
+fn random_goals(rng: &mut impl Rng) -> (Mcrl2DataSpecification, Vec<DataExpression>) {
+    let mut untyped = random_finite_data_specification(rng);
+    let declared = SortExpressionKind::Reference(untyped.sort_declarations[0].identifier.clone());
+    let mut sorts: Vec<SortExpression> = [Sort::Bool, Sort::Pos, Sort::Nat, Sort::Int, Sort::Real]
+        .map(|sort| SortExpressionKind::Simple(sort).into())
+        .to_vec();
+    sorts.push(declared.into());
+    sorts.extend(
+        sorts
+            .clone()
+            .into_iter()
+            .map(|sort| SortExpressionKind::Complex(ComplexSort::List, Box::new(sort)).into()),
+    );
+    for index in 0..10 {
+        let mut sort = sorts.choose(rng).expect("there are sorts").clone();
+        let mut value = random_value_expression(rng, &untyped, &sort, &[], 3);
+        if rng.random_bool(0.5) {
+            let other = random_value_expression(rng, &untyped, &sort, &[], 3);
+            let operators = [DataExprBinaryOp::Equal, DataExprBinaryOp::LessEqual];
+            value = DataExpr::binary(operators.choose(rng).expect("not empty").clone(), value, other);
+            sort = SortExpressionKind::Simple(Sort::Bool).into();
+        }
+        untyped.define(&format!("goal{index}"), Vec::new(), sort, value);
     }
-    match rng.random_range(0..4) {
-        0 => format!("!{}", random_expression(rng, depth - 1)),
-        1 => {
-            let operator = ["<", "<=", "=="][rng.random_range(0..3)];
-            format!(
-                "({} + {} {operator} {} * {})",
-                rng.random_range(0..9),
-                rng.random_range(0..9),
-                rng.random_range(0..5),
-                rng.random_range(0..5)
-            )
-        }
-        _ => {
-            let operator = ["&&", "||", "=>", "=="][rng.random_range(0..4)];
-            let left = random_expression(rng, depth - 1);
-            format!("({left} {operator} {})", random_expression(rng, depth - 1))
-        }
+    let (data_spec, terms) = lower_goals(untyped);
+    assert_eq!(terms.len(), 10);
+    (data_spec, terms)
+}
+
+/// Asserts that the data rewriter for `kind` agrees with `engine` on `terms`.
+fn assert_agrees(
+    kind: RewriterKind,
+    data_spec: &Mcrl2DataSpecification,
+    engine: &mut impl Rewriter,
+    terms: &[DataExpression],
+) {
+    let mut rewriter = DataRewriter::new(kind, data_spec).unwrap();
+    for term in terms {
+        assert_eq!(rewriter.rewrite(term), engine.rewrite(term), "{kind:?} on {term}");
     }
 }
 
-/// Every kind rewrites as the engine it wraps.
+/// Every interpreted kind rewrites as the engine it wraps.
 #[test]
 #[cfg_attr(miri, ignore)] // Test is too slow under miri
 fn test_random_rewriters_agree_with_their_engine() {
-    /// Asserts that the data rewriter for `kind` agrees with `engine` on `terms`.
-    fn assert_agrees(
-        kind: RewriterKind,
-        data_spec: &Mcrl2DataSpecification,
-        engine: &mut impl Rewriter,
-        terms: &[DataExpression],
-    ) {
-        let mut rewriter = DataRewriter::new(kind, data_spec).unwrap();
-        for term in terms {
-            assert_eq!(rewriter.rewrite(term), engine.rewrite(term), "{kind:?} on {term}");
-        }
-    }
-
-    random_test(1, |rng| {
-        let expressions: Vec<String> = (0..50).map(|_| random_expression(rng, 4)).collect();
-        let (data_spec, terms) = lower("Bool", &expressions);
+    random_test(3, |rng| {
+        let (data_spec, terms) = random_goals(rng);
         let spec = RewriteSpecification::from_data_specification(&data_spec);
 
         let naive = NaiveRewriter::new(&spec);
@@ -134,7 +131,19 @@ fn test_random_rewriters_agree_with_their_engine() {
         for term in &terms {
             assert_eq!(sabre.rewrite(term), innermost.rewrite(term), "sabre on {term}");
         }
-        #[cfg(feature = "compiling")]
+    });
+}
+
+/// The compiling rewriter agrees with the innermost rewriter. Every iteration compiles a crate.
+#[cfg(feature = "compiling")]
+#[test]
+#[cfg_attr(miri, ignore)] // Compiles a crate
+fn test_random_compiling_rewriter_agrees_with_innermost() {
+    random_test(1, |rng| {
+        let (data_spec, terms) = random_goals(rng);
+        let innermost = InnermostRewriter::new(&RewriteSpecification::from_data_specification(&data_spec));
+        let mut context = innermost.create_context();
+        let mut innermost = BoundRewriter::new(&innermost, &mut context);
         assert_agrees(RewriterKind::InnermostCompiling, &data_spec, &mut innermost, &terms);
     });
 }
@@ -177,7 +186,12 @@ const QUANTIFIERS: [(&str, bool); 8] = [
 #[test]
 #[cfg_attr(miri, ignore)] // Test is too slow under miri
 fn test_quantifiers_are_decided() {
-    let (data_spec, terms) = lower("Bool", &QUANTIFIERS.map(|(expression, _)| expression.to_string()));
+    let text: String = QUANTIFIERS
+        .iter()
+        .enumerate()
+        .map(|(index, (expression, _))| format!("map goal{index}: Bool; eqn goal{index} = {expression};\n"))
+        .collect();
+    let (data_spec, terms) = lower_goals(UntypedDataSpecification::parse(&text).unwrap());
 
     for kind in DECIDING {
         let mut rewriter = DataRewriter::new(kind, &data_spec).unwrap();
@@ -199,8 +213,8 @@ fn test_quantifiers_are_decided() {
 #[test]
 #[cfg_attr(miri, ignore)] // Test is too slow under miri
 fn test_enumerate_solutions_of_a_body_with_a_quantifier() {
-    let lambda = "lambda n: Nat . n < 7 && exists m: Nat . m <= n && m + m == n".to_string();
-    let (data_spec, lambdas) = lower("Nat -> Bool", &[lambda]);
+    let text = "map goal0: Nat -> Bool; eqn goal0 = lambda n: Nat . n < 7 && exists m: Nat . m <= n && m + m == n;";
+    let (data_spec, lambdas) = lower_goals(UntypedDataSpecification::parse(text).unwrap());
     let lambda = DataAbstraction::from(lambdas[0].clone());
     let variables: Vec<DataVariable> = lambda.variables().into_iter().collect();
     let body: DataExpression = lambda.body().protect();

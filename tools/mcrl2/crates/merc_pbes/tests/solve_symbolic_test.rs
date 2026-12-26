@@ -9,7 +9,9 @@ use merc_symbolic::LDD_CACHE_CAPACITY;
 use merc_symbolic::LDD_NODE_CAPACITY;
 use merc_symbolic::ReachabilityOptions;
 use merc_symbolic::SymbolicLpsOptions;
+use merc_syntax::random_pbes;
 use merc_utilities::Timing;
+use merc_utilities::random_test;
 use merc_vpg::ExtendedParityGame;
 use merc_vpg::PG;
 use merc_vpg::ParityGameBuilder;
@@ -159,17 +161,12 @@ fn test_symbolic_c_text_pbes() {
 
 #[test]
 #[cfg_attr(miri, ignore)] // Oxidd does not work with miri
-fn test_symbolic_random_pbes_seeds() {
-    use merc_syntax::random_pbes;
-    use rand::SeedableRng;
-
-    for seed in 0u64..50 {
-        let mut rng = rand::rngs::SmallRng::seed_from_u64(seed);
-
+fn test_symbolic_random_pbes() {
+    random_test(50, |rng| {
         // Propositional only (no quantifiers, no integers): the symbolic path enumerates every
         // parameter's domain when interning it into an LDD value, so it needs a finite one.
-        let pbes_ast = random_pbes(&mut rng, 0, 0, 3, 2, 3, false, false);
+        let pbes_ast = random_pbes(rng, 0, 0, 3, 2, 3, false, false);
         let text = pbes_ast.to_string();
         assert_symbolic_matches_explicit_from_text(&text);
-    }
+    });
 }

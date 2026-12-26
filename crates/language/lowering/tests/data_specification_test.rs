@@ -426,10 +426,7 @@ fn test_random_used_sorts_have_if_equations() {
         let sort_count = rng.random_range(1..4);
         let untyped = random_data_specification(rng, sort_count, 3);
         let text = untyped.to_string();
-        // A random structured sort may be empty, which the type checker rejects.
-        let Ok(spec) = DataSpecification::from_untyped(untyped) else {
-            return;
-        };
+        let spec = DataSpecification::from_untyped(untyped).unwrap();
         check_used_sorts_have_if_equations(&lower_data_specification(&spec), &text);
     });
 }
