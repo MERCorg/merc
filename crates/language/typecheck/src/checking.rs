@@ -15,6 +15,7 @@ use crate::Roots;
 use crate::TypedExpression;
 use crate::TypingInfo;
 use crate::WellTypedError;
+use crate::check_distinct_variables;
 use crate::infer_expression_in_scope;
 use crate::lower_data_expr;
 use crate::typing_info;
@@ -47,8 +48,12 @@ impl TypedExpressions {
         debug_assert!(previous.is_none(), "every node is checked once");
     }
 
-    /// The checked expression of `source`, which is a node of the checked specification or a clone
-    /// of one.
+    /// The checked expression of `source`.
+    ///
+    /// # Preconditions
+    ///
+    /// `source` is a node of the checked specification or a clone of one: every specification numbers
+    /// its nodes from the start, so a node of another one can have the same [NodeId].
     ///
     /// # Panics
     ///
@@ -160,7 +165,7 @@ pub fn declare_variables<'a, V, S>(
 }
 
 /// Resolves the sorts of the given binder variables with `resolve`, recording their sort
-/// references, and declares them (see [`declare_variables`]).
+/// references, and declares them (see [`declare_variables`]). Fails when two have the same name.
 pub fn collect_binder_sorts<E, F>(
     data: &mut DataSpecification,
     scope: &mut Vec<(VarId, ResolvedSortId)>,
@@ -170,8 +175,10 @@ pub fn collect_binder_sorts<E, F>(
     mut resolve: F,
 ) -> Result<(), E>
 where
+    E: From<WellTypedError>,
     F: FnMut(&mut DataSpecification, &SortExpression) -> Result<ResolvedSortId, E>,
 {
+    check_distinct_variables(variables)?;
     let mut sorts = Vec::with_capacity(variables.len());
     for var in variables {
         typing_info::collect_sort_name_references(&var.sort, sort_references);

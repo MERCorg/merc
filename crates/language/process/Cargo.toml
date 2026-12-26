@@ -14,12 +14,11 @@ thiserror.workspace = true
 
 merc_syntax.workspace = true
 merc_typecheck = { workspace = true, features = ["internal"] }
+merc_utilities.workspace = true
 
 [dev-dependencies]
 rand.workspace = true
 test-case.workspace = true
-
-merc_utilities.workspace = true
 
 [lints]
 workspace = true

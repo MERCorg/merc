@@ -36,9 +36,11 @@ use merc_typecheck::internal::push_resolved_name;
 use merc_typecheck::internal::push_sort_references;
 use merc_typecheck::internal::real_sort;
 
+use crate::ActionId;
 use crate::ActionTyping;
 use crate::Declaration;
 use crate::ProcessError;
+use crate::ProcessId;
 use crate::ProcessTyping;
 use crate::SortMismatch;
 use crate::process_specification::DeclarationTables;
@@ -292,7 +294,12 @@ fn check_action_or_process(
         .get(name.as_str())
         .into_iter()
         .flatten()
-        .map(|&index| (Declaration::Action(index), tables.actions.action_domains[index].clone()))
+        .map(|&index| {
+            (
+                Declaration::Action(ActionId::new(index)),
+                tables.actions.action_domains[index].clone(),
+            )
+        })
         .chain(
             tables
                 .processes_by_name
@@ -301,7 +308,7 @@ fn check_action_or_process(
                 .flatten()
                 .map(|&index| {
                     (
-                        Declaration::Process(index),
+                        Declaration::Process(ProcessId::new(index)),
                         tables.processes[index].parameter_sorts.clone(),
                     )
                 }),
@@ -466,7 +473,7 @@ fn check_instantiation(
             });
         }
     }
-    Ok((Declaration::Process(index), values))
+    Ok((Declaration::Process(ProcessId::new(index)), values))
 }
 
 /// Checks the instantiation of one candidate, returning the checked values of `assignments`.
