@@ -15,12 +15,12 @@ use crate::PropVarInst;
 use crate::Quantifier;
 use crate::Sort;
 use crate::SortExpressionKind;
+use crate::StandardFunction;
 use crate::Traverse;
 use crate::UntypedDataSpecification;
 use crate::UntypedPbes;
 use crate::UntypedPres;
 use crate::UntypedProcessSpecification;
-use crate::function_names::IF;
 
 /// The most subexpressions that a mutated group of expressions has. The time to reject an ill-typed
 /// expression is exponential in its size, since every sort of its numerals and every overload of its
@@ -188,7 +188,7 @@ fn random_ill_typed_expression<R: Rng>(rng: &mut R, expression: DataExpr) -> Dat
     match rng.random_range(0..8) {
         0 => DataExpr::id("undeclared"),
         // There is no overload of `if` for two arguments.
-        1 => DataExpr::call(IF, vec![boolean(), expression]),
+        1 => DataExpr::standard(StandardFunction::If, vec![boolean(), expression]),
         2 => DataExpr::binary(DataExprBinaryOp::Conj, expression, DataExpr::number(1)),
         3 => DataExpr::binary(DataExprBinaryOp::Add, expression, boolean()),
         4 => DataExprKind::List(vec![boolean(), DataExpr::number(1), expression]).into(),

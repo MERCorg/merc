@@ -40,7 +40,7 @@ use merc_syntax::Sort;
 use merc_syntax::SortExpression;
 use merc_syntax::SortExpressionKind;
 use merc_syntax::Spanned;
-use merc_syntax::function_names::IF;
+use merc_syntax::StandardFunction;
 use merc_utilities::MercError;
 use merc_utilities::Span;
 use merc_utilities::TermTraverse;
@@ -636,6 +636,7 @@ impl Raiser {
                 .unwrap_or_else(|| Err(format!("there is no rule to raise {name}: {}", symbol.sort())));
         }
 
+        const IF: &str = StandardFunction::If.name();
         match (name, children) {
             // A conditional of machine words or pairs is one of words or pairs again.
             (IF, [condition, Raised::Word(..), _] | [condition, _, Raised::Word(..)]) => {

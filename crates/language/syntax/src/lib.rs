@@ -5,13 +5,13 @@ mod condition_marker;
 #[cfg(feature = "counter-example")]
 mod counterexample_formula;
 mod fresh_state_var;
-pub mod function_names;
 pub mod imports;
 mod parse;
 mod random;
 mod span_offset;
 mod spanned;
 pub mod spec;
+mod standard_function;
 mod syntax_tree;
 mod traverse;
 
@@ -53,6 +53,7 @@ pub use span_offset::OffsetSpans;
 pub use spanned::Spanned;
 pub use spanned::TakeRecursiveChildren;
 pub use spanned::respan;
+pub use standard_function::StandardFunction;
 pub use syntax_tree::ACT_FRM_KEYWORDS;
 pub use syntax_tree::ActDecl;
 pub use syntax_tree::ActFrm;
