@@ -37,15 +37,7 @@ use merc_syntax::DataExprUnaryOp;
 use merc_syntax::DataExprUpdate;
 use merc_syntax::IdDecl;
 use merc_syntax::SortExpression;
-use merc_syntax::function_names::COUNT;
-use merc_syntax::function_names::EXP;
-use merc_syntax::function_names::INT_TO_NAT;
-use merc_syntax::function_names::INT_TO_POS;
-use merc_syntax::function_names::MAX;
-use merc_syntax::function_names::MIN;
-use merc_syntax::function_names::NAT_TO_POS;
-use merc_syntax::function_names::SET_TO_BAG;
-use merc_syntax::function_names::SQRT;
+use merc_syntax::StandardFunction;
 use merc_utilities::Span;
 
 use super::Literal;
@@ -210,7 +202,10 @@ fn numbers(name: &str, arguments: &[DataExpressionRef<'_>], values: &[Raised]) -
             Raised::Expr(DataExpr::if_then_else(
                 DataExpr::binary(Equal, p.clone(), DataExpr::number(1)),
                 DataExpr::number(1),
-                DataExpr::call(INT_TO_POS, vec![DataExpr::binary(Subtract, p, DataExpr::number(1))]),
+                DataExpr::standard(
+                    StandardFunction::IntToPos,
+                    vec![DataExpr::binary(Subtract, p, DataExpr::number(1))],
+                ),
             ))
         }
         // natpred(0) = 0.
@@ -302,8 +297,8 @@ fn numbers(name: &str, arguments: &[DataExpressionRef<'_>], values: &[Raised]) -
         ("@swap_zero_min", [_, _, _, _]) => {
             let (n1, n2, m1, m2) = (n(0)?, n(1)?, n(2)?, n(3)?);
             Raised::Expr(swap_zero(
-                DataExpr::call(MIN, vec![n1.clone(), n2.clone()]),
-                DataExpr::call(MIN, vec![swap_zero(n1, m1), swap_zero(n2, m2)]),
+                DataExpr::standard(StandardFunction::Min, vec![n1.clone(), n2.clone()]),
+                DataExpr::standard(StandardFunction::Min, vec![swap_zero(n1, m1), swap_zero(n2, m2)]),
             ))
         }
         ("@swap_zero_monus", [_, _, _, _]) => {
@@ -315,18 +310,29 @@ fn numbers(name: &str, arguments: &[DataExpressionRef<'_>], values: &[Raised]) -
         }
 
         // Division with a Nat divisor, which is never 0 where these are applied.
-        ("@div_nat", [_, _]) => Raised::Expr(DataExpr::binary(IntDiv, n(0)?, DataExpr::call(NAT_TO_POS, vec![n(1)?]))),
-        ("@mod_nat", [_, _]) => Raised::Expr(DataExpr::binary(Mod, n(0)?, DataExpr::call(NAT_TO_POS, vec![n(1)?]))),
+        ("@div_nat", [_, _]) => Raised::Expr(DataExpr::binary(
+            IntDiv,
+            n(0)?,
+            DataExpr::standard(StandardFunction::NatToPos, vec![n(1)?]),
+        )),
+        ("@mod_nat", [_, _]) => Raised::Expr(DataExpr::binary(
+            Mod,
+            n(0)?,
+            DataExpr::standard(StandardFunction::NatToPos, vec![n(1)?]),
+        )),
 
         // Exponentiation, from exp(b, e) with e = n1 * N + w (nat64.mcrl2). The first argument of
         // @exp_aux3 and @exp_aux4 is the rightmost bit of w; @exp_auxtrue and @exp_auxfalse
         // compute exp(b, 2 * (n1 * N + w) + 1) and exp(b, 2 * (n1 * N + w)).
-        ("@exp_aux3n" | "@exp_aux3p", [_, _, _]) => Raised::Expr(DataExpr::call(EXP, vec![n(1)?, w(2)?.0])),
-        ("@exp_aux4n" | "@exp_aux4p", [_, _, _, _]) => {
-            Raised::Expr(DataExpr::call(EXP, vec![n(1)?, digit_nat_value(n(2)?, w(3)?.0)]))
+        ("@exp_aux3n" | "@exp_aux3p", [_, _, _]) => {
+            Raised::Expr(DataExpr::standard(StandardFunction::Exp, vec![n(1)?, w(2)?.0]))
         }
-        ("@exp_auxtruen" | "@exp_auxtruep", [_, _, _]) => Raised::Expr(DataExpr::call(
-            EXP,
+        ("@exp_aux4n" | "@exp_aux4p", [_, _, _, _]) => Raised::Expr(DataExpr::standard(
+            StandardFunction::Exp,
+            vec![n(1)?, digit_nat_value(n(2)?, w(3)?.0)],
+        )),
+        ("@exp_auxtruen" | "@exp_auxtruep", [_, _, _]) => Raised::Expr(DataExpr::standard(
+            StandardFunction::Exp,
             vec![
                 n(0)?,
                 DataExpr::binary(
@@ -336,8 +342,8 @@ fn numbers(name: &str, arguments: &[DataExpressionRef<'_>], values: &[Raised]) -
                 ),
             ],
         )),
-        ("@exp_auxfalsen" | "@exp_auxfalsep", [_, _, _]) => Raised::Expr(DataExpr::call(
-            EXP,
+        ("@exp_auxfalsen" | "@exp_auxfalsep", [_, _, _]) => Raised::Expr(DataExpr::standard(
+            StandardFunction::Exp,
             vec![
                 n(0)?,
                 DataExpr::binary(Multiply, DataExpr::number(2), digit_nat_value(n(1)?, w(2)?.0)),
@@ -350,13 +356,15 @@ fn numbers(name: &str, arguments: &[DataExpressionRef<'_>], values: &[Raised]) -
             if !in_pattern {
                 return Err("@sqrt_nat is only raised in the pattern @sqrt_nat(n, @c0, @powerlog2(p))".to_string());
             }
-            Raised::Expr(DataExpr::call(SQRT, vec![n(0)?]))
+            Raised::Expr(DataExpr::standard(StandardFunction::Sqrt, vec![n(0)?]))
         }
         ("@powerlog2", [_]) => {
             return Err("@powerlog2 is only raised in the pattern @sqrt_nat(n, @c0, @powerlog2(p))".to_string());
         }
         // The first argument is the number whose root is computed, the others are its digits.
-        ("@sqrt_whr1" | "@sqrt_whr2" | "@sqrt_whr3", [_, ..]) => Raised::Expr(DataExpr::call(SQRT, vec![n(0)?])),
+        ("@sqrt_whr1" | "@sqrt_whr2" | "@sqrt_whr3", [_, ..]) => {
+            Raised::Expr(DataExpr::standard(StandardFunction::Sqrt, vec![n(0)?]))
+        }
 
         // Fractions (real.mcrl2, real64.mcrl2): @redfracwhr(p, x div p, x mod p) is x / p, and
         // @redfrachlp(p / q, y) is y + q / p.
@@ -370,14 +378,22 @@ fn numbers(name: &str, arguments: &[DataExpressionRef<'_>], values: &[Raised]) -
 
         // Words computed from numbers.
         ("@mod_nat_word", [_, _]) => Raised::Word(
-            DataExpr::binary(Mod, n(0)?, DataExpr::call(NAT_TO_POS, vec![w(1)?.0])),
+            DataExpr::binary(
+                Mod,
+                n(0)?,
+                DataExpr::standard(StandardFunction::NatToPos, vec![w(1)?.0]),
+            ),
             None,
         ),
         // The most significant word, only applied to a number below N.
         ("@msd", [_]) => Raised::Word(n(0)?, None),
         // One word of x div m, for x < m * N (nat64.mcrl2).
         ("@div_bold" | "@div_bold_whr1", [_, _, ..]) => Raised::Word(
-            DataExpr::binary(IntDiv, n(0)?, DataExpr::call(NAT_TO_POS, vec![n(1)?])),
+            DataExpr::binary(
+                IntDiv,
+                n(0)?,
+                DataExpr::standard(StandardFunction::NatToPos, vec![n(1)?]),
+            ),
             None,
         ),
         // From @div_bold_whr1(p1 * N + w1, w2 * N + w3, w2), with n = p1.
@@ -385,7 +401,7 @@ fn numbers(name: &str, arguments: &[DataExpressionRef<'_>], values: &[Raised]) -
             DataExpr::binary(
                 IntDiv,
                 digit_nat_value(n(0)?, w(1)?.0),
-                DataExpr::call(NAT_TO_POS, vec![digit_nat_value(w(2)?.0, w(3)?.0)]),
+                DataExpr::standard(StandardFunction::NatToPos, vec![digit_nat_value(w(2)?.0, w(3)?.0)]),
             ),
             None,
         ),
@@ -419,8 +435,8 @@ fn pairs(name: &str, values: &[Raised]) -> Result<Option<Raised>, String> {
 
         // Division with a Pos divisor, with a Nat divisor and with a word divisor; none is 0.
         ("@divmod", [_, _]) => divmod(n(0)?, n(1)?),
-        ("@divmod_aux", [_, _]) => divmod(n(0)?, DataExpr::call(NAT_TO_POS, vec![n(1)?])),
-        ("@divmod_word", [_, _]) => divmod(n(0)?, DataExpr::call(NAT_TO_POS, vec![w(1)?.0])),
+        ("@divmod_aux", [_, _]) => divmod(n(0)?, DataExpr::standard(StandardFunction::NatToPos, vec![n(1)?])),
+        ("@divmod_word", [_, _]) => divmod(n(0)?, DataExpr::standard(StandardFunction::NatToPos, vec![w(1)?.0])),
         // From @divmod(@cDub(b, p), q) with pr = @divmod(p, q) (nat.mcrl2).
         ("@gdivmod", [_, _, _]) => {
             let (first, last) = p(0)?;
@@ -456,7 +472,7 @@ fn pairs(name: &str, values: &[Raised]) -> Result<Option<Raised>, String> {
             let high = DataExpr::binary(Add, DataExpr::binary(Multiply, first, divisor.clone()), last);
             divmod(
                 digit_nat_value(high, w(0)?.0),
-                DataExpr::call(NAT_TO_POS, vec![divisor]),
+                DataExpr::standard(StandardFunction::NatToPos, vec![divisor]),
             )
         }
         // From @divmod_aux(p1 * N + w1, m), with pr = @divmod_aux(p1, m) (nat64.mcrl2).
@@ -466,12 +482,16 @@ fn pairs(name: &str, values: &[Raised]) -> Result<Option<Raised>, String> {
             let high = DataExpr::binary(Add, DataExpr::binary(Multiply, first, divisor.clone()), last);
             divmod(
                 digit_nat_value(high, w(2)?.0),
-                DataExpr::call(NAT_TO_POS, vec![divisor]),
+                DataExpr::standard(StandardFunction::NatToPos, vec![divisor]),
             )
         }
         // (n * N + n1 div m, n1 mod m), with n1 < m * N.
         ("@divmod_aux_whr2", [_, _, _]) => {
-            let (divisor, high, rest) = (DataExpr::call(NAT_TO_POS, vec![n(0)?]), n(1)?, n(2)?);
+            let (divisor, high, rest) = (
+                DataExpr::standard(StandardFunction::NatToPos, vec![n(0)?]),
+                n(1)?,
+                n(2)?,
+            );
             Raised::Pair(
                 DataExpr::binary(
                     Add,
@@ -582,7 +602,7 @@ fn functions(
                 insert_into_bag(element, count, &values[2])?.user()?,
             ))
         }
-        ("@fset2fbag", [_]) => Raised::Expr(DataExpr::call(SET_TO_BAG, vec![n(0)?])),
+        ("@fset2fbag", [_]) => Raised::Expr(DataExpr::standard(StandardFunction::SetToBag, vec![n(0)?])),
         ("@setfset" | "@bagfbag", [_]) => Raised::Expr(n(0)?),
 
         // Comprehensions: { x: S | f(x) } for a set and a bag.
@@ -616,7 +636,7 @@ fn functions(
             } else {
                 let element = element_sort(&arguments[0].protect())?;
                 let variable = raiser.bound_variable();
-                let count = DataExpr::call(COUNT, vec![DataExpr::id(&variable), n(1)?]);
+                let count = DataExpr::standard(StandardFunction::Count, vec![DataExpr::id(&variable), n(1)?]);
                 let body = swap_zero(apply_to(n(0)?, &variable), count);
                 Raised::Expr(comprehension(variable, element, body))
             }
@@ -636,7 +656,10 @@ fn functions(
             Ok(DataExpr::binary(Add, apply_to(n(0)?, x), apply_to(n(1)?, x)))
         })?,
         ("@min_", [_, _]) => pointwise(raiser, node, |x| {
-            Ok(DataExpr::call(MIN, vec![apply_to(n(0)?, x), apply_to(n(1)?, x)]))
+            Ok(DataExpr::standard(
+                StandardFunction::Min,
+                vec![apply_to(n(0)?, x), apply_to(n(1)?, x)],
+            ))
         })?,
         ("@monus_", [_, _]) => pointwise(raiser, node, |x| Ok(monus(apply_to(n(0)?, x), apply_to(n(1)?, x))))?,
         ("@Nat2Bool_", [_]) => pointwise(raiser, node, |x| {
@@ -770,7 +793,7 @@ fn raise_word_operation(op: MachineWordOp, values: &[Raised]) -> Result<Raised, 
         }
         Op::SuccWord => low(DataExpr::binary(Add, a(0)?, DataExpr::number(1))),
         Op::PredWord => word_minus(a(0)?, DataExpr::number(1)),
-        Op::SqrtWord => DataExpr::call(SQRT, vec![a(0)?]),
+        Op::SqrtWord => DataExpr::standard(StandardFunction::Sqrt, vec![a(0)?]),
         Op::AddWord => low(DataExpr::binary(Add, a(0)?, a(1)?)),
         Op::AddWithCarryWord => low(DataExpr::binary(
             Add,
@@ -781,34 +804,50 @@ fn raise_word_operation(op: MachineWordOp, values: &[Raised]) -> Result<Raised, 
         Op::TimesOverflowWord => high(DataExpr::binary(Multiply, a(0)?, a(1)?)),
         Op::MinusWord => word_minus(a(0)?, a(1)?),
         Op::MonusWord => monus(a(0)?, a(1)?),
-        Op::DivWord => DataExpr::binary(IntDiv, a(0)?, DataExpr::call(NAT_TO_POS, vec![a(1)?])),
-        Op::ModWord => DataExpr::binary(Mod, a(0)?, DataExpr::call(NAT_TO_POS, vec![a(1)?])),
+        Op::DivWord => DataExpr::binary(
+            IntDiv,
+            a(0)?,
+            DataExpr::standard(StandardFunction::NatToPos, vec![a(1)?]),
+        ),
+        Op::ModWord => DataExpr::binary(Mod, a(0)?, DataExpr::standard(StandardFunction::NatToPos, vec![a(1)?])),
         Op::TimesWithCarryWord => low(DataExpr::binary(Add, DataExpr::binary(Multiply, a(0)?, a(1)?), a(2)?)),
         Op::TimesWithCarryOverflowWord => high(DataExpr::binary(Add, DataExpr::binary(Multiply, a(0)?, a(1)?), a(2)?)),
         Op::DivDoubleword => low(DataExpr::binary(
             IntDiv,
             digit_nat_value(a(0)?, a(1)?),
-            DataExpr::call(NAT_TO_POS, vec![a(2)?]),
+            DataExpr::standard(StandardFunction::NatToPos, vec![a(2)?]),
         )),
         Op::ModDoubleword => DataExpr::binary(
             Mod,
             digit_nat_value(a(0)?, a(1)?),
-            DataExpr::call(NAT_TO_POS, vec![a(2)?]),
+            DataExpr::standard(StandardFunction::NatToPos, vec![a(2)?]),
         ),
-        Op::SqrtDoubleword => DataExpr::call(SQRT, vec![digit_nat_value(a(0)?, a(1)?)]),
-        Op::SqrtTripleword => low(DataExpr::call(SQRT, vec![words_value(&[a(0)?, a(1)?, a(2)?])])),
-        Op::SqrtTriplewordOverflow => high(DataExpr::call(SQRT, vec![words_value(&[a(0)?, a(1)?, a(2)?])])),
+        Op::SqrtDoubleword => DataExpr::standard(StandardFunction::Sqrt, vec![digit_nat_value(a(0)?, a(1)?)]),
+        Op::SqrtTripleword => low(DataExpr::standard(
+            StandardFunction::Sqrt,
+            vec![words_value(&[a(0)?, a(1)?, a(2)?])],
+        )),
+        Op::SqrtTriplewordOverflow => high(DataExpr::standard(
+            StandardFunction::Sqrt,
+            vec![words_value(&[a(0)?, a(1)?, a(2)?])],
+        )),
         Op::DivDoubleDoubleword => low(DataExpr::binary(
             IntDiv,
             digit_nat_value(a(0)?, a(1)?),
-            DataExpr::call(NAT_TO_POS, vec![digit_nat_value(a(2)?, a(3)?)]),
+            DataExpr::standard(StandardFunction::NatToPos, vec![digit_nat_value(a(2)?, a(3)?)]),
         )),
-        Op::SqrtQuadrupleword => low(DataExpr::call(SQRT, vec![words_value(&[a(0)?, a(1)?, a(2)?, a(3)?])])),
-        Op::SqrtQuadruplewordOverflow => high(DataExpr::call(SQRT, vec![words_value(&[a(0)?, a(1)?, a(2)?, a(3)?])])),
+        Op::SqrtQuadrupleword => low(DataExpr::standard(
+            StandardFunction::Sqrt,
+            vec![words_value(&[a(0)?, a(1)?, a(2)?, a(3)?])],
+        )),
+        Op::SqrtQuadruplewordOverflow => high(DataExpr::standard(
+            StandardFunction::Sqrt,
+            vec![words_value(&[a(0)?, a(1)?, a(2)?, a(3)?])],
+        )),
         Op::DivTripleDoubleword => low(DataExpr::binary(
             IntDiv,
             words_value(&[a(0)?, a(1)?, a(2)?]),
-            DataExpr::call(NAT_TO_POS, vec![digit_nat_value(a(3)?, a(4)?)]),
+            DataExpr::standard(StandardFunction::NatToPos, vec![digit_nat_value(a(3)?, a(4)?)]),
         )),
         // (if(b, N, 0) + a) div 2.
         Op::ShiftRight => DataExpr::binary(
@@ -869,7 +908,10 @@ fn raise_word_operation(op: MachineWordOp, values: &[Raised]) -> Result<Raised, 
             ),
             DataExpr::number(1),
         ),
-        Op::SqrtPosDoubleword => low(DataExpr::call(SQRT, vec![digit_pos_value(a(0)?, a(1)?)])),
+        Op::SqrtPosDoubleword => low(DataExpr::standard(
+            StandardFunction::Sqrt,
+            vec![digit_pos_value(a(0)?, a(1)?)],
+        )),
 
         // Predicates on words.
         Op::EqualsZeroWord => return Ok(Raised::Expr(DataExpr::binary(Equal, a(0)?, DataExpr::number(0)))),
@@ -917,7 +959,7 @@ fn divmod(dividend: DataExpr, divisor: DataExpr) -> Raised {
 
 /// The pair of the root of `value` and the rest `value - root^2`.
 fn sqrt_pair(value: DataExpr) -> Raised {
-    let root = DataExpr::call(SQRT, vec![value.clone()]);
+    let root = DataExpr::standard(StandardFunction::Sqrt, vec![value.clone()]);
     Raised::Pair(
         root.clone(),
         monus(value, DataExpr::binary(Multiply, root.clone(), root)),
@@ -1098,10 +1140,10 @@ fn bit_value(bit: DataExpr) -> DataExpr {
 
 /// `max(0, a - b)` as a `Nat`.
 fn monus(lhs: DataExpr, rhs: DataExpr) -> DataExpr {
-    DataExpr::call(
-        INT_TO_NAT,
-        vec![DataExpr::call(
-            MAX,
+    DataExpr::standard(
+        StandardFunction::IntToNat,
+        vec![DataExpr::standard(
+            StandardFunction::Max,
             vec![DataExpr::number(0), DataExpr::binary(Subtract, lhs, rhs)],
         )],
     )

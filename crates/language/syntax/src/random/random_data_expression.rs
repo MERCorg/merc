@@ -16,11 +16,8 @@ use crate::IdDecl;
 use crate::Sort;
 use crate::SortExpression;
 use crate::SortExpressionKind;
+use crate::StandardFunction;
 use crate::UntypedDataSpecification;
-use crate::function_names::ABS;
-use crate::function_names::INT_TO_NAT;
-use crate::function_names::INT_TO_REAL;
-use crate::function_names::MAX;
 
 /// A random expression of the given `sort` over `variables`, with the operators of the standard
 /// sorts and the constructors, projections, recognisers and mappings of `data`. It nests at most
@@ -180,8 +177,8 @@ impl Generator<'_> {
         let binary = move |op: DataExprBinaryOp, lhs: SortExpression, rhs: SortExpression| -> Candidate<'b, R> {
             Box::new(move |rng| DataExpr::binary(op.clone(), operand(rng, &lhs), operand(rng, &rhs)))
         };
-        let call = move |name: &'static str, arguments: Vec<SortExpression>| -> Candidate<'b, R> {
-            Box::new(move |rng| DataExpr::call(name, arguments.iter().map(|sort| operand(rng, sort)).collect()))
+        let call = move |function: StandardFunction, arguments: Vec<SortExpression>| -> Candidate<'b, R> {
+            Box::new(move |rng| DataExpr::standard(function, arguments.iter().map(|sort| operand(rng, sort)).collect()))
         };
         let simple = |sort: Sort| SortExpression::from(SortExpressionKind::Simple(sort));
 
@@ -208,13 +205,13 @@ impl Generator<'_> {
             }
             SortExpressionKind::Simple(Sort::Pos) => {
                 result.push(binary(DataExprBinaryOp::Add, sort.clone(), sort.clone()));
-                result.push(call(MAX, vec![sort.clone(), sort.clone()]));
+                result.push(call(StandardFunction::Max, vec![sort.clone(), sort.clone()]));
             }
             SortExpressionKind::Simple(Sort::Nat) => {
                 result.push(binary(DataExprBinaryOp::Add, sort.clone(), sort.clone()));
                 result.push(binary(DataExprBinaryOp::Mod, sort.clone(), simple(Sort::Pos)));
-                result.push(call(MAX, vec![sort.clone(), sort.clone()]));
-                result.push(call(ABS, vec![simple(Sort::Int)]));
+                result.push(call(StandardFunction::Max, vec![sort.clone(), sort.clone()]));
+                result.push(call(StandardFunction::Abs, vec![simple(Sort::Int)]));
                 for variable in self.variables_of(|candidate| candidate == sort) {
                     let name = variable.identifier.as_str();
                     // The predecessor of a natural number.
@@ -225,7 +222,7 @@ impl Generator<'_> {
                             DataExpr::binary(DataExprBinaryOp::Subtract, DataExpr::id(name), DataExpr::number(1));
                         DataExpr::if_then_else(
                             positive,
-                            DataExpr::call(INT_TO_NAT, vec![difference]),
+                            DataExpr::standard(StandardFunction::IntToNat, vec![difference]),
                             DataExpr::number(0),
                         )
                     }));
@@ -244,7 +241,7 @@ impl Generator<'_> {
             SortExpressionKind::Simple(Sort::Real) => {
                 result.push(binary(DataExprBinaryOp::Add, sort.clone(), sort.clone()));
                 result.push(binary(DataExprBinaryOp::Subtract, sort.clone(), sort.clone()));
-                result.push(call(INT_TO_REAL, vec![simple(Sort::Int)]));
+                result.push(call(StandardFunction::IntToReal, vec![simple(Sort::Int)]));
             }
             SortExpressionKind::Complex(ComplexSort::List, element) => {
                 result.push(binary(DataExprBinaryOp::Cons, (**element).clone(), sort.clone()));
@@ -438,7 +435,7 @@ pub(super) fn application(name: &str, arguments: Vec<DataExpr>) -> DataExpr {
 }
 
 /// Appends the sorts `D₁, …, Dₙ` of the product `D₁ # … # Dₙ` to `factors`.
-fn push_factors<'a>(product: &'a SortExpression, factors: &mut Vec<&'a SortExpression>) {
+pub(super) fn push_factors<'a>(product: &'a SortExpression, factors: &mut Vec<&'a SortExpression>) {
     match &product.node {
         SortExpressionKind::Product { lhs, rhs } => {
             push_factors(lhs, factors);
