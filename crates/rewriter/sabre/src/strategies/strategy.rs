@@ -258,12 +258,11 @@ mod tests {
     use super::Strategy;
     use super::StrategyStep;
     use crate::Rule;
-    use crate::test_utility::create_rewrite_rule;
 
     fn rules(rules: &[(&str, &str)], variables: &[&str]) -> Vec<Rule> {
         rules
             .iter()
-            .map(|(lhs, rhs)| create_rewrite_rule(lhs, rhs, variables).unwrap())
+            .map(|(lhs, rhs)| Rule::from_string(lhs, rhs, variables).unwrap())
             .collect()
     }
 

@@ -30,7 +30,6 @@ use merc_sabre::NaiveRewriter;
 use merc_sabre::RewriteSpecification;
 use merc_sabre::Rule;
 use merc_sabre::SabreRewriter;
-use merc_sabre::test_utility::create_rewrite_rule;
 use merc_sabre::utilities::apply_substitution;
 use merc_syntax::SourceMap;
 use merc_syntax::UntypedDataSpecification;
@@ -47,7 +46,7 @@ fn term(input: &str, variables: &[&str]) -> DataExpression {
 /// `f(x) = x`, so a rewritten body of `f(n)` (`n` free) collapses to `n`, making it easy to
 /// tell whether a binder's body was rewritten at all.
 fn identity_spec() -> RewriteSpecification {
-    RewriteSpecification::new(vec![create_rewrite_rule("f(x)", "x", &["x"]).unwrap()])
+    RewriteSpecification::new(vec![Rule::from_string("f(x)", "x", &["x"]).unwrap()])
 }
 
 /// `InnermostRewriter::new` builds a rewriter with no [merc_sabre::Enumerator] wired in
@@ -194,7 +193,7 @@ fn test_new_name_does_not_occur_in_a_substituted_image() {
 #[cfg_attr(miri, ignore)] // Test is too slow under miri
 fn test_right_hand_side_binder_is_renamed_apart_from_a_matched_value() {
     let y = DataVariable::new("y");
-    let mut rule = create_rewrite_rule("h(x)", "x", &["x"]).unwrap();
+    let mut rule = Rule::from_string("h(x)", "x", &["x"]).unwrap();
     rule.rhs = DataAbstraction::new(
         BinderType::Exists,
         std::slice::from_ref(&y),
@@ -295,12 +294,12 @@ fn test_where_clause_binds_the_normal_forms_of_its_values() {
 #[cfg_attr(miri, ignore)] // Building the strategies uses bitvec, which violates Stacked Borrows.
 fn test_body_of_a_where_clause_is_only_rewritten_for_its_values() {
     let spec = RewriteSpecification::new(vec![
-        create_rewrite_rule("down(x)", "if(iszero(x), zero, down(pred(x)))", &["x"]).unwrap(),
-        create_rewrite_rule("if(true, x, y)", "x", &["x", "y"]).unwrap(),
-        create_rewrite_rule("if(false, x, y)", "y", &["x", "y"]).unwrap(),
-        create_rewrite_rule("iszero(zero)", "true", &[]).unwrap(),
-        create_rewrite_rule("iszero(s(x))", "false", &["x"]).unwrap(),
-        create_rewrite_rule("pred(s(x))", "x", &["x"]).unwrap(),
+        Rule::from_string("down(x)", "if(iszero(x), zero, down(pred(x)))", &["x"]).unwrap(),
+        Rule::from_string("if(true, x, y)", "x", &["x", "y"]).unwrap(),
+        Rule::from_string("if(false, x, y)", "y", &["x", "y"]).unwrap(),
+        Rule::from_string("iszero(zero)", "true", &[]).unwrap(),
+        Rule::from_string("iszero(s(x))", "false", &["x"]).unwrap(),
+        Rule::from_string("pred(s(x))", "x", &["x"]).unwrap(),
     ]);
     let clause = where_clause(term("down(x)", &["x"]), &[("x", term("s(s(zero))", &[]))]);
     assert_engine_rewrites_to(
@@ -448,7 +447,7 @@ fn test_curried_application_without_a_matching_rule_is_a_normal_form() {
     let head = term("add(x)", &["x"]);
     let spec = RewriteSpecification::new(vec![
         Rule::new(apply(&head, &[term("zero", &[])]), term("x", &["x"])),
-        create_rewrite_rule("f(x)", "x", &["x"]).unwrap(),
+        Rule::from_string("f(x)", "x", &["x"]).unwrap(),
     ]);
     for (argument, expected) in [("f(b)", None), ("f(y)", None), ("f(zero)", Some("c"))] {
         let input = apply(&term("add(f(c))", &[]), &[term(argument, &["y"])]);
@@ -694,21 +693,20 @@ fn twice0() -> DataExpression {
 fn functional_spec() -> RewriteSpecification {
     let variables = ["x", "y", "z"];
     let v = |name: &str| term(name, &[name]);
-    let rule = |lhs: DataExpression, rhs: DataExpression| Rule::new(lhs, rhs);
     RewriteSpecification::new(vec![
-        rule(
+        Rule::new(
             term("twice(x, y)", &variables),
             apply(&v("x"), &[apply(&v("x"), &[v("y")])]),
         ),
-        rule(term("part(x)", &variables), lambda(&["y"], term("g(x, y)", &variables))),
-        rule(twice0(), lambda(&["x"], term("g(x, x)", &variables))),
-        rule(
+        Rule::new(term("part(x)", &variables), lambda(&["y"], term("g(x, y)", &variables))),
+        Rule::new(twice0(), lambda(&["x"], term("g(x, x)", &variables))),
+        Rule::new(
             apply(&term("flip(x)", &variables), &[v("y")]),
             term("g(y, x)", &variables),
         ),
-        rule(term("sel(x, y, z)", &variables), term("if(x, y, z)", &variables)),
-        rule(term("if(a, y, z)", &variables), v("y")),
-        rule(term("if(b, y, z)", &variables), v("z")),
+        Rule::from_string("sel(x, y, z)", "if(x, y, z)", &variables).unwrap(),
+        Rule::from_string("if(a, y, z)", "y", &variables).unwrap(),
+        Rule::from_string("if(b, y, z)", "z", &variables).unwrap(),
     ])
 }
 

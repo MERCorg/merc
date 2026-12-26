@@ -20,9 +20,9 @@ use merc_sabre::JittyRewriter;
 use merc_sabre::NaiveRewriter;
 use merc_sabre::RewriteSpecification;
 use merc_sabre::Rewriter;
+use merc_sabre::Rule;
 use merc_sabre::SabreRewriter;
 use merc_sabre::test_utility::assert_contexts_are_independent;
-use merc_sabre::test_utility::create_rewrite_rule;
 use merc_sabre::utilities::SliceSubstitution;
 use merc_syntax::ComplexSort;
 use merc_syntax::DataExpr;
@@ -153,8 +153,8 @@ fn test_random_compiling_rewriter_agrees_with_innermost() {
 #[cfg_attr(miri, ignore)] // Building the strategies uses bitvec, which violates Stacked Borrows.
 fn test_rewriters_from_rules() {
     let spec = RewriteSpecification::new(vec![
-        create_rewrite_rule("plus(x, zero)", "x", &["x"]).unwrap(),
-        create_rewrite_rule("plus(x, s(y))", "s(plus(x, y))", &["x", "y"]).unwrap(),
+        Rule::from_string("plus(x, zero)", "x", &["x"]).unwrap(),
+        Rule::from_string("plus(x, s(y))", "s(plus(x, y))", &["x", "y"]).unwrap(),
     ]);
     let term = |input: &str| DataExpression::from_string(input).unwrap();
 

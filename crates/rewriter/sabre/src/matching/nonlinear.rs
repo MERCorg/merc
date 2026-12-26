@@ -93,7 +93,7 @@ mod tests {
     use merc_data::DataExpression;
     use merc_data::DataVariable;
 
-    use crate::test_utility::create_rewrite_rule;
+    use crate::Rule;
 
     use super::DataPosition;
     use super::EquivalenceClass;
@@ -103,7 +103,7 @@ mod tests {
     #[test]
     fn test_derive_equivalence_classes() {
         let eq: Vec<EquivalenceClass> =
-            derive_equivalence_classes(&create_rewrite_rule("f(x, h(x))", "result", &["x"]).unwrap());
+            derive_equivalence_classes(&Rule::from_string("f(x, h(x))", "result", &["x"]).unwrap());
 
         assert_eq!(
             eq,
@@ -127,7 +127,7 @@ mod tests {
 
     #[test]
     fn test_derive_equivalence_classes_of_a_repeated_variable() {
-        let rule = create_rewrite_rule("f(x, h(x), y)", "result", &["x", "y"]).unwrap();
+        let rule = Rule::from_string("f(x, h(x), y)", "result", &["x", "y"]).unwrap();
 
         // `y` occurs once, so only `x` gets a class.
         assert_eq!(
@@ -141,7 +141,7 @@ mod tests {
 
     #[test]
     fn test_check_equivalence_classes() {
-        let classes = derive_equivalence_classes(&create_rewrite_rule("f(x, h(x))", "result", &["x"]).unwrap());
+        let classes = derive_equivalence_classes(&Rule::from_string("f(x, h(x))", "result", &["x"]).unwrap());
 
         for (input, expected) in [
             ("f(a(b), h(a(b)))", true),

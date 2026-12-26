@@ -8,14 +8,9 @@ use criterion::Bencher;
 use criterion::Criterion;
 use criterion::criterion_group;
 use criterion::criterion_main;
-use merc_data::BasicSort;
-use merc_data::DataApplication;
 use merc_data::DataExpression;
-use merc_data::DataFunctionSymbol;
 use merc_data::DataVariable;
 use merc_data::Mcrl2DataSpecification;
-use merc_data::SortArrow;
-use merc_data::SortExpression;
 use merc_enumerate::EnumerationLimits;
 use merc_enumerate::EnumerationPlans;
 use merc_enumerate::Enumerator;
@@ -56,28 +51,18 @@ fn lower_with(source: &str, encoding: NumberEncoding) -> Mcrl2DataSpecification 
     lower_data_specification(&data_spec)
 }
 
-fn d_sort() -> SortExpression {
-    SortExpression::from(BasicSort::new("D"))
-}
-
-fn numeral(value: u32) -> DataExpression {
-    let dzero = DataFunctionSymbol::with_sort("dzero", d_sort().copy());
-    let succ_sort: SortExpression = SortArrow::new(&[d_sort()], &d_sort()).into();
-    let dsucc = DataFunctionSymbol::with_sort("dsucc", succ_sort.copy());
-    let mut term: DataExpression = dzero.into();
-    for _ in 0..value {
-        term = DataApplication::with_args(&dsucc, &[term]).into();
-    }
-    term
-}
-
-fn lt_goal(bound: u32) -> (Vec<DataVariable>, DataExpression) {
-    let n = DataVariable::with_sort("n", d_sort().copy());
-    let lt_sort: SortExpression = SortArrow::new(&[d_sort(), d_sort()], &SortExpression::bool()).into();
-    let lt = DataFunctionSymbol::with_sort("lt", lt_sort.copy());
-    let body: DataExpression =
-        DataApplication::with_args(&lt, &[DataExpression::from(n.clone()), numeral(bound)]).into();
-    (vec![n], body)
+/// Returns the variable `n` and the body `n < bound` over the sort `D` of [PRELUDE].
+fn lt_goal(bound: usize) -> (Vec<DataVariable>, DataExpression) {
+    let numeral = format!("{}dzero{}", "dsucc(".repeat(bound), ")".repeat(bound));
+    let spec = lower(&format!(
+        "{PRELUDE} map goal: D -> Bool; var n: D; eqn goal(n) = lt(n, {numeral});"
+    ));
+    let equation = spec
+        .equations()
+        .iter()
+        .find(|equation| equation.lhs().to_string() == "goal(n)")
+        .expect("the goal has an equation");
+    (equation.variables().to_vec(), equation.rhs().protect())
 }
 
 /// Constructor-expansion throughput for `sum n:D . n < bound`, across a range

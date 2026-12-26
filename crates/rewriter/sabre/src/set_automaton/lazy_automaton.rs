@@ -293,7 +293,6 @@ mod tests {
     use crate::RewriteSpecification;
     use crate::Rule;
     use crate::set_automaton::SetAutomaton;
-    use crate::test_utility::create_rewrite_rule;
 
     use super::LazyAutomaton;
     use super::LazyRules;
@@ -304,7 +303,7 @@ mod tests {
     #[test]
     #[cfg_attr(miri, ignore)] // Test is too slow under miri
     fn test_random_paths_agree_with_the_eager_automaton() {
-        let rule = |lhs: &str, rhs: &str, variables: &[&str]| create_rewrite_rule(lhs, rhs, variables).unwrap();
+        let rule = |lhs: &str, rhs: &str, variables: &[&str]| Rule::from_string(lhs, rhs, variables).unwrap();
         let spec = RewriteSpecification::new(vec![
             rule("plus(x, 0)", "x", &["x"]),
             rule("plus(x, S(y))", "S(plus(x, y))", &["x", "y"]),

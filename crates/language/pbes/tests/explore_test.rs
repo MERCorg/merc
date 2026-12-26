@@ -1,27 +1,18 @@
 use merc_data::BasicSort;
 use merc_data::ContainerSortKind;
-use merc_data::DataApplication;
-use merc_data::DataEquation;
-use merc_data::DataExpression;
-use merc_data::DataFunctionSymbol;
 use merc_data::DataVariable;
 use merc_data::Mcrl2DataSpecification;
 use merc_data::SortAlias;
-use merc_data::SortArrow;
 use merc_data::SortCons;
 use merc_data::SortExpression;
 use merc_explore::ExplorationStrategy;
 use merc_pbes::AppliedPbesTransformation;
 use merc_pbes::EXPLICIT_PBES_PREPROCESSING;
-use merc_pbes::FixpointSymbol;
 use merc_pbes::Pbes;
-use merc_pbes::PbesEquation;
-use merc_pbes::PbesExpression;
 use merc_pbes::PbesGame;
 use merc_pbes::PbesTransformation;
 use merc_pbes::PbesVertexLabel;
 use merc_pbes::PropositionalVariable;
-use merc_pbes::PropositionalVariableInstantiation;
 use merc_pbes::TransformedPbes;
 use merc_pbes::explore_pbes;
 use merc_pbes::quantifiers_inside;
@@ -258,58 +249,29 @@ fn test_transformations_are_recorded() {
 #[test]
 #[cfg_attr(miri, ignore)] // Rewriting is too slow under miri
 fn test_sort_alias_is_normalised() {
-    let alias: SortExpression = BasicSort::new("E").into();
-    let list: SortExpression = SortCons::new(ContainerSortKind::List, SortExpression::bool()).into();
-    let none = DataFunctionSymbol::with_sort("none", alias.copy());
-    let is_empty = DataFunctionSymbol::with_sort(
-        "is_empty",
-        SortExpression::from(SortArrow::new(std::slice::from_ref(&alias), &SortExpression::bool())).copy(),
+    // Type checking replaces an alias by its definition, so `E` is declared here without one.
+    let mut pbes = pbes(
+        "sort E;
+         map none, nil: E;
+             is_empty: E -> Bool;
+         var v: E;
+         eqn none = nil;
+             is_empty(v) = v == nil;
+         pbes nu X(e: E) = exists g: E . val(g == e) && Y(g);
+              nu Y(l: E) = val(is_empty(l));
+         init X(none);",
     );
-    let empty = DataFunctionSymbol::with_sort("[]", list.copy());
-    let variable = DataVariable::with_sort("v", alias.copy());
-    let data = Mcrl2DataSpecification::new(
+    let list: SortExpression = SortCons::new(ContainerSortKind::List, SortExpression::bool()).into();
+    let declared = pbes.data_specification.user_defined();
+    pbes.data_specification = Mcrl2DataSpecification::new(
         Vec::new(),
         vec![SortAlias::new(BasicSort::new("E"), list.clone())],
         Vec::new(),
-        vec![none.clone(), is_empty.clone()],
-        vec![
-            DataEquation::new(&[], None, none.clone().into(), empty.clone().into()),
-            DataEquation::new(
-                std::slice::from_ref(&variable),
-                None,
-                DataApplication::with_args(&is_empty, &[DataExpression::from(variable.clone())]).into(),
-                DataExpression::equal(&alias, &variable.clone().into(), &empty.into()),
-            ),
-        ],
+        declared.mappings().to_vec(),
+        declared.equations().to_vec(),
     );
-
-    let [e, g] = ["e", "g"].map(|name| DataVariable::with_sort(name, alias.copy()));
     let l = DataVariable::with_sort("l", list.copy());
-    let body = PbesExpression::and(
-        &DataExpression::equal(&alias, &g.clone().into(), &e.clone().into()).into(),
-        &PropositionalVariableInstantiation::new("Y", &[g.clone().into()]).into(),
-    );
-    let pbes = Pbes::new(
-        data,
-        Vec::new(),
-        vec![
-            PbesEquation::new(
-                FixpointSymbol::Nu,
-                PropositionalVariable::new("X", &[e]),
-                PbesExpression::exists(&[g], &body),
-            ),
-            PbesEquation::new(
-                FixpointSymbol::Nu,
-                PropositionalVariable::new("Y", std::slice::from_ref(&l)),
-                DataExpression::from(DataApplication::with_args(
-                    &is_empty,
-                    &[DataExpression::from(l.clone())],
-                ))
-                .into(),
-            ),
-        ],
-        PropositionalVariableInstantiation::new("X", &[none.into()]),
-    );
+    pbes.equations[1].variable = PropositionalVariable::new("Y", &[l]);
     pbes.check_well_typed()
         .expect_err("the argument of Y has sort E as a term");
 

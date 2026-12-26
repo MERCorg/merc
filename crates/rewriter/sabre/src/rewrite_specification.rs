@@ -2,11 +2,13 @@
 
 use std::fmt;
 
+use ahash::AHashSet;
 use itertools::Itertools;
 use merc_data::DataExpression;
 use merc_data::DataFunctionSymbol;
 use merc_data::Mcrl2DataSpecification;
 use merc_data::NativeOperation;
+use merc_utilities::MercError;
 
 /// A rewrite specification is a set of rewrite rules, given by [Rule], plus
 /// the operations that are evaluated natively.
@@ -132,6 +134,45 @@ impl Rule {
             lhs,
             rhs,
         }
+    }
+
+    /// Parses the rewrite rule `lhs = rhs`, in which the names in `variables` are variables, see
+    /// [DataExpression::from_string_untyped]. The terms of the rule are untyped.
+    ///
+    /// # Errors
+    ///
+    /// When `lhs` or `rhs` does not parse.
+    pub fn from_string(lhs: &str, rhs: &str, variables: &[&str]) -> Result<Rule, MercError> {
+        let variables = variables.iter().map(|variable| variable.to_string()).collect();
+        Ok(Rule::new(
+            DataExpression::from_string_untyped(lhs, &variables)?,
+            DataExpression::from_string_untyped(rhs, &variables)?,
+        ))
+    }
+
+    /// Parses the rewrite rule `lhs = rhs` that applies under `condition`, which consists of the
+    /// arguments of [Condition::new]. Otherwise as [Rule::from_string].
+    ///
+    /// # Errors
+    ///
+    /// When one of the terms does not parse.
+    pub fn from_string_with_condition(
+        condition: (&str, &str, bool),
+        lhs: &str,
+        rhs: &str,
+        variables: &[&str],
+    ) -> Result<Rule, MercError> {
+        let (left, right, equality) = condition;
+        let names: AHashSet<String> = variables.iter().map(|variable| variable.to_string()).collect();
+        let condition = Condition::new(
+            DataExpression::from_string_untyped(left, &names)?,
+            DataExpression::from_string_untyped(right, &names)?,
+            equality,
+        );
+        Ok(Rule {
+            conditions: vec![condition],
+            ..Rule::from_string(lhs, rhs, variables)?
+        })
     }
 }
 

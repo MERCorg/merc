@@ -44,21 +44,11 @@ const PRELUDE: &str = "
         eq(dsucc(x), dsucc(y)) = eq(x, y);
 ";
 
-/// Builds the numeral `D` term for `value` (`dsucc(dsucc(...dzero...))`), for
-/// asserting on solutions found by an [`Enumerator`] built over [`PRELUDE`].
+/// The numeral `dsucc(dsucc(...dzero...))` for `value`, for asserting on solutions found by an
+/// [`Enumerator`] built over [`PRELUDE`].
 fn numeral(value: usize) -> DataExpression {
-    let dzero = merc_data::DataFunctionSymbol::with_sort("dzero", d_sort().copy());
-    let succ_sort: merc_data::SortExpression = merc_data::SortArrow::new(&[d_sort()], &d_sort()).into();
-    let dsucc = merc_data::DataFunctionSymbol::with_sort("dsucc", succ_sort.copy());
-    let mut term: DataExpression = dzero.into();
-    for _ in 0..value {
-        term = merc_data::DataApplication::with_args(&dsucc, &[term]).into();
-    }
-    term
-}
-
-fn d_sort() -> merc_data::SortExpression {
-    merc_data::SortExpression::from(merc_data::BasicSort::new("D"))
+    let spec = lower(&format!("map value: D; eqn value = {};", numeral_source(value)));
+    goal(&spec, "value").1
 }
 
 /// Parses and type-checks `PRELUDE` followed by `source`.

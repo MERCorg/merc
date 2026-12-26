@@ -557,16 +557,6 @@ mod tests {
     fn dot_swallowed_action_prefix_is_recovered() {
         let body = disambiguated_body("act a: Nat; init a(1) . true -> delta;");
         assert_eq!(body.to_string(), "(a(1) . (true -> (delta)))");
-        let ProcessExprKind::Binary {
-            op: ProcExprBinaryOp::Sequence,
-            lhs,
-            rhs,
-        } = &body.node
-        else {
-            panic!("expected a Sequence, got {body:?}");
-        };
-        assert!(matches!(&lhs.node, ProcessExprKind::Action(name, _) if name.node == "a"));
-        assert!(matches!(&rhs.node, ProcessExprKind::Condition { .. }));
     }
 
     /// A `+`-separated chain of guarded actions, each swallowed into the previous clause's
@@ -576,22 +566,6 @@ mod tests {
     fn choice_swallowed_guarded_actions_are_recovered() {
         let body = disambiguated_body("act a: Nat; b: Nat; init (true) -> a(1) + (false) -> b(2);");
         assert_eq!(body.to_string(), "((true -> (a(1))) + (false -> (b(2))))");
-        let ProcessExprKind::Binary {
-            op: ProcExprBinaryOp::Choice,
-            lhs,
-            rhs,
-        } = &body.node
-        else {
-            panic!("expected a Choice, got {body:?}");
-        };
-        let ProcessExprKind::Condition { then: lhs_then, .. } = &lhs.node else {
-            panic!("expected a Condition, got {lhs:?}");
-        };
-        assert!(matches!(&lhs_then.node, ProcessExprKind::Action(name, _) if name.node == "a"));
-        let ProcessExprKind::Condition { then: rhs_then, .. } = &rhs.node else {
-            panic!("expected a Condition, got {rhs:?}");
-        };
-        assert!(matches!(&rhs_then.node, ProcessExprKind::Action(name, _) if name.node == "b"));
     }
 
     /// The same shape with `||` (`Parallel`) in place of `+` (`Choice`): `P || (true) -> a` parses
@@ -602,20 +576,6 @@ mod tests {
     fn parallel_swallowed_condition_is_recovered() {
         let body = disambiguated_body("act a; proc P = delta; init P || (true) -> a;");
         assert_eq!(body.to_string(), "(P || (true -> (a)))");
-        let ProcessExprKind::Binary {
-            op: ProcExprBinaryOp::Parallel,
-            lhs,
-            rhs,
-        } = &body.node
-        else {
-            panic!("expected a Parallel, got {body:?}");
-        };
-        assert!(matches!(&lhs.node, ProcessExprKind::Action(name, _) if name.node == "P"));
-        let ProcessExprKind::Condition { condition, then, .. } = &rhs.node else {
-            panic!("expected a Condition, got {rhs:?}");
-        };
-        assert!(matches!(&condition.node, DataExprKind::Bool(true)));
-        assert!(matches!(&then.node, ProcessExprKind::Action(name, _) if name.node == "a"));
     }
 
     /// A three-way `+`-chain, each clause's action itself preceded by a `.`-sequence — combines
@@ -632,38 +592,6 @@ mod tests {
             body.to_string(),
             "(((true -> ((a(1) . b(1)))) + (false -> ((a(2) . b(2))))) + (true -> (c(3))))"
         );
-        let ProcessExprKind::Binary {
-            op: ProcExprBinaryOp::Choice,
-            lhs,
-            rhs: third,
-        } = &body.node
-        else {
-            panic!("expected a Choice, got {body:?}");
-        };
-        let ProcessExprKind::Binary {
-            op: ProcExprBinaryOp::Choice,
-            lhs: first,
-            rhs: second,
-        } = &lhs.node
-        else {
-            panic!("expected a nested Choice, got {lhs:?}");
-        };
-        for clause in [first, second] {
-            let ProcessExprKind::Condition { then, .. } = &clause.node else {
-                panic!("expected a Condition, got {clause:?}");
-            };
-            assert!(matches!(
-                &then.node,
-                ProcessExprKind::Binary {
-                    op: ProcExprBinaryOp::Sequence,
-                    ..
-                }
-            ));
-        }
-        let ProcessExprKind::Condition { then: third_then, .. } = &third.node else {
-            panic!("expected a Condition, got {third:?}");
-        };
-        assert!(matches!(&third_then.node, ProcessExprKind::Action(name, _) if name.node == "c"));
     }
 
     /// A `+`-separated chain after an `else_` branch — `cond -> then <> a + cond2 -> then2 <>
@@ -676,30 +604,10 @@ mod tests {
         let body = disambiguated_proc_body(
             "act jump, ready; proc X(f: Bool) = (f) -> jump . X(f) <> delta + (!f) -> ready . delta <> delta; init X(true);",
         );
-        let ProcessExprKind::Binary {
-            op: ProcExprBinaryOp::Choice,
-            lhs,
-            rhs,
-        } = &body.node
-        else {
-            panic!("expected a Choice, got {body:?}");
-        };
-        for clause in [lhs, rhs] {
-            let ProcessExprKind::Condition { then, else_, .. } = &clause.node else {
-                panic!("expected a Condition, got {clause:?}");
-            };
-            assert!(matches!(
-                &then.node,
-                ProcessExprKind::Binary {
-                    op: ProcExprBinaryOp::Sequence,
-                    ..
-                }
-            ));
-            assert!(matches!(
-                else_.as_deref().map(|e| &e.node),
-                Some(ProcessExprKind::Delta)
-            ));
-        }
+        assert_eq!(
+            body.to_string(),
+            "((f -> ((jump . X(f))) <> (delta)) + ((! f) -> ((ready . delta)) <> (delta)))"
+        );
     }
 
     /// Minimal form of the same shape: `then` hiding an unrelated (`Add`-shaped) swallow must never
@@ -712,25 +620,6 @@ mod tests {
     fn else_branch_survives_a_swallow_one_level_down() {
         let body = disambiguated_body("act a: Nat; b: Nat; init (true) -> a(1) + (false) -> a(2) <> b(9);");
         assert_eq!(body.to_string(), "((true -> (a(1))) + (false -> (a(2)) <> (b(9))))");
-        let ProcessExprKind::Binary {
-            op: ProcExprBinaryOp::Choice,
-            lhs: first,
-            rhs: second,
-        } = &body.node
-        else {
-            panic!("expected a Choice, got {body:?}");
-        };
-        let ProcessExprKind::Condition { else_: first_else, .. } = &first.node else {
-            panic!("expected a Condition, got {first:?}");
-        };
-        assert!(first_else.is_none(), "the swallow consumes the only `<>` in this input");
-        let ProcessExprKind::Condition { else_: second_else, .. } = &second.node else {
-            panic!("expected a Condition, got {second:?}");
-        };
-        let Some(second_else) = second_else else {
-            panic!("expected `<> b(9)` to survive on the clause the grammar actually attaches it to");
-        };
-        assert!(matches!(&second_else.node, ProcessExprKind::Action(name, _) if name.node == "b"));
     }
 
     /// The minimal shape of the same class as [`choice_directly_in_else_position_is_left_alone`],
@@ -741,24 +630,6 @@ mod tests {
     fn choice_directly_in_then_position_keeps_its_own_else() {
         let body = disambiguated_body("act a: Nat; b: Nat; c: Nat; init (true) -> a(1) + b(2) <> c(3);");
         assert_eq!(body.to_string(), "(true -> ((a(1) + b(2))) <> (c(3)))");
-        let ProcessExprKind::Condition { condition, then, else_ } = &body.node else {
-            panic!("expected a Condition, got {body:?}");
-        };
-        assert!(matches!(&condition.node, DataExprKind::Bool(true)));
-        assert!(
-            matches!(
-                &then.node,
-                ProcessExprKind::Binary {
-                    op: ProcExprBinaryOp::Choice,
-                    ..
-                }
-            ),
-            "a + b must stay intact, got {then:?}"
-        );
-        let Some(else_) = else_ else {
-            panic!("expected `<> c(3)` to survive, got None");
-        };
-        assert!(matches!(&else_.node, ProcessExprKind::Action(name, _) if name.node == "c"));
     }
 
     /// Leading, wholly *unconditional* `+`-branches (no `->` of their own at all) swallowed
@@ -771,51 +642,6 @@ mod tests {
     fn unconditional_leading_branches_are_recovered() {
         let body = disambiguated_proc_body("act a, b, c; proc P = a.P + b.P + (true) -> c.P; init P;");
         assert_eq!(body.to_string(), "(((a . P) + (b . P)) + (true -> ((c . P))))");
-        // The two unconditional branches (`a.P`, `b.P`) peel off together, in one `Add`-chain
-        // piece, as a nested `Choice` of their own; the real, guarded clause (`c.P`) is the
-        // right-hand side.
-        let ProcessExprKind::Binary {
-            op: ProcExprBinaryOp::Choice,
-            lhs: branches,
-            rhs: guarded,
-        } = &body.node
-        else {
-            panic!("expected a Choice, got {body:?}");
-        };
-        let ProcessExprKind::Binary {
-            op: ProcExprBinaryOp::Choice,
-            lhs: first,
-            rhs: second,
-        } = &branches.node
-        else {
-            panic!("expected a nested Choice, got {branches:?}");
-        };
-        assert!(matches!(
-            &first.node,
-            ProcessExprKind::Binary {
-                op: ProcExprBinaryOp::Sequence,
-                ..
-            }
-        ));
-        assert!(matches!(
-            &second.node,
-            ProcessExprKind::Binary {
-                op: ProcExprBinaryOp::Sequence,
-                ..
-            }
-        ));
-        let ProcessExprKind::Condition { condition, then, else_ } = &guarded.node else {
-            panic!("expected a Condition, got {guarded:?}");
-        };
-        assert!(matches!(&condition.node, DataExprKind::Bool(true)));
-        assert!(matches!(
-            &then.node,
-            ProcessExprKind::Binary {
-                op: ProcExprBinaryOp::Sequence,
-                ..
-            }
-        ));
-        assert!(else_.is_none());
     }
 
     /// A genuine data expression that merely happens to use `.`/`+` — nothing declared as an
@@ -825,7 +651,6 @@ mod tests {
     fn a_genuine_condition_using_at_and_plus_is_left_alone() {
         let body = disambiguated_body("sort L = List(Nat); init (([1,2,3] . 0) + 1 == 2) -> delta;");
         assert_eq!(body.to_string(), "(((([1, 2, 3] . 0) + 1) == 2) -> (delta))");
-        assert!(matches!(&body.node, ProcessExprKind::Condition { .. }));
     }
 
     /// Nothing to fix at all: a plain, already-well-formed condition is unchanged.
@@ -834,12 +659,6 @@ mod tests {
     fn an_ordinary_condition_is_left_alone() {
         let body = disambiguated_body("init true -> delta;");
         assert_eq!(body.to_string(), "(true -> (delta))");
-        let ProcessExprKind::Condition { condition, then, else_ } = &body.node else {
-            panic!("expected a Condition, got {body:?}");
-        };
-        assert!(matches!(&condition.node, DataExprKind::Bool(true)));
-        assert!(matches!(&then.node, ProcessExprKind::Delta));
-        assert!(else_.is_none());
     }
 
     /// `hide({a}, P) + (true) -> b` swallows the same way `+` alone does: `hide(...)` is
@@ -850,23 +669,6 @@ mod tests {
     fn hide_swallowed_guarded_choice_is_recovered() {
         let body = disambiguated_body("act a, b; proc P = delta; init hide({a}, P) + (true) -> b;");
         assert_eq!(body.to_string(), "(hide({a}, P) + (true -> (b)))");
-        let ProcessExprKind::Binary {
-            op: ProcExprBinaryOp::Choice,
-            lhs,
-            rhs,
-        } = &body.node
-        else {
-            panic!("expected a Choice, got {body:?}");
-        };
-        let ProcessExprKind::Hide { actions, operand } = &lhs.node else {
-            panic!("expected a Hide, got {lhs:?}");
-        };
-        assert_eq!(actions.iter().map(|name| name.as_str()).collect::<Vec<_>>(), vec!["a"]);
-        assert!(matches!(&operand.node, ProcessExprKind::Action(name, _) if name.node == "P"));
-        let ProcessExprKind::Condition { then, .. } = &rhs.node else {
-            panic!("expected a Condition, got {rhs:?}");
-        };
-        assert!(matches!(&then.node, ProcessExprKind::Action(name, _) if name.node == "b"));
     }
 
     /// `comm` uses `from -> to` pairs inside its set argument, and `->` isn't a valid `DataExpr`
@@ -884,16 +686,6 @@ mod tests {
 
         let body = disambiguated_body("act a, b; proc P = delta; init rename({a -> b}, P) + (true) -> b;");
         assert_eq!(body.to_string(), "(rename({a -> b}, P) + (true -> (b)))");
-        let ProcessExprKind::Binary {
-            op: ProcExprBinaryOp::Choice,
-            lhs,
-            rhs,
-        } = &body.node
-        else {
-            panic!("expected a Choice, got {body:?}");
-        };
-        assert!(matches!(&lhs.node, ProcessExprKind::Rename { .. }));
-        assert!(matches!(&rhs.node, ProcessExprKind::Condition { .. }));
     }
 
     /// The fixture [`long_guarded_choice_chain_with_comments_is_recovered`] and

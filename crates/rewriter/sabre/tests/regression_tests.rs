@@ -14,7 +14,6 @@ use merc_data::DataExpression;
 use merc_data::DataFunctionSymbol;
 use merc_data::DataVariable;
 use merc_data::to_untyped_data_expression;
-use merc_sabre::Condition;
 use merc_sabre::InnerRewriter;
 use merc_sabre::InnermostRewriter;
 use merc_sabre::JittyRewriter;
@@ -24,7 +23,6 @@ use merc_sabre::Rule;
 use merc_sabre::SabreRewriter;
 use merc_sabre::is_supported_rule;
 use merc_sabre::test_utility::assert_contexts_are_independent;
-use merc_sabre::test_utility::create_rewrite_rule;
 use merc_utilities::random_test;
 
 /// Parses `input` into an untyped data expression, treating `variables` as variables.
@@ -77,7 +75,7 @@ fn assert_all_engines(spec: &RewriteSpecification, input: &str, expected: &str) 
 /// `eq(a, b)`; the term is already in normal form.
 #[test]
 fn test_failing_equivalence_check_terminates() {
-    let spec = RewriteSpecification::new(vec![create_rewrite_rule("eq(x, x)", "t", &["x"]).unwrap()]);
+    let spec = RewriteSpecification::new(vec![Rule::from_string("eq(x, x)", "t", &["x"]).unwrap()]);
 
     assert_all_engines(&spec, "eq(a, b)", "eq(a, b)");
 }
@@ -86,11 +84,7 @@ fn test_failing_equivalence_check_terminates() {
 /// check fails on `f(b)`; the term is already in normal form.
 #[test]
 fn test_failing_condition_check_terminates() {
-    let rule = Rule::with_condition(
-        vec![Condition::new(term("x", &["x"]), term("a", &["x"]), true)],
-        term("f(x)", &["x"]),
-        term("t", &["x"]),
-    );
+    let rule = Rule::from_string_with_condition(("x", "a", true), "f(x)", "t", &["x"]).unwrap();
     let spec = RewriteSpecification::new(vec![rule]);
 
     assert_all_engines(&spec, "f(b)", "f(b)");
@@ -100,8 +94,8 @@ fn test_failing_condition_check_terminates() {
 #[test]
 fn test_rewrites_below_a_symbol_without_rules() {
     let spec = RewriteSpecification::new(vec![
-        create_rewrite_rule("f(a)", "b", &[]).unwrap(),
-        create_rewrite_rule("g(c)", "c", &[]).unwrap(),
+        Rule::from_string("f(a)", "b", &[]).unwrap(),
+        Rule::from_string("g(c)", "c", &[]).unwrap(),
     ]);
 
     assert_all_engines(&spec, "h(f(a))", "h(b)");
@@ -119,9 +113,9 @@ fn test_rewrites_below_a_symbol_without_rules() {
 #[test]
 fn test_symbol_without_rules_below_a_variable() {
     let spec = RewriteSpecification::new(vec![
-        create_rewrite_rule("k(a, b)", "c1", &[]).unwrap(),
-        create_rewrite_rule("k(x, b)", "c2", &["x"]).unwrap(),
-        create_rewrite_rule("f(a)", "b", &[]).unwrap(),
+        Rule::from_string("k(a, b)", "c1", &[]).unwrap(),
+        Rule::from_string("k(x, b)", "c2", &["x"]).unwrap(),
+        Rule::from_string("f(a)", "b", &[]).unwrap(),
     ]);
 
     assert_all_engines(&spec, "k(g, b)", "c2");
@@ -134,8 +128,8 @@ fn test_symbol_without_rules_below_a_variable() {
 #[test]
 fn test_nonlinear_rule_compares_normal_forms() {
     let spec = RewriteSpecification::new(vec![
-        create_rewrite_rule("f(x, h(x))", "g(x)", &["x"]).unwrap(),
-        create_rewrite_rule("c", "a", &[]).unwrap(),
+        Rule::from_string("f(x, h(x))", "g(x)", &["x"]).unwrap(),
+        Rule::from_string("c", "a", &[]).unwrap(),
     ]);
 
     assert_all_engines(&spec, "f(c, h(a))", "g(a)");
@@ -150,8 +144,8 @@ fn test_nonlinear_rule_compares_normal_forms() {
 #[test]
 fn test_symbol_with_two_arities_is_matched_by_its_number_of_arguments() {
     let spec = RewriteSpecification::new(vec![
-        create_rewrite_rule("g(f)", "b", &[]).unwrap(),
-        create_rewrite_rule("f(a)", "c", &[]).unwrap(),
+        Rule::from_string("g(f)", "b", &[]).unwrap(),
+        Rule::from_string("f(a)", "c", &[]).unwrap(),
     ]);
 
     assert_all_engines(&spec, "g(f)", "b");
@@ -165,9 +159,9 @@ fn test_symbol_with_two_arities_is_matched_by_its_number_of_arguments() {
 #[test]
 fn test_symbol_with_two_arities_in_rules_of_different_symbols() {
     let spec = RewriteSpecification::new(vec![
-        create_rewrite_rule("k(f, x)", "x", &["x"]).unwrap(),
-        create_rewrite_rule("g(f(x))", "b", &["x"]).unwrap(),
-        create_rewrite_rule("h(a)", "d", &[]).unwrap(),
+        Rule::from_string("k(f, x)", "x", &["x"]).unwrap(),
+        Rule::from_string("g(f(x))", "b", &["x"]).unwrap(),
+        Rule::from_string("h(a)", "d", &[]).unwrap(),
     ]);
 
     assert_all_engines(&spec, "k(f, h(a))", "d");
@@ -181,14 +175,8 @@ fn test_symbol_with_two_arities_in_rules_of_different_symbols() {
 #[test]
 fn test_unsupported_rules_are_not_applied() {
     let variables = ["x", "y"];
-    let lhs = term("f(x)", &variables);
-
-    let unbound_rhs = Rule::new(lhs.clone(), term("y", &variables));
-    let unbound_condition = Rule::with_condition(
-        vec![Condition::new(term("y", &variables), term("x", &variables), true)],
-        lhs.clone(),
-        term("x", &variables),
-    );
+    let unbound_rhs = Rule::from_string("f(x)", "y", &variables).unwrap();
+    let unbound_condition = Rule::from_string_with_condition(("y", "x", true), "f(x)", "x", &variables).unwrap();
     let applied: DataExpression = DataApplication::with_args(&term("y", &variables), &[term("x", &variables)]).into();
     let higher_order = Rule::new(
         DataApplication::with_args(&DataFunctionSymbol::new("f"), &[applied]).into(),
@@ -198,7 +186,7 @@ fn test_unsupported_rules_are_not_applied() {
     for rule in [unbound_rhs, unbound_condition, higher_order] {
         assert!(!is_supported_rule(&rule), "{rule}");
 
-        let spec = RewriteSpecification::new(vec![rule, create_rewrite_rule("h(x)", "x", &["x"]).unwrap()]);
+        let spec = RewriteSpecification::new(vec![rule, Rule::from_string("h(x)", "x", &["x"]).unwrap()]);
         assert_all_engines(&spec, "f(h(a))", "f(a)");
     }
 }
@@ -216,7 +204,7 @@ fn test_binder_in_right_hand_side_is_applied_by_all_engines() {
         let rule = Rule::new(term("f(x)", &variables), bind("p(x, y)"));
         assert!(is_supported_rule(&rule));
 
-        let spec = RewriteSpecification::new(vec![rule, create_rewrite_rule("h(x)", "x", &["x"]).unwrap()]);
+        let spec = RewriteSpecification::new(vec![rule, Rule::from_string("h(x)", "x", &["x"]).unwrap()]);
         let apply = |argument: DataExpression| -> DataExpression {
             DataApplication::with_args(&DataExpression::from(DataVariable::new("v")), &[argument]).into()
         };
@@ -243,41 +231,22 @@ fn test_binder_in_right_hand_side_is_applied_by_all_engines() {
 fn arithmetic_spec() -> RewriteSpecification {
     let variables = ["x", "y"];
     let rules = vec![
-        Rule::new(term("plus(d0, y)", &variables), term("y", &variables)),
-        Rule::new(term("plus(s(x), y)", &variables), term("s(plus(x, y))", &variables)),
-        Rule::new(term("times(d0, y)", &variables), term("d0", &variables)),
-        Rule::new(
-            term("times(s(x), y)", &variables),
-            term("plus(y, times(x, y))", &variables),
-        ),
-        Rule::new(term("gt(d0, y)", &variables), term("false", &variables)),
-        Rule::new(term("gt(s(x), d0)", &variables), term("true", &variables)),
-        Rule::new(term("gt(s(x), s(y))", &variables), term("gt(x, y)", &variables)),
-        Rule::new(term("minus(x, d0)", &variables), term("x", &variables)),
-        Rule::new(term("minus(d0, s(y))", &variables), term("d0", &variables)),
-        Rule::new(term("minus(s(x), s(y))", &variables), term("minus(x, y)", &variables)),
-        Rule::new(term("eq(x, x)", &variables), term("true", &variables)),
-        Rule::new(term("issucc(x, s(x))", &variables), term("true", &variables)),
-        Rule::new(term("ite(true, x, y)", &variables), term("x", &variables)),
-        Rule::new(term("ite(false, x, y)", &variables), term("y", &variables)),
-        Rule::with_condition(
-            vec![Condition::new(
-                term("gt(x, y)", &variables),
-                term("true", &variables),
-                true,
-            )],
-            term("max(x, y)", &variables),
-            term("x", &variables),
-        ),
-        Rule::with_condition(
-            vec![Condition::new(
-                term("gt(x, y)", &variables),
-                term("true", &variables),
-                false,
-            )],
-            term("max(x, y)", &variables),
-            term("y", &variables),
-        ),
+        Rule::from_string("plus(d0, y)", "y", &variables).unwrap(),
+        Rule::from_string("plus(s(x), y)", "s(plus(x, y))", &variables).unwrap(),
+        Rule::from_string("times(d0, y)", "d0", &variables).unwrap(),
+        Rule::from_string("times(s(x), y)", "plus(y, times(x, y))", &variables).unwrap(),
+        Rule::from_string("gt(d0, y)", "false", &variables).unwrap(),
+        Rule::from_string("gt(s(x), d0)", "true", &variables).unwrap(),
+        Rule::from_string("gt(s(x), s(y))", "gt(x, y)", &variables).unwrap(),
+        Rule::from_string("minus(x, d0)", "x", &variables).unwrap(),
+        Rule::from_string("minus(d0, s(y))", "d0", &variables).unwrap(),
+        Rule::from_string("minus(s(x), s(y))", "minus(x, y)", &variables).unwrap(),
+        Rule::from_string("eq(x, x)", "true", &variables).unwrap(),
+        Rule::from_string("issucc(x, s(x))", "true", &variables).unwrap(),
+        Rule::from_string("ite(true, x, y)", "x", &variables).unwrap(),
+        Rule::from_string("ite(false, x, y)", "y", &variables).unwrap(),
+        Rule::from_string_with_condition(("gt(x, y)", "true", true), "max(x, y)", "x", &variables).unwrap(),
+        Rule::from_string_with_condition(("gt(x, y)", "true", false), "max(x, y)", "y", &variables).unwrap(),
     ];
     RewriteSpecification::new(rules)
 }
@@ -407,13 +376,9 @@ fn test_random_contexts_are_independent() {
 #[test]
 fn test_contexts_are_independent() {
     let spec = RewriteSpecification::new(vec![
-        Rule::with_condition(
-            vec![Condition::new(term("g(x)", &["x"]), term("a", &[]), true)],
-            term("f(x)", &["x"]),
-            term("h(x)", &["x"]),
-        ),
-        create_rewrite_rule("g(b)", "a", &[]).unwrap(),
-        create_rewrite_rule("eq(x, x)", "t", &["x"]).unwrap(),
+        Rule::from_string_with_condition(("g(x)", "a", true), "f(x)", "h(x)", &["x"]).unwrap(),
+        Rule::from_string("g(b)", "a", &[]).unwrap(),
+        Rule::from_string("eq(x, x)", "t", &["x"]).unwrap(),
     ]);
     let terms = ["f(b)", "eq(f(b), h(b))", "f(a)"].map(|input| term(input, &[]));
 

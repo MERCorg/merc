@@ -888,26 +888,19 @@ mod tests {
     use merc_data::DataWhrDecl;
 
     use super::*;
-    use crate::rewrite_specification::Condition;
-
-    fn rule(lhs: &str, rhs: &str, variables: &[&str]) -> Rule {
-        let variables: AHashSet<String> = variables.iter().map(|v| v.to_string()).collect();
-        Rule::new(
-            DataExpression::from_string_untyped(lhs, &variables).unwrap(),
-            DataExpression::from_string_untyped(rhs, &variables).unwrap(),
-        )
-    }
 
     #[test]
     fn test_unbound_right_hand_side_variable_is_unsupported() {
         // `y` is well-typed (it would just be an equation `f(x) = y`), but has no value to draw
         // from when `f(x)` matches — see `free_variables_occur_in_rhs`'s doc comment.
-        assert!(!is_supported_rule(&rule("f(x)", "y", &["x", "y"])));
+        assert!(!is_supported_rule(
+            &Rule::from_string("f(x)", "y", &["x", "y"]).unwrap()
+        ));
     }
 
     #[test]
     fn test_bound_right_hand_side_variable_is_supported() {
-        assert!(is_supported_rule(&rule("f(x)", "x", &["x"])));
+        assert!(is_supported_rule(&Rule::from_string("f(x)", "x", &["x"]).unwrap()));
     }
 
     #[test]
@@ -916,12 +909,12 @@ mod tests {
         let y = DataVariable::from(DataExpression::from_string_untyped("y", &variables).unwrap());
         let body = DataExpression::from_string_untyped("f(x, y)", &variables).unwrap();
 
-        let mut supported = rule("g(x)", "x", &["x"]);
+        let mut supported = Rule::from_string("g(x)", "x", &["x"]).unwrap();
         supported.rhs = DataAbstraction::new(BinderType::Exists, std::slice::from_ref(&y), body.clone()).into();
         assert!(free_variables_occur_in_rhs(&supported));
 
         // A where clause's declared value is outside its scope, so `y` is free there.
-        let mut unsupported = rule("g(x)", "x", &["x"]);
+        let mut unsupported = Rule::from_string("g(x)", "x", &["x"]).unwrap();
         unsupported.rhs = DataWhereClause::new(body, &[DataWhrDecl::new(y.clone(), y.into())]).into();
         assert!(!free_variables_occur_in_rhs(&unsupported));
     }
@@ -933,7 +926,7 @@ mod tests {
         let body = DataExpression::from_string_untyped("f(x, y)", &variables).unwrap();
 
         for binder in [BinderType::Exists, BinderType::Lambda] {
-            let mut binder_rule = rule("g(x)", "x", &["x"]);
+            let mut binder_rule = Rule::from_string("g(x)", "x", &["x"]).unwrap();
             assert!(is_first_order_rule(&binder_rule));
             binder_rule.rhs = DataAbstraction::new(binder, std::slice::from_ref(&y), body.clone()).into();
             assert!(is_supported_rule(&binder_rule));
@@ -943,13 +936,7 @@ mod tests {
 
     #[test]
     fn test_unbound_condition_variable_is_unsupported() {
-        let mut broken = rule("f(x)", "x", &["x", "y"]);
-        let variables: AHashSet<String> = ["x", "y"].iter().map(|v| v.to_string()).collect();
-        broken.conditions.push(Condition::new(
-            DataExpression::from_string_untyped("y", &variables).unwrap(),
-            DataExpression::from_string_untyped("x", &variables).unwrap(),
-            true,
-        ));
+        let broken = Rule::from_string_with_condition(("y", "x", true), "f(x)", "x", &["x", "y"]).unwrap();
         assert!(!is_supported_rule(&broken));
     }
 }

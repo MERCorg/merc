@@ -365,7 +365,6 @@ mod tests {
     use rand::RngExt;
 
     use crate::Rule;
-    use crate::test_utility::create_rewrite_rule;
     use crate::utilities::DataPosition;
     use crate::utilities::DataPositionIndexed;
     use crate::utilities::Instruction;
@@ -378,8 +377,7 @@ mod tests {
 
     #[test]
     fn test_rhs_stack() {
-        let rhs_stack =
-            TermStack::from_rule(&create_rewrite_rule("fact(s(N))", "times(s(N), fact(N))", &["N"]).unwrap());
+        let rhs_stack = TermStack::from_rule(&Rule::from_string("fact(s(N))", "times(s(N), fact(N))", &["N"]).unwrap());
 
         let n = DataPosition::new(&[1, 1]);
         let apply = |name: &str, arity: usize| Instruction::Apply {
@@ -439,7 +437,7 @@ mod tests {
 
     #[test]
     fn test_rhs_stack_variable() {
-        let rhs = TermStack::from_rule(&create_rewrite_rule("f(x)", "x", &["x"]).unwrap());
+        let rhs = TermStack::from_rule(&Rule::from_string("f(x)", "x", &["x"]).unwrap());
         assert_eq!(rhs.instructions, [Instruction::Variable(DataPosition::new(&[1]))]);
     }
 
@@ -463,7 +461,7 @@ mod tests {
 
     #[test]
     fn test_replace_puts_hooks() {
-        let rule = create_rewrite_rule("f(x)", "g(h(x), x)", &["x"]).unwrap();
+        let rule = Rule::from_string("f(x)", "g(h(x), x)", &["x"]).unwrap();
         let h = DataFunctionSymbol::new("h");
 
         let stack = TermStack::new(&rule.rhs.copy(), &create_var_map(&rule.lhs), |term| {

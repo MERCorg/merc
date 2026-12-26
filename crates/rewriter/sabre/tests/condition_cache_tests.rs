@@ -10,7 +10,6 @@ use ahash::AHashSet;
 use merc_aterm::ATerm;
 use merc_data::DataExpression;
 use merc_data::to_untyped_data_expression;
-use merc_sabre::Condition;
 use merc_sabre::InnerRewriter;
 use merc_sabre::InnermostRewriter;
 use merc_sabre::RewriteSpecification;
@@ -39,20 +38,12 @@ const N: u32 = 100;
 /// `slow` of their argument; `check` calls both on the same argument.
 fn spec() -> RewriteSpecification {
     let rules = vec![
-        Rule::new(term("slow(d0)", &[]), term("true", &[])),
-        Rule::new(term("slow(s(n))", &["n"]), term("slow(n)", &["n"])),
-        Rule::with_condition(
-            vec![Condition::new(term("slow(x)", &["x"]), term("true", &["x"]), true)],
-            term("p(x)", &["x"]),
-            term("ok", &["x"]),
-        ),
-        Rule::with_condition(
-            vec![Condition::new(term("slow(x)", &["x"]), term("true", &["x"]), true)],
-            term("q(x)", &["x"]),
-            term("ok", &["x"]),
-        ),
-        Rule::new(term("check(x)", &["x"]), term("and(p(x), q(x))", &["x"])),
-        Rule::new(term("and(ok, ok)", &[]), term("ok", &[])),
+        Rule::from_string("slow(d0)", "true", &[]).unwrap(),
+        Rule::from_string("slow(s(n))", "slow(n)", &["n"]).unwrap(),
+        Rule::from_string_with_condition(("slow(x)", "true", true), "p(x)", "ok", &["x"]).unwrap(),
+        Rule::from_string_with_condition(("slow(x)", "true", true), "q(x)", "ok", &["x"]).unwrap(),
+        Rule::from_string("check(x)", "and(p(x), q(x))", &["x"]).unwrap(),
+        Rule::from_string("and(ok, ok)", "ok", &[]).unwrap(),
     ];
     RewriteSpecification::new(rules)
 }
