@@ -1232,6 +1232,7 @@ version = "3.0.0"
 dependencies = [
  "merc_syntax",
  "merc_typecheck",
+ "merc_utilities",
  "thiserror",
 ]
 

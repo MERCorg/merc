@@ -150,6 +150,7 @@ fn test_random_compiling_rewriter_agrees_with_innermost() {
 
 /// Every kind can be built from rules only.
 #[test]
+#[cfg_attr(miri, ignore)] // Building the strategies uses bitvec, which violates Stacked Borrows.
 fn test_rewriters_from_rules() {
     let spec = RewriteSpecification::new(vec![
         create_rewrite_rule("plus(x, zero)", "x", &["x"]).unwrap(),

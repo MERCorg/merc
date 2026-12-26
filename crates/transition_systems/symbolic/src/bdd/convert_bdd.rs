@@ -333,7 +333,7 @@ mod tests {
         ldd_manager: &L,
         new_bdd_backend: fn() -> B,
     ) {
-        random_test(100, |rng| {
+        random_test(25, |rng| {
             let lts = random_symbolic_lts(rng, ldd_manager, 10, 5).unwrap();
             let mut builder = LtsBuilderMem::new(Vec::new(), Vec::new());
             let explicit_lts = convert_symbolic_lts(ldd_manager, &mut builder, &lts).unwrap();

@@ -213,6 +213,7 @@ pub fn resolve_in_data_expr(expr: &mut DataExpr, scope: &mut Scope, ids: &mut Va
 
 #[cfg(test)]
 mod tests {
+    use crate::test_utility::typed;
     use std::hash::DefaultHasher;
     use std::hash::Hash;
     use std::hash::Hasher;
@@ -223,7 +224,6 @@ mod tests {
     use merc_syntax::UntypedDataSpecification;
 
     use super::resolve_data_specification_variables;
-    use crate::DataSpecification;
 
     /// Rebasing a resolved tree moves every declaration span, but leaves its expressions equal to,
     /// and hashing the same as, the originals.
@@ -313,9 +313,5 @@ mod tests {
             &second.rhs.node,
             DataExprKind::Resolved(name, var_id) if name == "y" && **var_id == y_declared
         ));
-    }
-
-    fn typed(text: &str) -> DataSpecification {
-        DataSpecification::from_untyped(UntypedDataSpecification::parse(text).unwrap()).unwrap()
     }
 }

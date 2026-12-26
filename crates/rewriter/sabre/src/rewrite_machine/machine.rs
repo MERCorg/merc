@@ -109,8 +109,8 @@ enum Then<K> {
 /// holds what does not change while rewriting; the stacks and caches that rewriting reuses are in
 /// a [MachineContext].
 ///
-/// The right-hand sides of the rules are term stacks (see [TermStack]), which the machine
-/// evaluates in place.
+/// The right-hand sides of the rules are term stacks (see
+/// [TermStack](crate::utilities::TermStack)), which the machine evaluates in place.
 pub(crate) struct RewriteMachine<E: Enumerator, S: Scheduler> {
     id: OwnerId,
     /// Matches the symbols that the scheduler leaves to the machine.

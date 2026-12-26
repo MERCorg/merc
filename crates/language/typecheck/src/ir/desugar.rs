@@ -354,6 +354,7 @@ fn push_unique(mappings: &mut Vec<IdDecl<MapId>>, mapping: IdDecl<MapId>) {
 
 #[cfg(test)]
 mod tests {
+    use crate::test_utility::typed;
     use merc_syntax::UntypedDataSpecification;
 
     use crate::DataSpecification;
@@ -551,10 +552,6 @@ mod tests {
         // A base constructor, or abstract argument sorts that are assumed non-empty.
         typed("sort Tree = struct leaf | node(Tree, Tree);");
         typed("sort A;\n     B;\nsort S = struct c(A) | d(B);");
-    }
-
-    fn typed(text: &str) -> DataSpecification {
-        DataSpecification::from_untyped(UntypedDataSpecification::parse(text).unwrap()).unwrap()
     }
 
     /// The system-defined equations of `text` that a specification without user declarations does

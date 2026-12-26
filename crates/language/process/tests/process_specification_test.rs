@@ -523,3 +523,11 @@ fn test_container_sort_used_only_in_action_parameter_is_accepted() {
     // specification alone mentions must not exclude `List` here.
     check_ok("act a: List(Nat); init a([1, 2, 3]);");
 }
+
+/// As in mCRL2, a `sum` does not declare the same variable twice.
+#[test]
+#[cfg_attr(miri, ignore)] // Test is too slow under miri
+fn test_duplicate_summation_variable_is_rejected() {
+    let spec = UntypedProcessSpecification::parse("act a; init sum b: Bool, b: Nat . a;").unwrap();
+    assert!(ProcessSpecification::from_untyped(spec).is_err());
+}

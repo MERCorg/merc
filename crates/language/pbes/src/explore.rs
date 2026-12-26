@@ -890,33 +890,21 @@ pub fn explore_pbes(
 
 #[cfg(test)]
 mod tests {
-    use crate::FixpointSymbol;
-    use crate::PbesEquation;
-    use crate::PbesExpression;
-    use crate::PropositionalVariable;
+    use crate::Pbes;
 
     use super::compute_priorities;
 
     #[test]
+    #[cfg_attr(miri, ignore)] // Parsing and type checking are too slow under miri.
     fn test_compute_priorities() {
-        let priorities = |symbols: &[FixpointSymbol]| {
-            let equations: Vec<PbesEquation> = symbols
-                .iter()
-                .map(|&symbol| {
-                    PbesEquation::new(
-                        symbol,
-                        PropositionalVariable::new("X", &[]),
-                        PbesExpression::true_constant(),
-                    )
-                })
-                .collect();
-            compute_priorities(&equations)
-        };
-
-        let (mu, nu) = (FixpointSymbol::Mu, FixpointSymbol::Nu);
-        assert_eq!(priorities(&[nu, mu, mu, nu]), [2, 1, 1, 0]);
-        assert_eq!(priorities(&[mu, nu]), [1, 0]);
-        assert_eq!(priorities(&[mu]), [1]);
-        assert!(priorities(&[]).is_empty());
+        for (equations, expected) in [
+            ("nu X = X; mu Y = X; mu Z = X; nu W = X;", vec![2, 1, 1, 0]),
+            ("mu X = X; nu Y = X;", vec![1, 0]),
+            ("mu X = X;", vec![1]),
+        ] {
+            let pbes = Pbes::from_text(&format!("pbes {equations} init X;")).unwrap();
+            assert_eq!(compute_priorities(&pbes.equations), expected, "{equations}");
+        }
+        assert!(compute_priorities(&[]).is_empty());
     }
 }

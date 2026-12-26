@@ -9,6 +9,8 @@ mod ir;
 mod number_encoding;
 mod resolution;
 mod signature;
+#[cfg(test)]
+mod test_utility;
 mod typing_info;
 
 // The internal passes are flattened to the crate root for convenience; their

@@ -1,6 +1,5 @@
 //! Lowering a type checked linear process specification to its term representation.
 
-use itertools::Itertools;
 use merc_aterm::ATermString;
 use merc_data::DataExpression;
 use merc_data::DataVariable;
@@ -46,8 +45,6 @@ pub enum NotLinearError {
     MultiAction { span: Span },
     #[error("an instance of the process is expected here")]
     Instance { span: Span },
-    #[error("the summation variable '{name}' is declared more than once in a summand")]
-    DuplicateSummationVariable { name: String, span: Span },
 }
 
 impl LinearProcessSpecification {
@@ -211,16 +208,6 @@ impl Lowering<'_> {
     fn summand(&self, mut expr: &ProcessExpr) -> Result<Summand, NotLinearError> {
         let mut summation_variables = Vec::new();
         if let ProcessExprKind::Sum { variables, operand } = &expr.node {
-            if let Some(declaration) = variables
-                .iter()
-                .duplicates_by(|declaration| declaration.identifier.as_str())
-                .next()
-            {
-                return Err(NotLinearError::DuplicateSummationVariable {
-                    name: declaration.identifier.node.clone(),
-                    span: declaration.identifier.span.clone(),
-                });
-            }
             summation_variables = variables
                 .iter()
                 .map(|declaration| lower_variable(self.data, self.typing, declaration))

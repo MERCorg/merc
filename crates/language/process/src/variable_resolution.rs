@@ -31,64 +31,78 @@ pub(crate) fn resolve_process_variables(spec: &mut UntypedProcessSpecification) 
     }
 }
 
+/// Resolves the variables in `expr`. A choice between many summands is a deep syntax tree, so this keeps
+/// its own stack instead of recursing.
 fn resolve_in_process_expr(
     expr: &mut ProcessExpr,
     scope: &mut Scope,
     ids: &mut VarIdAllocator,
     nodes: &mut NodeIdAllocator,
 ) {
-    if let ProcessExprKind::Action(..) | ProcessExprKind::Id(..) = &expr.node {
-        expr.node_id = Some(nodes.alloc());
+    enum Step<'a> {
+        Resolve(&'a mut ProcessExpr),
+        /// Leaves a binder that declares this number of variables.
+        Leave(usize),
     }
 
-    match &mut expr.node {
-        ProcessExprKind::Delta | ProcessExprKind::Tau => {}
-        ProcessExprKind::Action(_, args) => {
-            for arg in args {
-                resolve_in_embedded_expr(arg, scope, ids, nodes);
+    let mut pending = vec![Step::Resolve(expr)];
+    while let Some(step) = pending.pop() {
+        let expr = match step {
+            Step::Resolve(expr) => expr,
+            Step::Leave(declared) => {
+                scope.pop(declared);
+                continue;
             }
+        };
+
+        if let ProcessExprKind::Action(..) | ProcessExprKind::Id(..) = &expr.node {
+            expr.node_id = Some(nodes.alloc());
         }
-        ProcessExprKind::Id(_, assignments) => {
-            // Only the assignment's *value* is a free variable read.
-            for assignment in assignments {
-                resolve_in_embedded_expr(&mut assignment.expr, scope, ids, nodes);
+
+        match &mut expr.node {
+            ProcessExprKind::Delta | ProcessExprKind::Tau => {}
+            ProcessExprKind::Action(_, args) => {
+                for arg in args {
+                    resolve_in_embedded_expr(arg, scope, ids, nodes);
+                }
             }
-        }
-        ProcessExprKind::Sum { variables, operand } => {
-            let pushed = scope.push_declarations(variables, ids);
-            resolve_in_process_expr(operand, scope, ids, nodes);
-            scope.pop(pushed);
-        }
-        ProcessExprKind::Dist {
-            variables,
-            expr: weight,
-            operand,
-        } => {
-            let pushed = scope.push_declarations(variables, ids);
-            // `dist`'s weight is resolved with its own bound variables already in scope.
-            resolve_in_embedded_expr(weight, scope, ids, nodes);
-            resolve_in_process_expr(operand, scope, ids, nodes);
-            scope.pop(pushed);
-        }
-        ProcessExprKind::Binary { lhs, rhs, .. } => {
-            resolve_in_process_expr(lhs, scope, ids, nodes);
-            resolve_in_process_expr(rhs, scope, ids, nodes);
-        }
-        ProcessExprKind::Hide { operand, .. }
-        | ProcessExprKind::Rename { operand, .. }
-        | ProcessExprKind::Allow { operand, .. }
-        | ProcessExprKind::Block { operand, .. }
-        | ProcessExprKind::Comm { operand, .. } => resolve_in_process_expr(operand, scope, ids, nodes),
-        ProcessExprKind::Condition { condition, then, else_ } => {
-            resolve_in_embedded_expr(condition, scope, ids, nodes);
-            resolve_in_process_expr(then, scope, ids, nodes);
-            if let Some(else_) = else_ {
-                resolve_in_process_expr(else_, scope, ids, nodes);
+            ProcessExprKind::Id(_, assignments) => {
+                // Only the assignment's *value* is a free variable read.
+                for assignment in assignments {
+                    resolve_in_embedded_expr(&mut assignment.expr, scope, ids, nodes);
+                }
             }
-        }
-        ProcessExprKind::At { expr, operand } => {
-            resolve_in_process_expr(expr, scope, ids, nodes);
-            resolve_in_embedded_expr(operand, scope, ids, nodes);
+            ProcessExprKind::Sum { variables, operand } => {
+                pending.push(Step::Leave(scope.push_declarations(variables, ids)));
+                pending.push(Step::Resolve(operand));
+            }
+            ProcessExprKind::Dist {
+                variables,
+                expr: weight,
+                operand,
+            } => {
+                pending.push(Step::Leave(scope.push_declarations(variables, ids)));
+                // `dist`'s weight is resolved with its own bound variables already in scope.
+                resolve_in_embedded_expr(weight, scope, ids, nodes);
+                pending.push(Step::Resolve(operand));
+            }
+            ProcessExprKind::Binary { lhs, rhs, .. } => {
+                pending.extend([Step::Resolve(rhs), Step::Resolve(lhs)]);
+            }
+            ProcessExprKind::Hide { operand, .. }
+            | ProcessExprKind::Rename { operand, .. }
+            | ProcessExprKind::Allow { operand, .. }
+            | ProcessExprKind::Block { operand, .. }
+            | ProcessExprKind::Comm { operand, .. } => pending.push(Step::Resolve(operand)),
+            ProcessExprKind::Condition { condition, then, else_ } => {
+                resolve_in_embedded_expr(condition, scope, ids, nodes);
+                pending.extend(else_.iter_mut().map(|else_| Step::Resolve(else_)));
+                pending.push(Step::Resolve(then));
+            }
+            ProcessExprKind::At { expr, operand } => {
+                resolve_in_embedded_expr(operand, scope, ids, nodes);
+                pending.push(Step::Resolve(expr));
+            }
         }
     }
 }

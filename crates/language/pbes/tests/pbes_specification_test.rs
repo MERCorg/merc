@@ -5,6 +5,7 @@ use std::path::PathBuf;
 use std::process::Command;
 
 use merc_data::DataExpression;
+use merc_data::DataVariable;
 use merc_data::Mcrl2DataSpecification;
 use merc_data::RepresentativeGenerator;
 use merc_data::free_variables;
@@ -16,7 +17,11 @@ use merc_pbes::PbesError;
 use merc_pbes::PbesExpression;
 use merc_pbes::PbesFold;
 use merc_pbes::PbesKind;
+use merc_pbes::PbesLocation;
+use merc_pbes::PbesShadowingError;
 use merc_pbes::PbesSpecification;
+use merc_pbes::PbesWellTypedError;
+use merc_pbes::PropositionalVariable;
 use merc_pbes::PropositionalVariableInstantiation;
 use merc_pbes::PropositionalVariableInstantiationRef;
 use merc_pbes::fold_pbes_expr;
@@ -514,4 +519,171 @@ fn test_mcrl2_lowered_pbes_is_the_toolset_pbes() {
             assert_eq!(lowered.formula, expected.formula);
         }
     });
+}
+
+/// Sibling quantifiers may reuse a name, and the binders of data expressions bind their variables.
+#[test]
+#[cfg_attr(miri, ignore)] // Parsing and type checking are too slow under miri.
+fn test_well_typed_pbes_is_accepted() {
+    for formula in [
+        "(forall b: Bool . Y(b)) && ((exists c: Bool . val(c)) || (exists c: Bool . val(g)))",
+        "val(exists b: Bool . b) && val(c whr c = true end)",
+    ] {
+        let pbes = Pbes::from_text(&format!(
+            "glob g: Bool; pbes mu X = {formula}; mu Y(b: Bool) = val(b); init X;"
+        ))
+        .unwrap();
+        assert_eq!(pbes.check_well_typed(), Ok(()), "for {formula}");
+        assert_eq!(pbes.check_no_shadowing(), Ok(()), "for {formula}");
+    }
+}
+
+/// A change of a PBES.
+type Change = fn(&mut Pbes);
+
+/// Every violation of a condition of [Pbes::check_well_typed] is reported. The type checker rejects the
+/// text of such a PBES, so a well typed one is changed.
+#[test]
+#[cfg_attr(miri, ignore)] // Parsing and type checking are too slow under miri.
+fn test_ill_typed_pbes_is_rejected() {
+    let equation = |name: &str| PbesLocation::Equation(name.to_string());
+    let cases: [(&str, Change, PbesWellTypedError); 8] = [
+        (
+            "pbes mu X = true; init X;",
+            |pbes| pbes.equations.push(pbes.equations[0].clone()),
+            PbesWellTypedError::DuplicateEquation { name: "X".into() },
+        ),
+        (
+            "glob b: Nat; pbes mu X(b: Bool) = true; init X(true);",
+            |pbes| {
+                let mut parameters: Vec<DataVariable> = pbes.equations[0].variable.parameters().iter().collect();
+                parameters.append(&mut pbes.global_variables);
+                pbes.equations[0].variable = PropositionalVariable::new("X", &parameters);
+            },
+            PbesWellTypedError::DuplicateParameter {
+                location: equation("X"),
+                parameter: "b".into(),
+            },
+        ),
+        (
+            "glob g: Bool; pbes mu X = true; init X;",
+            |pbes| pbes.global_variables.push(pbes.global_variables[0].clone()),
+            PbesWellTypedError::DuplicateGlobalVariable { name: "g".into() },
+        ),
+        (
+            "glob b: Bool; pbes mu X = val(b); init X;",
+            |pbes| pbes.global_variables.clear(),
+            PbesWellTypedError::UndeclaredFreeVariable {
+                location: equation("X"),
+                variable: "b".into(),
+            },
+        ),
+        (
+            // A variable is bound by its name and its sort.
+            "glob b: Bool; pbes mu X(b: Nat) = true; mu Y = val(b); init Y;",
+            |pbes| {
+                pbes.equations[0].formula = pbes.equations[1].formula.clone();
+                pbes.global_variables.clear();
+            },
+            PbesWellTypedError::UndeclaredFreeVariable {
+                location: equation("X"),
+                variable: "b".into(),
+            },
+        ),
+        (
+            "pbes mu X = Y; mu Y = true; init X;",
+            |pbes| pbes.equations.truncate(1),
+            PbesWellTypedError::UndeclaredPropositionalVariable {
+                location: equation("X"),
+                name: "Y".into(),
+            },
+        ),
+        (
+            "pbes mu X(b: Bool) = true; init X(true);",
+            |pbes| pbes.initial_state = PropositionalVariableInstantiation::new("X", &[]),
+            PbesWellTypedError::InstantiationMismatch {
+                location: PbesLocation::Init,
+                instantiation: "X".into(),
+                declaration: "X(b: Bool)".into(),
+            },
+        ),
+        (
+            "glob n: Nat, b: Bool; pbes mu X = Y(n); mu Y(m: Nat) = true; init X;",
+            |pbes| pbes.equations[1].variable = PropositionalVariable::new("Y", &pbes.global_variables[1..]),
+            PbesWellTypedError::InstantiationMismatch {
+                location: equation("X"),
+                instantiation: "Y(n)".into(),
+                declaration: "Y(b: Bool)".into(),
+            },
+        ),
+    ];
+    for (text, change, expected) in cases {
+        let mut pbes = Pbes::from_text(text).unwrap();
+        assert_eq!(pbes.check_well_typed(), Ok(()), "for {text}");
+        change(&mut pbes);
+        assert_eq!(pbes.check_well_typed(), Err(expected), "for {text}");
+    }
+}
+
+#[test]
+#[cfg_attr(miri, ignore)] // Parsing and type checking are too slow under miri.
+fn test_shadowing_is_reported() {
+    let (location, variable) = (PbesLocation::Equation("X".to_string()), "b".to_string());
+    for (text, expected) in [
+        (
+            "pbes mu X(b: Bool) = exists b: Nat . true; init X(true);",
+            PbesShadowingError::Parameter {
+                location: location.clone(),
+                variable: variable.clone(),
+            },
+        ),
+        (
+            "pbes mu X = exists b: Bool . val(b) && (forall b: Bool . val(b)); init X;",
+            PbesShadowingError::Quantifier {
+                location: location.clone(),
+                variable: variable.clone(),
+            },
+        ),
+        (
+            "glob b: Bool; pbes mu X = exists b: Bool . val(b); init X;",
+            PbesShadowingError::Global { location, variable },
+        ),
+    ] {
+        assert_eq!(
+            Pbes::from_text(text).unwrap().check_no_shadowing(),
+            Err(expected),
+            "for {text}"
+        );
+    }
+}
+
+/// Constructed by hand, since the type checker rejects the same name twice in one quantifier.
+#[test]
+#[cfg_attr(miri, ignore)] // Parsing and type checking are too slow under miri.
+fn test_duplicate_variable_of_a_quantifier_is_reported() {
+    let mut pbes = Pbes::from_text("glob b: Bool; pbes mu X = val(b); init X;").unwrap();
+    let b = pbes.global_variables.remove(0);
+    pbes.equations[0].formula = PbesExpression::exists(&[b.clone(), b], &pbes.equations[0].formula);
+    assert_eq!(
+        pbes.check_no_shadowing(),
+        Err(PbesShadowingError::Quantifier {
+            location: PbesLocation::Equation("X".into()),
+            variable: "b".into()
+        })
+    );
+}
+
+/// As in mCRL2, a quantifier does not declare the same variable twice, neither in a formula nor in a
+/// data expression.
+#[test]
+#[cfg_attr(miri, ignore)] // Parsing and type checking are too slow under miri.
+fn test_duplicate_quantifier_variable_does_not_type_check() {
+    for formula in [
+        "exists b: Bool, b: Bool . val(b)",
+        "exists b: Bool, b: Nat . val(b == 1)",
+        "val(exists b: Bool, b: Nat . b == 1)",
+    ] {
+        let spec = UntypedPbes::parse(&format!("pbes mu X = {formula}; init X;")).unwrap();
+        assert!(PbesSpecification::from_untyped(spec).is_err(), "for {formula}");
+    }
 }

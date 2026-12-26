@@ -1603,6 +1603,7 @@ impl Solver<'_> {
 
 #[cfg(test)]
 mod tests {
+    use crate::test_utility::typed;
     use std::collections::HashMap;
 
     use merc_syntax::EqnSpecId;
@@ -1619,10 +1620,6 @@ mod tests {
     use crate::WellTypedError;
     use crate::for_each_expr_node;
     use crate::subtree_sizes;
-
-    fn typed(text: &str) -> DataSpecification {
-        DataSpecification::from_untyped(UntypedDataSpecification::parse(text).unwrap()).unwrap()
-    }
 
     #[track_caller]
     fn inference_error(text: &str) -> InferenceError {

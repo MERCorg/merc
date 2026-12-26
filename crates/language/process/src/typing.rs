@@ -8,6 +8,7 @@ use merc_syntax::VarId;
 use merc_typecheck::TypedExpression;
 use merc_typecheck::internal::ResolvedSortId;
 use merc_typecheck::internal::checking::TypedExpressions;
+use merc_utilities::TagIndex;
 
 /// What the type checker resolved in a process specification, which a lowering to terms needs:
 /// the sort of every declared variable, the declaration that every action and process instance
@@ -15,7 +16,8 @@ use merc_typecheck::internal::checking::TypedExpressions;
 ///
 /// Everything is looked up by the node of the syntax tree that it belongs to, in any order. The
 /// nodes are those of the [ProcessSpecification](crate::ProcessSpecification) that this typing was
-/// obtained from, or clones of them. The [ResolvedSortId]s and [TypedExpression]s belong to its
+/// obtained from, or clones of them, which is a precondition of every lookup: a node of another
+/// specification can have the same id. The [ResolvedSortId]s and [TypedExpression]s belong to its
 /// [data specification](crate::ProcessSpecification::data_specification).
 pub struct ProcessTyping {
     /// Indexed by [Declaration::Action].
@@ -37,7 +39,7 @@ impl ProcessTyping {
     ///
     /// # Panics
     ///
-    /// When `declaration` does not belong to the checked specification.
+    /// When `declaration` was not checked.
     pub fn variable_sort(&self, declaration: &IdDecl) -> ResolvedSortId {
         declaration
             .var_id
@@ -57,7 +59,7 @@ impl ProcessTyping {
     ///
     /// # Panics
     ///
-    /// When `source` is not such an expression of the checked specification.
+    /// When `source` is not such an expression.
     pub fn expression(&self, source: &DataExpr) -> &TypedExpression {
         self.expressions.get(source)
     }
@@ -78,12 +80,23 @@ pub struct ActionTyping {
     pub domain: Vec<ResolvedSortId>,
 }
 
-/// The declaration that an instance resolved to.
+/// A unique type for the action labels of a [ProcessTyping].
+pub struct ActionTag;
+
+/// The index type of an action label in [ProcessTyping::actions].
+pub type ActionId = TagIndex<usize, ActionTag>;
+
+/// A unique type for the processes of a [ProcessSpecification](crate::ProcessSpecification).
+pub struct ProcessTag;
+
+/// The index type of a process in
+/// [ProcessSpecification::process_declarations](crate::ProcessSpecification::process_declarations).
+pub type ProcessId = TagIndex<usize, ProcessTag>;
+
+/// The declaration that an instance resolved to. It is not a [NodeId], since several `act`
+/// declarations can declare the same label.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum Declaration {
-    /// The action label with this index in [ProcessTyping::actions].
-    Action(usize),
-    /// The process with this index in
-    /// [ProcessSpecification::process_declarations](crate::ProcessSpecification::process_declarations).
-    Process(usize),
+    Action(ActionId),
+    Process(ProcessId),
 }
