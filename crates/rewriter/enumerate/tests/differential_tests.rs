@@ -4,14 +4,9 @@
 use std::ops::ControlFlow;
 
 use ahash::AHashSet;
-use merc_data::BasicSort;
-use merc_data::DataApplication;
 use merc_data::DataExpression;
-use merc_data::DataFunctionSymbol;
 use merc_data::DataVariable;
 use merc_data::Mcrl2DataSpecification;
-use merc_data::SortArrow;
-use merc_data::SortExpression;
 use merc_enumerate::EnumerationPlans;
 use merc_enumerate::Enumerator;
 use merc_enumerate::EnumeratorFrame;
@@ -24,9 +19,15 @@ use merc_sabre::InnerRewriter;
 use merc_sabre::InnermostRewriter;
 use merc_sabre::RewriteSpecification;
 use merc_sabre::Rewriter;
+use merc_syntax::DataExpr;
+use merc_syntax::DataExprBinaryOp;
+use merc_syntax::IdDecl;
+use merc_syntax::Sort;
+use merc_syntax::SortExpressionKind;
 use merc_syntax::UntypedDataSpecification;
 use merc_typecheck::DataSpecification;
 use merc_unsafety::NoCloneArc;
+use merc_utilities::Span;
 use merc_utilities::random_test;
 use rand::RngExt;
 use rand::rngs::StdRng;
@@ -52,145 +53,127 @@ const PRELUDE: &str = "
 ";
 
 fn lower(source: &str) -> Mcrl2DataSpecification {
-    let untyped = UntypedDataSpecification::parse(source).unwrap();
-    let data_spec = DataSpecification::from_untyped(untyped).unwrap();
-    lower_data_specification(&data_spec)
+    lower_untyped(UntypedDataSpecification::parse(source).unwrap())
 }
 
-fn d_sort() -> SortExpression {
-    SortExpression::from(BasicSort::new("D"))
+fn lower_untyped(untyped: UntypedDataSpecification) -> Mcrl2DataSpecification {
+    lower_data_specification(&DataSpecification::from_untyped(untyped).unwrap())
 }
 
-/// Builds the numeral `D` term for `value` (`dsucc(dsucc(...dzero...))`),
-/// via the API rather than parsing — see the module doc comment.
-fn numeral(value: u32) -> DataExpression {
-    let dzero = DataFunctionSymbol::with_sort("dzero", d_sort().copy());
-    let succ_sort: SortExpression = SortArrow::new(&[d_sort()], &d_sort()).into();
-    let dsucc = DataFunctionSymbol::with_sort("dsucc", succ_sort.copy());
-    let mut term: DataExpression = dzero.into();
-    for _ in 0..value {
-        term = DataApplication::with_args(&dsucc, &[term]).into();
-    }
-    term
+/// Returns the variables and the right-hand side of the equation that defines the mapping `name`.
+fn goal(spec: &Mcrl2DataSpecification, name: &str) -> (Vec<DataVariable>, DataExpression) {
+    let equation = spec
+        .equations()
+        .iter()
+        .find(|equation| {
+            let lhs = equation.lhs().protect();
+            lhs.try_data_function_symbol()
+                .is_some_and(|symbol| symbol.name().value() == name)
+        })
+        .unwrap_or_else(|| panic!("no equation for {name}"));
+    (equation.variables().to_vec(), equation.rhs().protect())
 }
 
-/// Which binary predicate a generated clause uses.
+/// `lt(lhs, rhs)`, `eq(lhs, rhs)` or `lhs == rhs`.
 ///
 /// `==` is included because it is the shape the one-point rule keys on: it
 /// survives normalisation while its argument is still free (`D` has no
 /// built-in equality equations, so [`PRELUDE`] supplies them), yet decides on
 /// ground terms.
-#[derive(Clone, Copy)]
-enum Predicate {
-    Lt,
-    Eq,
-    Equality,
-}
-
-impl Predicate {
-    fn symbol(self) -> Option<DataFunctionSymbol> {
-        let name = match self {
-            Predicate::Lt => "lt",
-            Predicate::Eq => "eq",
-            Predicate::Equality => return None,
-        };
-        let sort: SortExpression = SortArrow::new(&[d_sort(), d_sort()], &SortExpression::bool()).into();
-        Some(DataFunctionSymbol::with_sort(name, sort.copy()))
-    }
-
-    fn apply(self, lhs: DataExpression, rhs: DataExpression) -> DataExpression {
-        match self.symbol() {
-            Some(symbol) => DataApplication::with_args(&symbol, &[lhs, rhs]).into(),
-            None => DataExpression::equal(&d_sort(), &lhs, &rhs),
-        }
+fn random_clause(rng: &mut StdRng, lhs: DataExpr, rhs: DataExpr) -> DataExpr {
+    match rng.random_range(0..3) {
+        0 => DataExpr::call("lt", vec![lhs, rhs]),
+        1 => DataExpr::call("eq", vec![lhs, rhs]),
+        _ => DataExpr::binary(DataExprBinaryOp::Equal, lhs, rhs),
     }
 }
 
-/// One randomly generated `op(var, numeral(bound))` conjunct. Restricted to
-/// this shape so every generated goal is provably decidable within a known
-/// bound: `lt(x, dzero) = false` holds regardless of how `x` is later
-/// instantiated, so a clause with bound `k` can never contribute a solution
-/// beyond `k`, and `eq`/`==` pin their variable outright.
-struct Clause {
-    variable: DataVariable,
-    predicate: Predicate,
-    bound: u32,
-}
-
-impl Clause {
-    fn to_term(&self) -> DataExpression {
-        self.predicate
-            .apply(DataExpression::from(self.variable.clone()), numeral(self.bound))
-    }
-}
-
-fn random_clause(rng: &mut StdRng, variable: DataVariable, max_bound: u32) -> Clause {
-    Clause {
-        variable,
-        predicate: match rng.random_range(0..3) {
-            0 => Predicate::Lt,
-            1 => Predicate::Eq,
-            _ => Predicate::Equality,
-        },
-        bound: rng.random_range(0..=max_bound),
-    }
-}
-
-/// A randomly generated clause relating two *different* variables, e.g.
-/// `lt(var0, var1)`.
+/// Generates a goal over the given variables, and the largest numeral in it.
 ///
-/// Every variable already carries its own bounding clause, so conjoining one
-/// of these only ever removes solutions and cannot make the goal unbounded.
-fn random_cross_clause(rng: &mut StdRng, left: &DataVariable, right: &DataVariable) -> DataExpression {
-    let predicate = match rng.random_range(0..3) {
-        0 => Predicate::Lt,
-        1 => Predicate::Eq,
-        _ => Predicate::Equality,
-    };
-    predicate.apply(DataExpression::from(left.clone()), DataExpression::from(right.clone()))
+/// Every variable has a clause that relates it to a numeral, so that the goal is provably decidable
+/// within a known bound: `lt(x, dzero) = false` holds regardless of how `x` is later instantiated, so
+/// a clause with bound `k` can never contribute a solution beyond `k`, and `eq`/`==` pin their
+/// variable outright. A clause that relates two *different* variables, e.g. `lt(var0, var1)`, only
+/// ever removes solutions and cannot make the goal unbounded.
+fn random_goal(rng: &mut StdRng, variables: &[IdDecl]) -> (DataExpr, u32) {
+    const MAX_BOUND: u32 = 8;
+
+    let names: Vec<DataExpr> = variables.iter().map(|v| DataExpr::id(v.identifier.as_str())).collect();
+    let mut max_bound = 0;
+    let mut clauses = Vec::new();
+    for name in &names {
+        let bound = rng.random_range(0..=MAX_BOUND);
+        max_bound = max_bound.max(bound);
+        let numeral = (0..bound).fold(DataExpr::id("dzero"), |numeral, _| {
+            DataExpr::call("dsucc", vec![numeral])
+        });
+        clauses.push(random_clause(rng, name.clone(), numeral));
+    }
+    if let [left, right] = names.as_slice()
+        && rng.random_bool(0.5)
+    {
+        clauses.push(random_clause(rng, left.clone(), right.clone()));
+    }
+
+    let goal = clauses
+        .into_iter()
+        .reduce(|lhs, rhs| DataExpr::binary(DataExprBinaryOp::Conj, lhs, rhs))
+        .expect("every goal has a variable");
+    (goal, max_bound)
 }
 
-/// Conjoins `terms` with `&&`, left to right. Panics on an empty slice (every
-/// goal here has at least one variable).
-fn conjunction(terms: &[DataExpression]) -> DataExpression {
-    terms
-        .iter()
-        .cloned()
-        .reduce(|lhs, rhs| DataExpression::and(&lhs, &rhs))
-        .expect("at least one clause")
+/// Generates `count` goals over one or two variables of sort `D`, each with its variables and its
+/// largest numeral. One specification declares all of them, since type checking it takes the most
+/// time.
+fn random_goals(rng: &mut StdRng, count: usize) -> Vec<(Vec<DataVariable>, DataExpression, u32)> {
+    let mut untyped = UntypedDataSpecification::parse(PRELUDE).unwrap();
+    let mut bounds = Vec::new();
+    for index in 0..count {
+        let variables: Vec<IdDecl> = (0..rng.random_range(1..=2))
+            .map(|i| {
+                IdDecl::new(
+                    format!("var{i}"),
+                    SortExpressionKind::Reference("D".to_string()).into(),
+                    Span::default(),
+                )
+            })
+            .collect();
+        let (body, max_bound) = random_goal(rng, &variables);
+        untyped.define(
+            &format!("goal{index}"),
+            variables,
+            SortExpressionKind::Simple(Sort::Bool).into(),
+            body,
+        );
+        bounds.push(max_bound);
+    }
+
+    let spec = lower_untyped(untyped);
+    bounds
+        .into_iter()
+        .enumerate()
+        .map(|(index, max_bound)| {
+            let (variables, body) = goal(&spec, &format!("goal{index}"));
+            (variables, body, max_bound)
+        })
+        .collect()
 }
 
-/// Generates a random 1- or 2-variable goal, runs both an [`Enumerator`] and
-/// a [`NaiveEnumerator`] over it (against fixed, shared rewriters/`plans`),
-/// and asserts they find the same solution set.
+/// Runs both an [`Enumerator`] and a [`NaiveEnumerator`] over the goal `body`,
+/// whose largest numeral is `max_bound` (against fixed, shared
+/// rewriters/`plans`), and asserts they find the same solution set.
 ///
 /// The three [`InnermostRewriter`]s are built once, outside `random_test`'s
 /// loop: `InnermostRewriter::new` compiles a `SetAutomaton` over every
 /// equation `spec` carries, including the whole lowered built-in library, so
 /// rebuilding one per goal dominates the test's runtime.
-#[allow(clippy::too_many_arguments)]
-fn check_one_random_goal(
-    rng: &mut StdRng,
+fn check_goal(
+    (vars, body, max_bound): &(Vec<DataVariable>, DataExpression, u32),
     plans: &mut NoCloneArc<EnumerationPlans>,
     enumerator_rewriter: &mut BoundRewriter<'_, InnermostRewriter>,
     naive_rewriter: &mut BoundRewriter<'_, InnermostRewriter>,
     checker: &mut BoundRewriter<'_, InnermostRewriter>,
 ) {
-    const MAX_BOUND: u32 = 8;
-
-    let num_vars = rng.random_range(1..=2);
-    let vars: Vec<DataVariable> = (0..num_vars)
-        .map(|i| DataVariable::with_sort(format!("var{i}").as_str(), d_sort().copy()))
-        .collect();
-    let clauses: Vec<Clause> = vars.iter().map(|v| random_clause(rng, v.clone(), MAX_BOUND)).collect();
-    let mut terms: Vec<DataExpression> = clauses.iter().map(Clause::to_term).collect();
-    if let [left, right] = vars.as_slice()
-        && rng.random_bool(0.5)
-    {
-        terms.push(random_cross_clause(rng, left, right));
-    }
-    let body = conjunction(&terms);
-
     let enumerator = Enumerator::new(
         plans.share(),
         FreshVariableGenerator::new("v", vars.iter().map(|v| v.name().to_string())),
@@ -200,8 +183,8 @@ fn check_one_random_goal(
         &enumerator.create_context(),
         &mut EnumeratorFrame::default(),
         enumerator_rewriter,
-        &vars,
-        &body,
+        vars,
+        body,
         |_rewriter, solution| -> ControlFlow<()> {
             enumerator_results.insert(solution.values().to_vec());
             ControlFlow::Continue(())
@@ -212,9 +195,8 @@ fn check_one_random_goal(
         "Enumerator: {outcome:?}, goal: {body}"
     );
 
-    let max_bound = clauses.iter().map(|c| c.bound).max().unwrap_or(0);
     let mut naive = NaiveEnumerator::new(naive_rewriter, plans, max_bound + 1);
-    let naive_results = naive.enumerate_all(&vars, &body);
+    let naive_results = naive.enumerate_all(vars, body);
 
     assert_eq!(
         enumerator_results, naive_results,
@@ -230,7 +212,7 @@ fn check_one_random_goal(
             sigma.insert(variable.clone(), value.clone());
         }
         assert_eq!(
-            checker.rewrite_with(&body, &sigma),
+            checker.rewrite_with(body, &sigma),
             DataExpression::bool_literal(true),
             "reported solution {solution:?} does not satisfy `{body}`"
         );
@@ -250,14 +232,16 @@ fn test_enumerator_agrees_with_naive_enumerator() {
     let checker = InnermostRewriter::new(&rewrite_spec);
     let mut checker_context = checker.create_context();
 
-    random_test(200, |rng| {
-        check_one_random_goal(
-            rng,
-            &mut plans,
-            &mut BoundRewriter::new(&enumerator_rewriter, &mut enumerator_rewriter_context),
-            &mut BoundRewriter::new(&naive_rewriter, &mut naive_rewriter_context),
-            &mut BoundRewriter::new(&checker, &mut checker_context),
-        )
+    random_test(4, |rng| {
+        for goal in random_goals(rng, 50) {
+            check_goal(
+                &goal,
+                &mut plans,
+                &mut BoundRewriter::new(&enumerator_rewriter, &mut enumerator_rewriter_context),
+                &mut BoundRewriter::new(&naive_rewriter, &mut naive_rewriter_context),
+                &mut BoundRewriter::new(&checker, &mut checker_context),
+            );
+        }
     });
 }
 
@@ -270,23 +254,10 @@ fn test_enumerator_agrees_with_naive_enumerator_on_an_unsatisfiable_goal() {
     let rewrite_spec = RewriteSpecification::from_data_specification(&spec);
     let mut plans = NoCloneArc::new(EnumerationPlans::build(&spec));
 
-    let n = DataVariable::with_sort("n", d_sort().copy());
-    let vars = vec![n.clone()];
-    // n == 1 && n < 0: unsatisfiable.
-    let body = conjunction(&[
-        Clause {
-            variable: n.clone(),
-            predicate: Predicate::Equality,
-            bound: 1,
-        }
-        .to_term(),
-        Clause {
-            variable: n,
-            predicate: Predicate::Lt,
-            bound: 0,
-        }
-        .to_term(),
-    ]);
+    let goals = lower(&format!(
+        "{PRELUDE} map goal: D -> Bool; var n: D; eqn goal(n) = n == dsucc(dzero) && lt(n, dzero);"
+    ));
+    let (vars, body) = goal(&goals, "goal");
 
     let enumerator_rewriter = InnermostRewriter::new(&rewrite_spec);
     let mut enumerator_rewriter_context = enumerator_rewriter.create_context();
