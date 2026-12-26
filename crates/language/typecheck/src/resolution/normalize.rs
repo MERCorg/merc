@@ -26,14 +26,13 @@ use crate::apply_sorts_in_spec;
 ///
 /// Also normalizes `extra` against the aliases of `spec`; its sorts must be resolved against the
 /// same sort names as `spec`.
-pub(crate) fn normalize_sorts(spec: &mut UntypedDataSpecification, extra: &mut [SortExpression]) {
-    // Clone the alias right-hand sides so the rewrite can borrow `spec` mutably
-    // while still consulting the alias map.
-    let alias_map: HashMap<SortId, SortExpression> = spec
-        .sort_declarations
-        .iter()
-        .filter_map(|decl| Some((decl.id.expect("Name must have been resolved"), decl.expr.clone()?)))
-        .collect();
+pub(crate) fn normalize_sorts<'a, I>(spec: &mut UntypedDataSpecification, extra: I)
+where
+    I: IntoIterator<Item = &'a mut SortExpression>,
+{
+    // The map has its own copy of the alias right-hand sides, so the rewrite can borrow `spec`
+    // mutably while still consulting it.
+    let alias_map = alias_map(spec);
 
     let normalize = |sort: &SortExpression| {
         let result = normalize_sort(sort, &alias_map, &mut Vec::new());
@@ -50,6 +49,23 @@ pub(crate) fn normalize_sorts(spec: &mut UntypedDataSpecification, extra: &mut [
     for sort in extra {
         *sort = normalize(sort);
     }
+}
+
+/// Normalizes `sorts` against the aliases of `spec`, as [`normalize_sorts`] does for the sorts of
+/// `spec` itself. The sorts must be resolved against the same sort names as `spec`.
+pub(crate) fn normalize_sorts_against(spec: &UntypedDataSpecification, sorts: &mut [SortExpression]) {
+    let alias_map = alias_map(spec);
+    for sort in sorts {
+        *sort = normalize_sort(sort, &alias_map, &mut Vec::new());
+    }
+}
+
+/// The right-hand side of every alias that `spec` declares.
+fn alias_map(spec: &UntypedDataSpecification) -> HashMap<SortId, SortExpression> {
+    spec.sort_declarations
+        .iter()
+        .filter_map(|decl| Some((decl.id.expect("Name must have been resolved"), decl.expr.clone()?)))
+        .collect()
 }
 
 /// Recursively normalizes a single sort against the alias map. `visited` holds

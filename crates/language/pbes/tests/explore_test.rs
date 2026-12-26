@@ -23,24 +23,37 @@ use merc_pbes::PbesTransformation;
 use merc_pbes::PbesVertexLabel;
 use merc_pbes::PropositionalVariable;
 use merc_pbes::PropositionalVariableInstantiation;
+use merc_pbes::RhsTransform;
+use merc_pbes::SYMBOLIC_PBES_PREPROCESSING;
+use merc_pbes::SrfExplorer;
 use merc_pbes::TransformedPbes;
 use merc_pbes::explore_pbes;
+use merc_pbes::explore_pbes_parallel;
+use merc_pbes::explore_pbes_symbolic_game;
+use merc_pbes::pbes_to_srf;
 use merc_pbes::quantifiers_inside;
 use merc_pbes::read_pbes;
 use merc_pbes::write_pbes;
 use merc_rewriter::InnerDataRewriter;
 use merc_rewriter::RewriterKind;
+use merc_symbolic::LddBackend;
+use merc_symbolic::ReachabilityOptions;
+use merc_symbolic::SymbolicLpsOptions;
 use merc_syntax::Quantifier;
 use merc_syntax::SourceMap;
 use merc_syntax::UntypedDataSpecification;
 use merc_typecheck::DataSpecification;
 use merc_typecheck::NumberEncoding;
+use merc_utilities::Boolean;
 use merc_utilities::MercError;
 use merc_utilities::Timing;
 use merc_utilities::optimized_conjunction;
+use merc_vpg::ExtendedParityGame;
 use merc_vpg::PG;
 use merc_vpg::Player;
+use merc_vpg::solve_symbolic_zielonka;
 use merc_vpg::solve_zielonka;
+use test_case::test_case;
 
 /// Explores `pbes` after merging its nested quantifiers and moving them inwards.
 fn explore(pbes: &Pbes) -> Result<PbesGame, MercError> {
@@ -219,6 +232,77 @@ fn test_example() {
     }
 }
 
+/// The winner of the initial vertex of the symbolic game of `pbes`, and its number of vertices.
+fn solve_symbolic(pbes: &Pbes, reset: bool) -> (Player, String) {
+    let rewriter = rewriter(pbes);
+    let pbes = TransformedPbes::new(pbes, &rewriter, SYMBOLIC_PBES_PREPROCESSING)
+        .unwrap()
+        .to_pbes();
+    let srf = pbes_to_srf(&pbes, true).unwrap();
+    let storage = oxidd::ldd::new_manager(1 << 16, 1 << 14, 1);
+    let result = explore_pbes_symbolic_game(
+        &storage,
+        SrfExplorer::new(&srf, &rewriter, reset).unwrap(),
+        &SymbolicLpsOptions::default(),
+        &ReachabilityOptions::default(),
+        false,
+        &Timing::new(),
+    )
+    .unwrap();
+    let count = storage
+        .len_cached(&result.vertices, &mut Default::default())
+        .to_string();
+    let game = ExtendedParityGame::new(result.game, result.initial_vertex, result.sinks);
+    (solve_symbolic_zielonka(&game, true).unwrap().0, count)
+}
+
+/// As [test_example], explored symbolically.
+#[test]
+#[cfg_attr(miri, ignore)] // oxidd does not work with miri.
+fn test_symbolic_example() {
+    for (sigma, expected) in [(FixpointSymbol::Nu, Player::Even), (FixpointSymbol::Mu, Player::Odd)] {
+        for reset in [false, true] {
+            assert_eq!(
+                solve_symbolic(&example(sigma), reset),
+                (expected, "6".to_string()),
+                "for {sigma:?} and reset = {reset}, X and Y for 1, 2 and 3"
+            );
+        }
+    }
+}
+
+/// `nu X(n: Nat) = Y && (is_three(n) || X(next(n, one)))` and `nu Y = Y`: the value of `n` is irrelevant
+/// for `Y`, so the vertices of `Y` are only equal when it is reset.
+#[test]
+#[cfg_attr(miri, ignore)] // oxidd does not work with miri.
+fn test_symbolic_reset_of_irrelevant_parameters() {
+    let data = example_data_specification();
+    let n = nat("n");
+    let next = apply(&data, "next", &[n.clone().into(), mapping(&data, "one").into()]);
+    let stop = apply(&data, "is_three", &[n.clone().into()]);
+    let x = optimized_conjunction([
+        instantiation("Y", &[]),
+        PbesExpression::or(&stop.into(), &instantiation("X", &[next])),
+    ]);
+    let pbes = complete_pbes(
+        data.clone(),
+        Vec::new(),
+        vec![
+            PbesEquation::new(FixpointSymbol::Nu, PropositionalVariable::new("X", &[n]), x),
+            PbesEquation::new(
+                FixpointSymbol::Nu,
+                PropositionalVariable::new("Y", &[]),
+                instantiation("Y", &[]),
+            ),
+        ],
+        PropositionalVariableInstantiation::new("X", &[mapping(&data, "one").into()]),
+    );
+
+    // X(1), X(2) and X(3), each with a Y of its own, or a shared one.
+    assert_eq!(solve_symbolic(&pbes, false), (Player::Even, "6".to_string()));
+    assert_eq!(solve_symbolic(&pbes, true), (Player::Even, "4".to_string()));
+}
+
 /// `exists n, m: Nat . guard(one, n) && X`: `m` does not occur, so the explorer removes it instead of
 /// enumerating all of `Nat`. The guard has the solutions 1 and 2, so `X` holds.
 #[test]
@@ -302,6 +386,14 @@ fn test_one_point_rule() {
     assert_eq!(instantiations(&game), ["X", "Y(d)"]);
 
     let error = explore_with(&pbes, false).expect_err("e cannot be enumerated");
+    assert!(
+        error.to_string().contains("Cannot enumerate the values of e"),
+        "{error}"
+    );
+
+    // The error of a worker thread is returned as well.
+    let error = explore_pbes_parallel(&pbes, &rewriter(&pbes), &[], None, 4, false, &Timing::new())
+        .expect_err("e cannot be enumerated");
     assert!(
         error.to_string().contains("Cannot enumerate the values of e"),
         "{error}"
@@ -687,6 +779,201 @@ fn test_nested_quantifiers_are_enumerated_together() {
         7,
         "X, and Y for the six pairs with a sum below 3"
     );
+}
+
+/// `nu X = forall n: Nat . large(n) || (exists m: Nat . below(m, n) && Y(n, m)) || Y(n, n)`, explored
+/// without merging the quantifiers: the solutions of the inner guard are enumerated for every
+/// solution of the outer one, and `n` keeps its value after the inner enumeration.
+#[test]
+#[cfg_attr(miri, ignore)] // Rewriting is too slow under miri
+fn test_nested_quantifiers_are_enumerated_for_every_outer_solution() {
+    let data = data_specification(
+        "
+        map large: Nat -> Bool;
+            below: Nat # Nat -> Bool;
+        var n, m: Nat;
+        eqn large(n) = 3 < n;
+            below(m, n) = m < n;
+    ",
+    );
+    let parameters = [nat("n"), nat("m")];
+    let [n, m] = parameters.clone().map(DataExpression::from);
+    let inner = PbesExpression::exists(
+        &parameters[1..],
+        &PbesExpression::and(
+            &apply(&data, "below", &[m.clone(), n.clone()]).into(),
+            &instantiation("Y", &[n.clone(), m]),
+        ),
+    );
+    let x = PbesExpression::forall(
+        &parameters[..1],
+        &PbesExpression::or(
+            &apply(&data, "large", std::slice::from_ref(&n)).into(),
+            &PbesExpression::or(&inner, &instantiation("Y", &[n.clone(), n])),
+        ),
+    );
+    let pbes = complete_pbes(
+        data,
+        Vec::new(),
+        vec![
+            PbesEquation::new(FixpointSymbol::Nu, PropositionalVariable::new("X", &[]), x),
+            PbesEquation::new(
+                FixpointSymbol::Nu,
+                PropositionalVariable::new("Y", &parameters),
+                PbesExpression::true_constant(),
+            ),
+        ],
+        PropositionalVariableInstantiation::new("X", &[]),
+    );
+
+    let game = explore_with(&pbes, false).unwrap();
+    assert_eq!(solve(&game), Player::Even);
+    assert_eq!(
+        instantiations(&game).len(),
+        11,
+        "X, and Y for the ten pairs with m <= n < 4"
+    );
+}
+
+/// `exists n: Nat . large(n)` and `forall n: Nat . small(n)`, with `large(n) = 1 < n` and
+/// `small(n) = n < 2`: the guards `large(n)` and `!small(n)` have infinitely many solutions, and the
+/// first one decides the quantifier.
+#[test]
+#[cfg_attr(miri, ignore)] // Rewriting is too slow under miri
+fn test_enumeration_stops_when_the_quantifier_is_decided() {
+    let data = data_specification("map large, small: Nat -> Bool; var n: Nat; eqn large(n) = 1 < n; small(n) = n < 2;");
+    let n = nat("n");
+    let [large, small] = ["large", "small"].map(|name| apply(&data, name, &[n.clone().into()]).into());
+    for (formula, expected) in [
+        (PbesExpression::exists(std::slice::from_ref(&n), &large), Player::Even),
+        (PbesExpression::forall(std::slice::from_ref(&n), &small), Player::Odd),
+    ] {
+        let pbes = complete_pbes(
+            data.clone(),
+            Vec::new(),
+            vec![PbesEquation::new(
+                FixpointSymbol::Nu,
+                PropositionalVariable::new("X", &[]),
+                formula,
+            )],
+            PropositionalVariableInstantiation::new("X", &[]),
+        );
+        assert_eq!(solve(&explore_with(&pbes, false).unwrap()), expected, "for {pbes}");
+    }
+}
+
+/// The instantiations of `game` with their owner, priority and winner, the instantiations among their
+/// successors, the label of the initial vertex, and the numbers of vertices and edges. Games that only differ in the numbering of their
+/// vertices have the same description.
+fn describe(game: &PbesGame) -> (Vec<String>, String, usize, usize) {
+    let (solution, _) = solve_zielonka(game, false);
+    let labels = game.vertex_labels();
+    let mut result: Vec<String> = game
+        .iter_vertices()
+        .filter_map(|vertex| {
+            let PbesVertexLabel::Instantiation(instantiation) = &labels[*vertex] else {
+                return None;
+            };
+            let mut successors: Vec<String> = game
+                .outgoing_edges(vertex)
+                .map(|edge| match &labels[*edge.to()] {
+                    PbesVertexLabel::Instantiation(instantiation) => instantiation.to_string(),
+                    other => format!("{other:?}"),
+                })
+                .collect();
+            successors.sort();
+            let is_true = solution[Player::Even.to_index()][*vertex];
+            Some(format!(
+                "{instantiation} {} {} {is_true} {successors:?}",
+                game.owner(vertex),
+                game.priority(vertex)
+            ))
+        })
+        .collect();
+    result.sort();
+    let initial = format!("{:?}", labels[*game.initial_vertex()]);
+    (result, initial, game.num_of_vertices(), game.num_of_edges())
+}
+
+/// `nu X(n, m: Nat) = (small(n) => X(next(n), m)) && (Y(n, m) || (small(m) && X(n, next(m))))` and
+/// `mu Y(n, m: Nat) = exists k: Nat . below(k, m) && Y(n, k) || equal(n, m)`, explored by several
+/// threads that share the rewriter, gives the game of the sequential exploration. The same
+/// holds when the threads also share a transformation, which makes the `Y` without successors true.
+#[test_case(RewriterKind::Innermost ; "innermost")]
+#[test_case(RewriterKind::Jitty ; "jitty")]
+#[cfg_attr(miri, ignore)] // Rewriting is too slow under miri
+fn test_parallel_exploration_gives_the_same_game(kind: RewriterKind) {
+    const SIZE: usize = 12;
+    let data = data_specification(
+        "
+        map small: Nat -> Bool;
+            next: Nat -> Nat;
+            below, equal: Nat # Nat -> Bool;
+            zero: Nat;
+        var n, m: Nat;
+        eqn zero = 0;
+            small(n) = n < 11;
+            next(n) = n + 1;
+            below(n, m) = n < m;
+            equal(n, m) = n == m;
+    ",
+    );
+    let parameters = [nat("n"), nat("m")];
+    let [n, m, k] = ["n", "m", "k"].map(|name| DataExpression::from(nat(name)));
+    let small = |value: &DataExpression| PbesExpression::from(apply(&data, "small", std::slice::from_ref(value)));
+    let next = |value: &DataExpression| apply(&data, "next", std::slice::from_ref(value));
+    let x = PbesExpression::and(
+        &PbesExpression::imp(&small(&n), &instantiation("X", &[next(&n), m.clone()])),
+        &PbesExpression::or(
+            &instantiation("Y", &[n.clone(), m.clone()]),
+            &PbesExpression::and(&small(&m), &instantiation("X", &[n.clone(), next(&m)])),
+        ),
+    );
+    let y = PbesExpression::or(
+        &PbesExpression::exists(
+            &[nat("k")],
+            &PbesExpression::and(
+                &apply(&data, "below", &[k.clone(), m.clone()]).into(),
+                &instantiation("Y", &[n.clone(), k]),
+            ),
+        ),
+        &apply(&data, "equal", &[n, m]).into(),
+    );
+    let zero = DataExpression::from(mapping(&data, "zero"));
+    let pbes = complete_pbes(
+        data,
+        Vec::new(),
+        vec![
+            PbesEquation::new(FixpointSymbol::Nu, PropositionalVariable::new("X", &parameters), x),
+            PbesEquation::new(FixpointSymbol::Mu, PropositionalVariable::new("Y", &parameters), y),
+        ],
+        PropositionalVariableInstantiation::new("X", &[zero.clone(), zero]),
+    );
+
+    let rewriter = InnerDataRewriter::new(kind, &pbes.data_specification).unwrap();
+    let truth = PbesExpression::true_constant();
+    let transform = |instantiation: &PropositionalVariableInstantiation, psi: PbesExpression| {
+        if instantiation.name().value() == "Y" && psi.is_false() {
+            truth.clone()
+        } else {
+            psi
+        }
+    };
+    let transforms: [Option<RhsTransform<'_>>; 2] = [None, Some(&transform)];
+    let mut descriptions = Vec::new();
+    for transform in transforms {
+        let timing = Timing::new();
+        let preprocessing = EXPLICIT_PBES_PREPROCESSING;
+        let bfs = ExplorationStrategy::Bfs;
+        let expected = describe(&explore_pbes(&pbes, &rewriter, preprocessing, transform, bfs, &timing).unwrap());
+        assert!(expected.0.len() > SIZE * SIZE, "X for every pair, and Y for some");
+        for threads in [1, 2, 8] {
+            let game = explore_pbes_parallel(&pbes, &rewriter, preprocessing, transform, threads, false, &timing);
+            assert_eq!(describe(&game.unwrap()), expected, "with {threads} threads");
+        }
+        descriptions.push(expected);
+    }
+    assert_ne!(descriptions[0], descriptions[1], "the transformation changes the game");
 }
 
 /// The explorer rejects a PBES with global variables, with equations and instantiations that do

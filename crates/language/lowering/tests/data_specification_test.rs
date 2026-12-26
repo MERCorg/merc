@@ -1,9 +1,15 @@
 //! Lowering a whole type checked data specification, including its system-defined equations.
 
 use merc_data::Mcrl2DataSpecification;
+use merc_lowering::complete_data_specification;
 use merc_lowering::lower_data_specification;
+use merc_lowering::raise_sort;
+use merc_syntax::SortExpression;
+use merc_syntax::SortExpressionKind;
+use merc_syntax::SourceMap;
 use merc_syntax::UntypedDataSpecification;
 use merc_typecheck::DataSpecification;
+use merc_typecheck::NumberEncoding;
 
 #[test]
 #[cfg_attr(miri, ignore)] // Test is too slow under miri
@@ -316,4 +322,126 @@ fn test_multiple_element_sorts_of_the_same_container_do_not_collide() {
         "'@zero_ == @one_ = false' should survive once per instantiation: {:#?}",
         equation_strings(&mcrl2)
     );
+}
+
+/// Only what the user wrote is user defined, and a structured sort is an alias, from which its
+/// constructors, mappings and equations are generated again when the specification is completed.
+#[test]
+#[cfg_attr(miri, ignore)] // Test is too slow under miri
+fn test_user_defined_part_is_what_the_user_wrote() {
+    // Completing takes a specification without numbers to have the machine-word encoding.
+    let spec = DataSpecification::from_untyped_with(
+        UntypedDataSpecification::parse(
+            "sort A = Nat; D = struct c(p: A)?is_c | d; E; \
+             cons e: E; \
+             map f: D -> Bool; \
+             var x: D; \
+             eqn f(x) = is_c(x);",
+        )
+        .unwrap(),
+        NumberEncoding::MachineWord,
+        &mut SourceMap::new(),
+    )
+    .unwrap();
+    let lowered = lower_data_specification(&spec);
+    let user = lowered.user_defined();
+
+    assert_eq!(user.sorts().iter().map(|sort| sort.name()).collect::<Vec<_>>(), ["E"]);
+    assert_eq!(
+        user.aliases()
+            .iter()
+            .map(|alias| format!("{} = {}", alias.name(), raise_sort(&alias.reference().protect())))
+            .collect::<Vec<_>>(),
+        ["A = Nat", "D = struct c(p : Nat)?is_c | d"]
+    );
+    assert_eq!(user.constructors().len(), 1);
+    assert_eq!(user.mappings().len(), 1);
+    assert_eq!(equation_strings(&user), ["f(x) = is_c(x)"]);
+
+    // The user defined part determines the rest.
+    let completed = complete_data_specification(&lowered, [], []).unwrap();
+    for constructor in lowered.constructors() {
+        assert!(completed.constructors().contains(constructor), "{constructor} is lost");
+    }
+    for mapping in lowered.mappings() {
+        assert!(completed.mappings().contains(mapping), "{mapping} is lost");
+    }
+    for equation in lowered.equations() {
+        assert!(completed.equations().contains(equation), "{equation} is lost");
+    }
+}
+
+/// An anonymous structured sort gets a name that starts with `@`, but it is declared by the
+/// specification, so completing generates its operations.
+#[test]
+#[cfg_attr(miri, ignore)] // Test is too slow under miri
+fn test_completing_includes_anonymous_structured_sorts() {
+    let spec = DataSpecification::from_untyped_with(
+        UntypedDataSpecification::parse("sort D = struct c(p: struct a?is_a | b);").unwrap(),
+        NumberEncoding::MachineWord,
+        &mut SourceMap::new(),
+    )
+    .unwrap();
+    let lowered = lower_data_specification(&spec);
+
+    let completed = complete_data_specification(&lowered.user_defined(), [], []).unwrap();
+    for constructor in lowered.constructors() {
+        assert!(completed.constructors().contains(constructor), "{constructor} is lost");
+    }
+    for equation in lowered.equations() {
+        assert!(completed.equations().contains(equation), "{equation} is lost");
+    }
+}
+
+/// Adding context sorts gives the same specification as type checking with them: also for an alias,
+/// a container that needs another one, and a function sort with a new number of arguments.
+#[test]
+#[cfg_attr(miri, ignore)] // Test is too slow under miri
+fn test_added_context_sorts_are_as_given_at_the_start() {
+    let source = || UntypedDataSpecification::parse("sort D = struct d; L = List(D); map f: Bool;").unwrap();
+    // The sorts as they are written in a mapping.
+    let sorts: Vec<SortExpression> =
+        UntypedDataSpecification::parse("map a: L; b: Set(Pos); c: D # Bool # Pos -> List(L);")
+            .unwrap()
+            .map_declarations
+            .iter()
+            .map(|map| map.sort.clone())
+            .collect();
+
+    for encoding in [NumberEncoding::Binary, NumberEncoding::MachineWord] {
+        let expected =
+            DataSpecification::with_context_sorts(source(), sorts.clone(), encoding, &mut SourceMap::new()).unwrap();
+        let expected = lower_data_specification(&expected);
+
+        let mut typed = DataSpecification::from_untyped_with(source(), encoding, &mut SourceMap::new()).unwrap();
+        let before = lower_data_specification(&typed);
+        // Adding the sorts twice, and one by one, makes no difference.
+        for sort in sorts.iter().chain(&sorts) {
+            typed.add_context_sorts(vec![sort.clone()]).unwrap();
+        }
+        let added = lower_data_specification(&typed);
+
+        assert!(before.equations().len() < added.equations().len());
+        assert_eq!(added.constructors(), expected.constructors());
+        assert_eq!(added.mappings(), expected.mappings());
+        assert_eq!(added.equations(), expected.equations());
+    }
+}
+
+/// A context sort that is not declared is rejected, and the other sorts are not added either.
+#[test]
+#[cfg_attr(miri, ignore)] // Test is too slow under miri
+fn test_undeclared_context_sort_is_rejected() {
+    let mut typed = DataSpecification::from_untyped(UntypedDataSpecification::parse("map f: Bool;").unwrap()).unwrap();
+    let before = lower_data_specification(&typed);
+
+    let undeclared = SortExpressionKind::Reference("D".to_string()).into();
+    let nat = UntypedDataSpecification::parse("map a: List(Nat);")
+        .unwrap()
+        .map_declarations[0]
+        .sort
+        .clone();
+    assert!(typed.add_context_sorts(vec![nat, undeclared]).is_err());
+
+    assert_eq!(lower_data_specification(&typed).equations(), before.equations());
 }

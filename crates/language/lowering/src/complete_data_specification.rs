@@ -14,17 +14,21 @@ use merc_data::Mcrl2DataSpecification;
 use merc_data::SortExpression;
 use merc_data::is_structured_sort;
 use merc_syntax::SortDecl;
+use merc_syntax::SortExpression as SyntaxSortExpression;
+use merc_syntax::SortExpressionKind;
 use merc_syntax::SourceMap;
+use merc_syntax::Traverse;
 use merc_syntax::UntypedDataSpecification;
 use merc_typecheck::DataSpecification;
+use merc_typecheck::WellTypedError;
+use merc_typecheck::internal::is_system_generated_name;
 use merc_utilities::MercError;
 use merc_utilities::Span;
 use merc_utilities::TermTraverse;
 
 use crate::lower_data_specification;
 use crate::number_encoding;
-use crate::raise::is_internal_sort;
-use crate::raise_sort;
+use crate::raise::raise_any_sort;
 
 /// Returns the user defined part of `data` extended with the system defined sorts, constructors, mappings and equations,
 /// from which a rewriter can be built. `expressions` are the data expressions of the specification
@@ -61,7 +65,8 @@ use crate::raise_sort;
 /// Fails when a context sort cannot be completed, for example because it names a sort that is not
 /// declared. A user defined declaration or equation is never rejected. A sort that mentions a
 /// system internal sort, such as `@word`, is not completed: its operations belong to a number
-/// encoding, and come from the file when the file does not use that encoding.
+/// encoding, and come from the file when the file does not use that encoding. A sort that `data`
+/// declares is not system internal, whatever its name.
 pub fn complete_data_specification<E, S>(
     data: &Mcrl2DataSpecification,
     expressions: E,
@@ -84,11 +89,17 @@ where
         if is_structured_sort(&definition) {
             declarations.sort_declarations.push(SortDecl::new(
                 alias.name().name().to_string(),
-                Some(raise_sort(&definition)),
+                Some(raise_any_sort(&definition)),
                 Span::default(),
             ));
         }
     }
+
+    let declared: HashSet<String> = declarations
+        .sort_declarations
+        .iter()
+        .map(|decl| decl.identifier.clone())
+        .collect();
 
     // A system internal sort, such as `@word`, belongs to a number encoding: its operations are
     // generated with the basic sorts when the file uses that encoding, and otherwise come from
@@ -97,8 +108,8 @@ where
     all_expressions.extend(expressions);
     let context_sorts = collect_context_sorts(&all_expressions, sorts)
         .iter()
-        .filter(|sort| !is_internal_sort(sort))
-        .map(raise_sort)
+        .map(raise_any_sort)
+        .filter(|sort| !mentions_system_internal_sort(sort, &declared))
         .collect();
     let encoding = number_encoding(all_expressions);
     let typed = DataSpecification::with_context_sorts(declarations, context_sorts, encoding, &mut SourceMap::new())
@@ -116,6 +127,65 @@ where
         user_equations,
     )
     .with_system_defined(constructors, mappings, equations))
+}
+
+/// Adds the sorts that occur in `expressions` to the context sorts of `data`, so that the result of
+/// [`lower_data_specification`] also contains the system defined constructors, mappings and
+/// equations that these expressions need.
+///
+/// [`complete_data_specification`] is the counterpart for a specification that is already lowered,
+/// such as one that is read from a file.
+///
+/// # Preconditions
+///
+/// - The `expressions` were type checked against `data` and lowered with
+///   [`lower_expression`](crate::lower_expression).
+///
+/// # Postconditions
+///
+/// - `data` is as after [`DataSpecification::add_context_sorts`] with the sorts of the function
+///   symbols and variables in `expressions`, except for the sorts that mention a system internal
+///   sort, such as `@word`, whose operations are generated with the basic sorts.
+///
+/// # Errors
+///
+/// Fails when an expression contains a sort that `data` does not declare.
+pub fn add_expression_sorts(
+    data: &mut DataSpecification,
+    expressions: &[DataExpression],
+) -> Result<(), WellTypedError> {
+    let system: HashSet<&str> = data
+        .system_defined_specification()
+        .sort_declarations
+        .iter()
+        .map(|decl| decl.identifier.as_str())
+        .collect();
+    let declared: HashSet<String> = data
+        .data_specification()
+        .sort_declarations
+        .iter()
+        .map(|decl| decl.identifier.clone())
+        .filter(|name| !system.contains(name.as_str()))
+        .collect();
+
+    let sorts = collect_context_sorts(expressions, std::iter::empty())
+        .iter()
+        .map(raise_any_sort)
+        .filter(|sort| !mentions_system_internal_sort(sort, &declared))
+        .collect();
+    data.add_context_sorts(sorts)
+}
+
+/// Returns true when `sort` names a system internal sort, whose name starts with `@` and is not one
+/// of the `declared` sorts.
+fn mentions_system_internal_sort(sort: &SyntaxSortExpression, declared: &HashSet<String>) -> bool {
+    sort.visit(|expr| match &expr.node {
+        SortExpressionKind::Reference(name) if is_system_generated_name(name) && !declared.contains(name) => {
+            ControlFlow::Break(())
+        }
+        _ => ControlFlow::Continue(()),
+    })
+    .is_some()
 }
 
 /// Returns `user` without duplicates, and the elements of `system` that are not in `user`, also
