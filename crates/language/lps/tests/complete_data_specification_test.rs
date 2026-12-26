@@ -10,10 +10,6 @@ use std::fs::File;
 use std::ops::ControlFlow;
 
 use merc_aterm::ATerm;
-use merc_aterm::ATermList;
-use merc_aterm::ATermString;
-use merc_aterm::Symbol;
-use merc_aterm::Term;
 use merc_data::BasicSort;
 use merc_data::ContainerSortKind;
 use merc_data::DataExpression;
@@ -26,7 +22,8 @@ use merc_data::SortAlias;
 use merc_data::SortArrow;
 use merc_data::SortCons;
 use merc_data::SortExpression;
-use merc_data::no_value;
+use merc_data::StructuredConstructor;
+use merc_data::StructuredSort;
 use merc_lps::LinearProcessSpecification;
 use merc_lps::read_lps;
 use merc_lps::transformations::complete_data_specification;
@@ -57,45 +54,6 @@ fn list(element: SortExpression) -> SortExpression {
 
 fn arrow(domain: &[SortExpression], codomain: SortExpression) -> SortExpression {
     SortArrow::new(domain, &codomain).into()
-}
-
-/// The structured sort `struct c(p: s, ...)?r | ...` in the form in which mCRL2 stores it:
-/// `SortStruct([StructCons(c, [StructProj(p, s), ...], r), ...])`.
-/// A constructor of a structured sort: its name, its projections with their sorts, and its
-/// recogniser.
-type StructConstructor<'a> = (&'a str, &'a [(&'a str, SortExpression)], Option<&'a str>);
-
-fn structured(constructors: &[StructConstructor]) -> SortExpression {
-    let name = |name: Option<&str>| -> ATerm { name.map_or_else(no_value, ATermString::new).into() };
-    let list = |terms: Vec<ATerm>| -> ATerm {
-        terms
-            .into_iter()
-            .rev()
-            .fold(ATermList::<ATerm>::empty(), |list, term| list.cons(term))
-            .into()
-    };
-
-    let constructors = constructors
-        .iter()
-        .map(|(constructor, projections, recogniser)| {
-            let projections = projections
-                .iter()
-                .map(|(projection, sort)| {
-                    ATerm::with_args(
-                        &Symbol::new("StructProj", 2),
-                        &[name(Some(projection)), sort.clone().into()],
-                    )
-                    .protect()
-                })
-                .collect();
-            ATerm::with_args(
-                &Symbol::new("StructCons", 3),
-                &[name(Some(constructor)), list(projections), name(*recogniser)],
-            )
-            .protect()
-        })
-        .collect();
-    SortExpression::from(ATerm::with_args(&Symbol::new("SortStruct", 1), &[list(constructors)]).protect())
 }
 
 /// Every function symbol that occurs in `expressions`.
@@ -172,9 +130,10 @@ fn test_container_alias_and_alias_chain_are_completed_for_their_normal_form() {
         Vec::new(),
     );
     let lps = normalise_sorts(&lps(data, vec![DataVariable::with_sort("x", basic("C").copy())]));
-    let completed = complete_data_specification(&lps).expect("an alias of a container sort can be completed");
-
     let list_nat = list(basic("Nat"));
+    assert_eq!(lps.process_parameters[0].sort().protect(), list_nat);
+
+    let completed = complete_data_specification(&lps).expect("an alias of a container sort can be completed");
     assert!(declares(
         &completed,
         "f",
@@ -196,35 +155,19 @@ fn test_container_alias_and_alias_chain_are_completed_for_their_normal_form() {
 #[test]
 #[cfg_attr(miri, ignore)]
 fn test_structured_aliases_get_their_constructors_recognisers_and_projections() {
-    // sort S = struct s1 | s2?is_s2; Tree = struct leaf?is_leaf | node(left: Tree, right: Tree);
-    // proc P(x: Tree, y: S)
+    let mut lps = LinearProcessSpecification::from_text(
+        "sort S = struct s1 | s2?is_s2;
+              Tree = struct leaf?is_leaf | node(left: Tree, right: Tree);
+         proc P(x: Tree, y: S) = delta;
+         init P(leaf, s1);",
+    )
+    .unwrap();
+    lps.data_specification = lps.data_specification.user_defined();
     let tree = basic("Tree");
-    let data = Mcrl2DataSpecification::new(
-        Vec::new(),
-        vec![
-            SortAlias::new(
-                BasicSort::new("S"),
-                structured(&[("s1", &[], None), ("s2", &[], Some("is_s2"))]),
-            ),
-            SortAlias::new(
-                BasicSort::new("Tree"),
-                structured(&[
-                    ("leaf", &[], Some("is_leaf")),
-                    ("node", &[("left", tree.clone()), ("right", tree.clone())], None),
-                ]),
-            ),
-        ],
-        Vec::new(),
-        Vec::new(),
-        Vec::new(),
+    assert!(
+        !declares(&lps.data_specification, "leaf", tree.clone()),
+        "the user defined part only has the aliases"
     );
-    let lps = normalise_sorts(&lps(
-        data,
-        vec![
-            DataVariable::with_sort("x", tree.copy()),
-            DataVariable::with_sort("y", basic("S").copy()),
-        ],
-    ));
     let completed = complete_data_specification(&lps).expect("structured aliases can be completed");
 
     assert!(declares(&completed, "s1", basic("S")));
@@ -313,7 +256,12 @@ fn test_shared_alias_definitions_are_expanded_once() {
 #[test]
 #[cfg_attr(miri, ignore)] // Too slow under miri.
 fn test_alias_recursion_through_inline_struct_keeps_the_name() {
-    let recursive = list(structured(&[("c", &[("next", basic("A"))], None)]));
+    let constructor = StructuredConstructor {
+        name: "c".to_string(),
+        arguments: vec![(Some("next".to_string()), basic("A"))],
+        recogniser: None,
+    };
+    let recursive = list(StructuredSort::new(&[constructor]).into());
     let data = Mcrl2DataSpecification::new(
         Vec::new(),
         vec![

@@ -41,33 +41,23 @@ fn enumerate_finds_every_solution_for_real_machine_word_nat() {
     let mut rewriter = BoundRewriter::new(&innermost, &mut context);
     let plans = NoCloneArc::new(EnumerationPlans::build(&spec));
 
-    let goal_symbol = spec
-        .mappings()
-        .iter()
-        .find(|f| f.name().value() == "goal")
-        .unwrap()
-        .clone();
-    let m_var = spec
+    let equation = spec
         .equations()
         .iter()
         .find(|e| e.lhs().to_string().starts_with("goal"))
-        .unwrap()
-        .variables()
-        .to_vec()[0]
-        .clone();
-    let body = DataExpression::from(DataApplication::with_args(
-        &goal_symbol,
-        &[DataExpression::from(m_var.clone())],
-    ));
+        .unwrap();
+    let goal_symbol = equation.lhs().data_function_symbol().protect();
+    let vars = equation.variables().to_vec();
+    let body = equation.lhs().protect();
 
-    let generator = FreshVariableGenerator::new("v", std::iter::once(m_var.name().to_string()));
+    let generator = FreshVariableGenerator::new("v", vars.iter().map(|v| v.name().to_string()));
     let enumerator = Enumerator::new(plans, generator);
     let mut solutions = Vec::new();
     let outcome = enumerator.enumerate(
         &enumerator.create_context(),
         &mut EnumeratorFrame::default(),
         &mut rewriter,
-        &[m_var],
+        &vars,
         &body,
         |_rewriter, sol| -> ControlFlow<()> {
             solutions.push(sol.values().to_vec());

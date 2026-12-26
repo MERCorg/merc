@@ -178,11 +178,21 @@ mod tests {
     use merc_data::DataVariable;
     use merc_data::SortExpression;
     use merc_data::is_bool_literal;
+    use merc_lowering::lower_data_specification;
     use merc_sabre::BoundRewriter;
     use merc_sabre::InnerRewriter;
     use merc_sabre::RewriteSpecification;
     use merc_sabre::Rule;
     use merc_sabre::SabreRewriter;
+    use merc_syntax::DataExpr;
+    use merc_syntax::DataExprBinaryOp;
+    use merc_syntax::DataExprUnaryOp;
+    use merc_syntax::IdDecl;
+    use merc_syntax::Sort;
+    use merc_syntax::SortExpressionKind;
+    use merc_syntax::UntypedDataSpecification;
+    use merc_typecheck::DataSpecification;
+    use merc_utilities::Span;
     use merc_utilities::random_test;
     use rand::RngExt;
     use rand::rngs::StdRng;
@@ -377,26 +387,74 @@ mod tests {
     /// The elements of `D` in the interpretation of [value_of].
     const ELEMENTS: [&str; 3] = ["a", "b", "c"];
 
-    /// A random term of sort `D`.
-    fn random_term(rng: &mut StdRng) -> DataExpression {
-        let leaf = if rng.random_bool(0.7) {
-            variable(VARIABLES[rng.random_range(0..VARIABLES.len())]).into()
+    /// A random expression of sort `D`.
+    fn random_term(rng: &mut StdRng) -> DataExpr {
+        let leaf = DataExpr::id(if rng.random_bool(0.7) {
+            VARIABLES[rng.random_range(0..VARIABLES.len())]
         } else {
-            constant(ELEMENTS[rng.random_range(0..ELEMENTS.len())])
-        };
-        if rng.random_bool(0.3) { f(leaf) } else { leaf }
+            ELEMENTS[rng.random_range(0..ELEMENTS.len())]
+        });
+        if rng.random_bool(0.3) {
+            DataExpr::call("f", vec![leaf])
+        } else {
+            leaf
+        }
     }
 
     /// A random condition of at most the given depth.
-    fn random_condition(rng: &mut StdRng, depth: usize) -> DataExpression {
-        match rng.random_range(0..if depth == 0 { 2 } else { 6 }) {
-            0 => equal(random_term(rng), random_term(rng)),
-            1 => DataExpression::not_equal(&d_sort(), &random_term(rng), &random_term(rng)),
-            2 => DataExpression::negation(&random_condition(rng, depth - 1)),
-            3 => DataExpression::and(&random_condition(rng, depth - 1), &random_condition(rng, depth - 1)),
-            4 => DataExpression::or(&random_condition(rng, depth - 1), &random_condition(rng, depth - 1)),
-            _ => DataExpression::implies(&random_condition(rng, depth - 1), &random_condition(rng, depth - 1)),
+    fn random_condition(rng: &mut StdRng, depth: usize) -> DataExpr {
+        let operator = match rng.random_range(0..if depth == 0 { 2 } else { 6 }) {
+            0 => return DataExpr::binary(DataExprBinaryOp::Equal, random_term(rng), random_term(rng)),
+            1 => return DataExpr::binary(DataExprBinaryOp::NotEqual, random_term(rng), random_term(rng)),
+            2 => return DataExpr::unary(DataExprUnaryOp::Negation, random_condition(rng, depth - 1)),
+            3 => DataExprBinaryOp::Conj,
+            4 => DataExprBinaryOp::Disj,
+            _ => DataExprBinaryOp::Implies,
+        };
+        let lhs = random_condition(rng, depth - 1);
+        DataExpr::binary(operator, lhs, random_condition(rng, depth - 1))
+    }
+
+    /// Random bodies of a quantifier of the given kind, over [VARIABLES]: equations of the shape that
+    /// fixes a variable, next to an arbitrary condition. One specification declares all of them, since
+    /// type checking it takes the most time.
+    fn random_bodies(rng: &mut StdRng, count: usize) -> Vec<(QuantifierKind, DataExpression)> {
+        let mut untyped = UntypedDataSpecification::parse("sort D; map a, b, c: D; f: D -> D;").unwrap();
+        let mut kinds = Vec::new();
+        for index in 0..count {
+            let (kind, connective, equation) = if rng.random() {
+                (QuantifierKind::Exists, DataExprBinaryOp::Conj, DataExprBinaryOp::Equal)
+            } else {
+                (
+                    QuantifierKind::Forall,
+                    DataExprBinaryOp::Disj,
+                    DataExprBinaryOp::NotEqual,
+                )
+            };
+            let mut body = random_condition(rng, 2);
+            for _ in 0..rng.random_range(0..4) {
+                let fixed = DataExpr::binary(equation.clone(), random_term(rng), random_term(rng));
+                body = DataExpr::binary(connective.clone(), fixed, body);
+            }
+
+            let variables = VARIABLES.map(|name| {
+                let sort = SortExpressionKind::Reference("D".to_string()).into();
+                IdDecl::new(name.to_string(), sort, Span::default())
+            });
+            let bool_sort = SortExpressionKind::Simple(Sort::Bool).into();
+            untyped.define(&format!("body{index}"), variables.to_vec(), bool_sort, body);
+            kinds.push(kind);
         }
+
+        let spec = lower_data_specification(&DataSpecification::from_untyped(untyped).unwrap());
+        let bodies = spec
+            .equations()
+            .iter()
+            .filter(|equation| equation.lhs().to_string().starts_with("body"))
+            .map(|equation| equation.rhs().protect());
+        let bodies: Vec<(QuantifierKind, DataExpression)> = kinds.into_iter().zip(bodies).collect();
+        assert_eq!(bodies.len(), count);
+        bodies
     }
 
     /// The value of a term of sort `D`, as an index in [ELEMENTS], given the values of [VARIABLES]. The function `f`
@@ -429,57 +487,43 @@ mod tests {
     #[cfg_attr(miri, ignore)] // Test is too slow under miri
     fn test_random_simplification_preserves_the_witnesses() {
         let mut num_of_chains = 0;
-        random_test(1000, |rng| {
-            let kind = if rng.random() {
-                QuantifierKind::Exists
-            } else {
-                QuantifierKind::Forall
-            };
+        random_test(10, |rng| {
+            for (kind, condition) in random_bodies(rng, 100) {
+                let rewriter = rewriter();
+                let condition = rewriter.rewrite(&mut rewriter.create_context(), &condition);
+                let vars = ["n", "m", "k"].map(variable);
 
-            // Equations of the shape that fixes a variable, next to an arbitrary condition.
-            let mut condition = random_condition(rng, 2);
-            for _ in 0..rng.random_range(0..4) {
-                let (lhs, rhs) = (random_term(rng), random_term(rng));
-                condition = match kind {
-                    QuantifierKind::Exists => DataExpression::and(&equal(lhs, rhs), &condition),
-                    QuantifierKind::Forall => {
-                        DataExpression::or(&DataExpression::not_equal(&d_sort(), &lhs, &rhs), &condition)
-                    }
-                };
-            }
-            let rewriter = rewriter();
-            let condition = rewriter.rewrite(&mut rewriter.create_context(), &condition);
-            let vars = ["n", "m", "k"].map(variable);
+                let (remaining, residual, eliminated) = simplify(kind, &vars, condition.clone());
 
-            let (remaining, residual, eliminated) = simplify(kind, &vars, condition.clone());
+                num_of_chains += usize::from(eliminated.len() > 1);
+                let eliminated_vars: Vec<DataVariable> =
+                    eliminated.iter().map(|(variable, _)| variable.clone()).collect();
+                assert!(!mentions_any(&residual.copy(), &eliminated_vars));
+                for (_, value) in &eliminated {
+                    assert!(
+                        !mentions_any(&value.copy(), &eliminated_vars),
+                        "{value} is not resolved"
+                    );
+                }
+                for variable in &vars {
+                    assert_ne!(remaining.contains(variable), eliminated_vars.contains(variable));
+                }
 
-            num_of_chains += usize::from(eliminated.len() > 1);
-            let eliminated_vars: Vec<DataVariable> = eliminated.iter().map(|(variable, _)| variable.clone()).collect();
-            assert!(!mentions_any(&residual.copy(), &eliminated_vars));
-            for (_, value) in &eliminated {
-                assert!(
-                    !mentions_any(&value.copy(), &eliminated_vars),
-                    "{value} is not resolved"
-                );
-            }
-            for variable in &vars {
-                assert_ne!(remaining.contains(variable), eliminated_vars.contains(variable));
-            }
-
-            for index in 0..ELEMENTS.len().pow(4) {
-                let assignment = [index % 3, index / 3 % 3, index / 9 % 3, index / 27];
-                let is_witness = |condition: &DataExpression| {
-                    holds(&condition.copy(), &assignment) == (kind == QuantifierKind::Exists)
-                };
-                let has_values = eliminated.iter().all(|(variable, value)| {
-                    value_of(&DataExpression::from(variable.clone()).copy(), &assignment)
-                        == value_of(&value.copy(), &assignment)
-                });
-                assert_eq!(
-                    is_witness(&condition),
-                    has_values && is_witness(&residual),
-                    "{kind:?} {condition} with {assignment:?}, residual {residual}"
-                );
+                for index in 0..ELEMENTS.len().pow(4) {
+                    let assignment = [index % 3, index / 3 % 3, index / 9 % 3, index / 27];
+                    let is_witness = |condition: &DataExpression| {
+                        holds(&condition.copy(), &assignment) == (kind == QuantifierKind::Exists)
+                    };
+                    let has_values = eliminated.iter().all(|(variable, value)| {
+                        value_of(&DataExpression::from(variable.clone()).copy(), &assignment)
+                            == value_of(&value.copy(), &assignment)
+                    });
+                    assert_eq!(
+                        is_witness(&condition),
+                        has_values && is_witness(&residual),
+                        "{kind:?} {condition} with {assignment:?}, residual {residual}"
+                    );
+                }
             }
         });
         assert!(num_of_chains > 0, "several variables must be eliminated at once");

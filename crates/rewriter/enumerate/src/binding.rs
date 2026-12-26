@@ -368,22 +368,18 @@ mod tests {
     use super::BindingArena;
     use super::BindingChain;
 
+    /// Parses `text`, in which `v`, `x`, `y1` and `y2` are variables.
+    fn term(text: &str) -> DataExpression {
+        let variables = ["v", "x", "y1", "y2"].map(String::from).into_iter().collect();
+        DataExpression::from_string_untyped(text, &variables).unwrap()
+    }
+
     #[test]
     fn test_resolve_follows_chained_bindings() {
         // v -> c(y1, y2), y1 -> a, y2 -> b: resolving v must recursively
         // substitute y1 and y2, which are only bound *later* in the chain.
-        let v = DataVariable::with_sort("v", SortExpression::nat().copy());
-        let y1 = DataVariable::with_sort("y1", SortExpression::nat().copy());
-        let y2 = DataVariable::with_sort("y2", SortExpression::nat().copy());
-        let c = DataFunctionSymbol::with_sort("c", SortExpression::nat().copy());
-        let a: DataExpression = DataFunctionSymbol::with_sort("a", SortExpression::nat().copy()).into();
-        let b: DataExpression = DataFunctionSymbol::with_sort("b", SortExpression::nat().copy()).into();
-
-        let v_value: DataExpression = DataApplication::with_args(
-            &c,
-            &[DataExpression::from(y1.clone()), DataExpression::from(y2.clone())],
-        )
-        .into();
+        let [v, y1, y2] = ["v", "y1", "y2"].map(DataVariable::new);
+        let (v_value, a, b) = (term("c(y1, y2)"), term("a"), term("b"));
 
         let mut arena = BindingArena::default();
         let rewriter = InnermostRewriter::new(&RewriteSpecification::new(vec![]));
@@ -404,18 +400,15 @@ mod tests {
                 &mut resolved,
             );
         });
-        let expected: DataExpression = DataApplication::with_args(&c, &[a, b]).into();
-        assert_eq!(resolved, vec![expected]);
+        assert_eq!(resolved, vec![term("c(a, b)")]);
     }
 
     #[test]
     fn test_resolve_leaves_an_unbound_variable_in_place() {
         // v -> c(x) with x free in the searched body, as when a one-point
         // equation `v == c(x)` mentions the variable of an enclosing quantifier.
-        let v = DataVariable::with_sort("v", SortExpression::nat().copy());
-        let x = DataVariable::with_sort("x", SortExpression::nat().copy());
-        let c = DataFunctionSymbol::with_sort("c", SortExpression::nat().copy());
-        let v_value: DataExpression = DataApplication::with_args(&c, &[DataExpression::from(x)]).into();
+        let v = DataVariable::new("v");
+        let v_value = term("c(x)");
 
         let mut arena = BindingArena::default();
         let rewriter = InnermostRewriter::new(&RewriteSpecification::new(vec![]));
