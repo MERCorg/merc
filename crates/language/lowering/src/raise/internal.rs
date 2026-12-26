@@ -1053,7 +1053,7 @@ fn lambda_over(variable: String, element: SortExpression, body: DataExpr) -> Dat
 /// `{ x: S | body }`.
 fn comprehension(variable: String, element: SortExpression, body: DataExpr) -> DataExpr {
     DataExprKind::SetBagComp {
-        variable: IdDecl::new(variable, element, Span::default()),
+        variable: Box::new(IdDecl::new(variable, element, Span::default())),
         predicate: Box::new(body),
     }
     .into()

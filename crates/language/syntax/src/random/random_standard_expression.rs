@@ -315,7 +315,7 @@ impl Generator<'_> {
             variables,
         };
         DataExprKind::SetBagComp {
-            variable,
+            variable: Box::new(variable),
             predicate: Box::new(body.expression(rng, kind, (depth - 1).min(1))),
         }
         .into()

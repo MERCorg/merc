@@ -583,7 +583,7 @@ impl Raiser {
                         let [variable] =
                             <[IdDecl; 1]>::try_from(variables).expect("a comprehension binds one variable");
                         DataExprKind::SetBagComp {
-                            variable,
+                            variable: Box::new(variable),
                             predicate: body,
                         }
                     }

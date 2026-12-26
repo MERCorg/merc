@@ -113,7 +113,8 @@ pub enum DataExprKind {
     EmptyBag,
     Bag(Vec<BagElement>),
     SetBagComp {
-        variable: IdDecl,
+        // Boxed, since the declaration would determine the size of every expression.
+        variable: Box<IdDecl>,
         predicate: Box<DataExpr>,
     },
     Lambda {
@@ -931,7 +932,7 @@ impl Mcrl2Parser {
         let span: Span = input.as_span().into();
         match_nodes!(input.into_children();
             [VarDecl(variable), DataExpr(predicate)] => {
-                Ok(DataExprKind::SetBagComp { variable, predicate: Box::new(predicate) }.spanned(span))
+                Ok(DataExprKind::SetBagComp { variable: Box::new(variable), predicate: Box::new(predicate) }.spanned(span))
             },
         )
     }
