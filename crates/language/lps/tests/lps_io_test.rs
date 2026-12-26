@@ -232,14 +232,12 @@ fn test_specification_that_is_not_linear_is_rejected() {
         ("(a + b) . P", "MultiAction"),
         ("a . b . P", "Instance"),
         ("a . delta", "Instance"),
-        ("sum c: Bool, c: Nat . a . P", "DuplicateSummationVariable"),
     ] {
         let error = error(&format!("proc P = b . P + {body}; init P;"));
         let actual = match error {
             NotLinearError::Summand { .. } => "Summand",
             NotLinearError::MultiAction { .. } => "MultiAction",
             NotLinearError::Instance { .. } => "Instance",
-            NotLinearError::DuplicateSummationVariable { .. } => "DuplicateSummationVariable",
             _ => "another error",
         };
         assert_eq!(actual, expected, "{body}: {error}");
@@ -289,4 +287,14 @@ fn random_lps_print_parse_fixpoint() {
             .unwrap_or_else(|e| panic!("failed to reparse generated LPS:\n{printed}\nerror: {e}"));
         assert_eq!(printed, format!("{reparsed}"), "LPS print/parse not a fixpoint");
     });
+}
+
+/// The number of summands is not limited by the size of the stack.
+#[test]
+#[cfg_attr(miri, ignore)] // The parser does not run under miri.
+fn test_lps_with_many_summands_is_lowered() {
+    let count = 20_000;
+    let summands = vec!["a . P()"; count].join(" + ");
+    let lps = LinearProcessSpecification::from_text(&format!("act a; proc P = {summands}; init P();")).unwrap();
+    assert_eq!(lps.action_summands.len(), count);
 }

@@ -1232,6 +1232,7 @@ version = "3.0.0"
 dependencies = [
  "merc_syntax",
  "merc_typecheck",
+ "merc_utilities",
  "thiserror",
 ]
 
@@ -1274,7 +1275,6 @@ dependencies = [
  "itertools",
  "log",
  "merc_aterm",
- "merc_collections",
  "merc_data",
  "merc_utilities",
  "rand",

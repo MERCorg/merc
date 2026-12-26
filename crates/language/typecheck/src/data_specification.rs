@@ -38,6 +38,7 @@ use crate::assign_declaration_ids;
 use crate::basic_sort_data_specification;
 use crate::build_signature;
 use crate::check_aliases;
+use crate::check_binders;
 use crate::check_equation_well_formedness;
 use crate::check_no_system_function_redeclaration;
 use crate::check_products_within_domains;
@@ -625,6 +626,7 @@ impl DataSpecification {
         expect(dead_code, reason = "only the `internal` API uses it")
     )]
     pub(crate) fn resolve_expression_binder_sorts(&mut self, expr: &mut DataExpr) -> Result<(), WellTypedError> {
+        check_binders(expr)?;
         apply_sorts_in_data_expr(
             expr,
             &mut |sort: &SortExpression| -> Result<SortExpression, WellTypedError> {
