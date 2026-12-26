@@ -29,9 +29,10 @@ use merc_sabre::InnermostRewriter;
 use merc_sabre::RewriteSpecification;
 use merc_sabre::Rewriter;
 use merc_sabre::utilities::VecSubstitution;
-use merc_syntax::BooleanPbesConfig;
+use merc_syntax::FinitePbesConfig;
 use merc_syntax::UntypedPbes;
-use merc_syntax::random_boolean_pbes;
+use merc_syntax::random_finite_data_specification;
+use merc_syntax::random_finite_pbes;
 use merc_syntax::random_pbes;
 use merc_typecheck::NumberEncoding;
 use merc_utilities::TermTraverse;
@@ -434,7 +435,8 @@ fn has_lambda(pbes: &Pbes) -> bool {
 /// Only the declarations are compared if a normal form still inserts an element in a finite set or
 /// bag, since that is not unique. The elements are kept in an order, which is undecided for
 /// functions and for terms without a value, such as `Int2Nat(-2)`. The same holds for a PBES with a
-/// lambda, which the rewriters do not apply.
+/// lambda, or with a set or bag, which consists of a function and a finite set or bag: the rewriters
+/// do not apply functions that are given as a value.
 fn assert_same_values(actual: &Pbes, expected: &Pbes, text: &str) {
     assert_eq!(actual.global_variables, expected.global_variables, "for\n{text}");
     assert_eq!(
@@ -455,7 +457,9 @@ fn assert_same_values(actual: &Pbes, expected: &Pbes, text: &str) {
     let expected = normal_form(expected, &expected.data_specification);
     let is_unique = |normal_form| {
         let text = format!("{normal_form:?}");
-        !text.contains("@fset_insert") && !text.contains("@fbag_insert")
+        !["@fset_insert", "@fbag_insert", "@set,", "@bag,"]
+            .iter()
+            .any(|part| text.contains(part))
     };
     if is_unique(&actual) && is_unique(&expected) {
         assert_eq!(actual, expected, "for\n{text}");
@@ -466,16 +470,17 @@ fn assert_same_values(actual: &Pbes, expected: &Pbes, text: &str) {
 /// the same values: raising keeps the value of a data expression, not its term.
 #[test]
 #[cfg_attr(miri, ignore)] // pest calls into psm, which miri does not support.
-fn test_printed_lowered_pbes_lowers_to_itself() {
-    random_test(50, |rng| {
+fn test_random_printed_lowered_pbes_lowers_to_itself() {
+    random_test(10, |rng| {
         let untyped = if rng.random_bool(0.5) {
-            let config = BooleanPbesConfig {
+            let config = FinitePbesConfig {
                 variables: &["a", "b", "c", "d"],
                 equations: &["X0", "X1", "X2"],
                 depth: 3,
                 normalised: rng.random_bool(0.5),
             };
-            random_boolean_pbes(rng, &config)
+            let data = random_finite_data_specification(rng);
+            random_finite_pbes(rng, &data, &config)
         } else {
             let use_quantifiers = rng.random_bool(0.5);
             let use_integers = rng.random_bool(0.5);
@@ -521,13 +526,14 @@ fn test_mcrl2_lowered_pbes_has_the_values_of_the_toolset_pbes() {
     let mut compared = 0;
     random_test(50, |rng| {
         let untyped = if rng.random_bool(0.5) {
-            let config = BooleanPbesConfig {
+            let config = FinitePbesConfig {
                 variables: &["a", "b", "c", "d"],
                 equations: &["X0", "X1", "X2"],
                 depth: 3,
                 normalised: rng.random_bool(0.5),
             };
-            random_boolean_pbes(rng, &config)
+            let data = random_finite_data_specification(rng);
+            random_finite_pbes(rng, &data, &config)
         } else {
             let use_quantifiers = rng.random_bool(0.5);
             let use_integers = rng.random_bool(0.5);

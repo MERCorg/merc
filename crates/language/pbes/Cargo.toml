@@ -34,6 +34,7 @@ merc_utilities.workspace = true
 merc_vpg.workspace = true
 
 [dev-dependencies]
+itertools.workspace = true
 merc_io.workspace = true
 rand.workspace = true
 test-case.workspace = true
