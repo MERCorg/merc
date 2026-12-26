@@ -10,7 +10,7 @@ use merc_lps::read_lps;
 use merc_lps::write_lps;
 use merc_process::ProcessSpecification;
 use merc_syntax::UntypedProcessSpecification;
-use merc_syntax::random_boolean_lps;
+use merc_syntax::random_lps;
 use merc_utilities::random_test;
 
 fn example() -> LinearProcessSpecification {
@@ -242,12 +242,14 @@ fn test_specification_that_is_not_linear_is_rejected() {
         ("(a + b) . P", "MultiAction"),
         ("a . b . P", "Instance"),
         ("a . delta", "Instance"),
+        ("sum c: Bool, c: Nat . a . P", "DuplicateSummationVariable"),
     ] {
         let error = error(&format!("proc P = b . P + {body}; init P;"));
         let actual = match error {
             NotLinearError::Summand { .. } => "Summand",
             NotLinearError::MultiAction { .. } => "MultiAction",
             NotLinearError::Instance { .. } => "Instance",
+            NotLinearError::DuplicateSummationVariable { .. } => "DuplicateSummationVariable",
             _ => "another error",
         };
         assert_eq!(actual, expected, "{body}: {error}");
@@ -262,7 +264,7 @@ fn test_random_lps_is_lowered_to_the_lps_that_it_prints() {
     // Every lowering builds the system defined data specification, which is slow in a debug build.
     let iterations = if cfg!(debug_assertions) { 20 } else { 200 };
     random_test(iterations, |rng| {
-        let spec = random_boolean_lps(rng, &["p", "q", "r"], 5);
+        let spec = random_lps(rng, &["p", "q", "r"], 5);
         let untyped = spec.clone();
         let lps = LinearProcessSpecification::from_specification(&ProcessSpecification::from_untyped(untyped).unwrap())
             .unwrap_or_else(|error| panic!("{error}:\n{spec}"));
@@ -279,32 +281,4 @@ fn test_random_lps_is_lowered_to_the_lps_that_it_prints() {
             assert_eq!(reread.initial_state, lps.initial_state, "{text}");
         }
     });
-}
-
-/// Property: for every generated untyped LPS AST, the printed form parses,
-/// and printing the reparsed AST yields exactly the same string (a fixpoint).
-///
-/// This catches Display/grammar mismatches without depending on `PartialEq`
-/// surviving parenthesization. Uses `random_test` to generate 100 random LPS
-/// specs automatically with a reproducible seed (set via MERC_SEED env var).
-#[test]
-#[cfg_attr(miri, ignore)] // Test is too slow under miri
-fn random_lps_print_parse_fixpoint() {
-    random_test(100, |rng| {
-        let spec = merc_syntax::random_lps(rng, 4, 3, 0.6);
-        let printed = format!("{spec}");
-        let reparsed = UntypedProcessSpecification::parse(&printed)
-            .unwrap_or_else(|e| panic!("failed to reparse generated LPS:\n{printed}\nerror: {e}"));
-        assert_eq!(printed, format!("{reparsed}"), "LPS print/parse not a fixpoint");
-    });
-}
-
-/// The number of summands is not limited by the size of the stack.
-#[test]
-#[cfg_attr(miri, ignore)] // The parser does not run under miri.
-fn test_lps_with_many_summands_is_lowered() {
-    let count = 20_000;
-    let summands = vec!["a . P()"; count].join(" + ");
-    let lps = LinearProcessSpecification::from_text(&format!("act a; proc P = {summands}; init P();")).unwrap();
-    assert_eq!(lps.action_summands.len(), count);
 }

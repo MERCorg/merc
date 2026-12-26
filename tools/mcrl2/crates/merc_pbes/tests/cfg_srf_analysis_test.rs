@@ -15,7 +15,9 @@ use mcrl2::Pbes;
 use mcrl2::SrfPbes;
 use merc_explore::CachingStrategy;
 use merc_explore::ExplorationStrategy;
+use merc_syntax::random_pbes;
 use merc_utilities::Timing;
+use merc_utilities::random_test;
 use merc_vpg::PG;
 use merc_vpg::ParityGameBuilder;
 use merc_vpg::VertexIndex;
@@ -362,13 +364,9 @@ fn control_flow_parallel_matches_sequential() {
 /// against the uncached run, across the same seeds the other `random_pbes`
 /// fuzz tests in this crate use.
 #[test]
-fn control_flow_matches_under_caching() {
-    use merc_syntax::random_pbes;
-    use rand::SeedableRng;
-
-    for seed in 0u64..50 {
-        let mut rng = rand::rngs::SmallRng::seed_from_u64(seed);
-        let pbes_ast = random_pbes(&mut rng, 0, 0, 3, 2, 3, false, false);
+fn test_random_control_flow_matches_under_caching() {
+    random_test(50, |rng| {
+        let pbes_ast = random_pbes(rng, 0, 0, 3, 2, 3, false, false);
         let mut pbes = Pbes::from_text(&pbes_ast.to_string()).expect("parse failed");
         pbes.normalize();
 
@@ -402,12 +400,12 @@ fn control_flow_matches_under_caching() {
         assert_eq!(
             uncached.num_of_vertices(),
             cached.num_of_vertices(),
-            "caching changed the number of vertices under control-flow pruning (seed {seed})"
+            "caching changed the number of vertices under control-flow pruning"
         );
         assert_eq!(
             uncached.num_of_edges(),
             cached.num_of_edges(),
-            "caching changed the number of edges under control-flow pruning (seed {seed})"
+            "caching changed the number of edges under control-flow pruning"
         );
-    }
+    });
 }
