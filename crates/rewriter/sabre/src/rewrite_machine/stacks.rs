@@ -1,11 +1,19 @@
+use merc_aterm::ATermList;
+use merc_aterm::ATermRef;
 use merc_aterm::ProtectedWriteGuard;
+use merc_data::DataAbstractionRef;
+use merc_data::DataExpression;
 use merc_data::DataExpressionRef;
 use merc_data::DataFunctionSymbolRef;
+use merc_data::DataVariable;
+use merc_data::DataVariableRef;
 
 use super::Config;
 use super::Evaluate;
 use super::Scheduler;
-use super::TermStackId;
+use crate::higher_order::Bindings;
+use crate::higher_order::LambdaFrame;
+use crate::strategies::TermStackId;
 use crate::subject::subterm;
 use crate::utilities::DataPosition;
 
@@ -21,17 +29,62 @@ pub(crate) struct Stacks<'c, 't, S: Scheduler> {
 }
 
 impl<S: Scheduler> Stacks<'_, '_, S> {
-    /// Schedules pushing the normal form of `term`.
-    pub fn schedule_rewrite(&mut self, term: &DataExpressionRef<'_>) {
+    /// Schedules pushing the normal form of `term`, whose free variables stand for what `bindings`
+    /// says.
+    pub fn schedule_rewrite(&mut self, term: &DataExpressionRef<'_>, bindings: Bindings) {
         // SAFETY: term is pushed into the container on the next line.
         let term = unsafe { self.configs.protect(term) };
-        self.configs.push(Config::Rewrite { term: term.into() });
+        self.configs.push(Config::Rewrite {
+            term: term.into(),
+            bindings,
+        });
     }
 
     /// Schedules pushing the normal form of the term in `slot`, which is left empty.
-    pub fn schedule_rewrite_slot(&mut self, slot: usize) {
+    pub fn schedule_rewrite_slot(&mut self, slot: usize, bindings: Bindings) {
         let term = self.terms[slot].take().expect("the slot holds a term");
-        self.schedule_rewrite(&term);
+        self.schedule_rewrite(&term, bindings);
+    }
+
+    /// Schedules applying the term that is then on top to the `arity` terms below it, see
+    /// [apply_value](crate::higher_order::apply_value).
+    pub fn schedule_apply_value(&mut self, arity: usize) {
+        self.configs.push(Config::ApplyValue { arity });
+    }
+
+    /// Schedules replacing the terms from slot `base` on by the normal form of the body of
+    /// `lambda`, whose variables stand for these terms.
+    pub fn schedule_body(&mut self, lambda: &DataAbstractionRef<'_>, base: usize) {
+        let frame = LambdaFrame::new(self.configs.len());
+        // SAFETY: lambda is pushed into the container on the next line.
+        let protected = unsafe { self.configs.protect(lambda) };
+        self.configs.push(Config::Body {
+            lambda: protected.into(),
+            base,
+        });
+        self.schedule_rewrite(&lambda.body(), Bindings::Lambda(frame));
+    }
+
+    /// Returns the variables of the lambda of `frame`, and the slot of its first argument.
+    pub fn lambda_variables(&self, frame: LambdaFrame) -> (ATermList<DataVariable>, usize) {
+        match &self.configs[frame.index()] {
+            Config::Body { lambda, base } => (lambda.variables(), *base),
+            _ => unreachable!("the lambda of a frame is on the stack while its body is rewritten"),
+        }
+    }
+
+    /// Pushes what `variable` stands for in `frame`: an argument of the lambda if it is one of its
+    /// variables, and the variable itself otherwise.
+    pub fn push_variable(&mut self, frame: LambdaFrame, variable: &DataVariableRef<'_>) {
+        let (variables, base) = self.lambda_variables(frame);
+        match variables.iter().position(|bound| bound.copy() == *variable) {
+            Some(index) => {
+                // SAFETY: the value is pushed into the container on the next line.
+                let value = unsafe { self.terms.protect(&self.argument(base + index)) };
+                self.terms.push(Some(value.into()));
+            }
+            None => self.push(&DataExpressionRef::from(ATermRef::from(variable.copy()))),
+        }
     }
 
     /// Schedules replacing the `arity` terms that are then on top by the normal form of `symbol`
@@ -73,6 +126,23 @@ impl<S: Scheduler> Stacks<'_, '_, S> {
         self.terms.push(Some(value.into()));
     }
 
+    /// Takes the term on top off the stack.
+    pub fn pop(&mut self) -> DataExpression {
+        self.terms
+            .pop()
+            .expect("there is a term on the stack")
+            .expect("the slot on top holds a term")
+            .protect()
+    }
+
+    /// Inserts `values` before the term in slot `base`.
+    pub fn insert(&mut self, base: usize, values: &[DataExpression]) {
+        for value in values {
+            self.push(&value.copy());
+        }
+        self.terms[base..].rotate_right(values.len());
+    }
+
     /// Pushes an empty slot.
     pub fn push_empty(&mut self) {
         self.terms.push(None);
@@ -91,18 +161,35 @@ impl<S: Scheduler> Stacks<'_, '_, S> {
         self.terms[slot] = value;
     }
 
+    /// Replaces the slots from `base` on by the term on top.
+    pub(super) fn keep_top_from(&mut self, base: usize) {
+        let value = self.terms.pop().expect("there is a term to keep");
+        debug_assert!(value.is_some(), "the slot on top holds a term");
+        self.terms.truncate(base);
+        self.terms.push(value);
+    }
+
     /// Removes the slots from `base` on.
     pub fn truncate(&mut self, base: usize) {
         self.terms.truncate(base);
     }
 
     /// Returns the `arity` slots from `base` on.
-    pub(super) fn arguments(&self, base: usize, arity: usize) -> &[Option<DataExpressionRef<'_>>] {
+    pub fn arguments(&self, base: usize, arity: usize) -> &[Option<DataExpressionRef<'_>>] {
         &self.terms[base..base + arity]
     }
 
+    /// Returns the `arity` terms from slot `base` on, protected.
+    pub(super) fn protect_arguments(&self, base: usize, arity: usize) -> Vec<DataExpression> {
+        self.arguments(base, arity)
+            .iter()
+            .flatten()
+            .map(|value| value.protect())
+            .collect()
+    }
+
     /// Replaces the slots from `base` on by `value`.
-    pub(super) fn replace_from(&mut self, base: usize, value: &DataExpressionRef<'_>) {
+    pub fn replace_from(&mut self, base: usize, value: &DataExpressionRef<'_>) {
         // SAFETY: value is pushed into the container below, before the guard is dropped.
         let value = unsafe { self.terms.protect(value) };
         self.terms.truncate(base);

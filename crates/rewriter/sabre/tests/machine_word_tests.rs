@@ -13,6 +13,7 @@ use merc_data::DataApplication;
 use merc_data::DataExpression;
 use merc_data::MachineNumber;
 use merc_data::MachineWordOp;
+use merc_data::NativeOperation;
 use merc_lowering::lower_data_specification;
 use merc_sabre::InnerRewriter;
 use merc_sabre::InnermostRewriter;
@@ -40,7 +41,7 @@ fn apply(rules: &RewriteSpecification, op: MachineWordOp, args: &[DataExpression
     let (symbol, _) = rules
         .native_symbols()
         .iter()
-        .find(|(_, candidate)| *candidate == op)
+        .find(|(_, candidate)| *candidate == NativeOperation::MachineWord(op))
         .unwrap_or_else(|| panic!("{} should be a native machine-word operation", op.name()));
     DataApplication::with_args(symbol, args).into()
 }
@@ -339,7 +340,13 @@ fn test_every_declared_word_operation_is_evaluated_natively() {
         assert_eq!(op.name(), *name);
     }
 
-    let native: BTreeSet<&str> = rules().native_symbols().iter().map(|(_, op)| op.name()).collect();
+    let rules = rules();
+    let native: BTreeSet<&str> = rules
+        .native_symbols()
+        .iter()
+        .filter(|(_, operation)| matches!(operation, NativeOperation::MachineWord(_)))
+        .map(|(_, operation)| operation.name())
+        .collect();
     assert_eq!(
         native, declared,
         "the rewriter evaluates exactly the declared operations"

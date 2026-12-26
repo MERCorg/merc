@@ -534,16 +534,27 @@ fn test_raising_a_variable_of_an_internal_sort_panics() {
     );
 }
 
-/// Displaying does not panic on a normal form that cannot be raised, but prints the term.
+/// The term `@powerlog2(p)`, which cannot be raised: `@powerlog2` means something only inside the
+/// pattern of the square root.
+fn helper_outside_its_pattern() -> DataExpression {
+    let powerlog2 = standard_symbol("@powerlog2", NumberEncoding::Binary);
+    let sort = powerlog2.sort().protect();
+    let pos = SortArrow::from(merc_aterm::ATerm::from(sort))
+        .domain()
+        .iter()
+        .next()
+        .expect("one argument");
+    let variable: DataExpression = DataVariable::with_sort("p", pos.copy()).into();
+    DataApplication::with_args(&powerlog2, &[variable]).into()
+}
+
+/// Displaying does not panic on a term that cannot be raised, but prints the term.
 #[test]
 #[cfg_attr(miri, ignore)] // pest calls into psm, which miri does not support.
 fn test_displaying_an_expression_that_cannot_be_raised_prints_the_term() {
-    for encoding in ENCODINGS {
-        let spec = lowered_spec("q: Set(Nat);", "q = { y: Nat | y < 3 } + { 1, 2 };", encoding);
-        let normal_form = normal_forms_of(&spec, &["q".to_string()]).remove(0);
-        assert!(try_raise_data_expression(&normal_form, &RaiseContext::default()).is_err());
-        assert_eq!(Pretty::from(&normal_form).to_string(), normal_form.to_string());
-    }
+    let term = helper_outside_its_pattern();
+    assert!(try_raise_data_expression(&term, &RaiseContext::default()).is_err());
+    assert_eq!(Pretty::from(&term).to_string(), term.to_string());
 }
 
 /// Raising shares the suffixes of a literal, so a long one takes neither quadratic time and memory

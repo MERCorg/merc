@@ -16,6 +16,7 @@ use merc_data::DataVariable;
 use merc_data::DataWhereClause;
 use merc_data::DataWhrDecl;
 use merc_data::free_variables;
+use merc_data::is_data_function_symbol;
 use merc_data::is_data_variable;
 
 use crate::Rule;
@@ -67,8 +68,11 @@ pub enum Instruction<H> {
     Term(DataExpression),
     /// The symbol applied to the `arity` values on top, which it replaces.
     Apply { symbol: DataFunctionSymbol, arity: usize },
-    /// The binder `b`, given as the `template` `lambda x0, .., xn . b` over its free variables,
-    /// for the `arity` values of those variables on top, which it replaces.
+    /// The value on top applied to the `arity` values below it, all of which it replaces. The head of
+    /// such an application is not a function symbol, but for example a variable or a lambda.
+    ApplyValue { arity: usize },
+    /// The binder or where clause `b`, given as the `template` `lambda x0, .., xn . b` over its free
+    /// variables, for the `arity` values of those variables on top, which it replaces.
     Binder { template: DataAbstraction, arity: usize },
     /// An instruction that whoever evaluates the term stack interprets.
     Hook(H),
@@ -78,6 +82,10 @@ pub enum Instruction<H> {
 pub enum Replacement<H> {
     /// A term, compiled in place.
     Term(DataExpression),
+    /// [Instruction::ApplyValue], for the arguments and then the head compiled before it.
+    ApplyValue {
+        arity: usize,
+    },
     Hook(H),
 }
 
@@ -89,7 +97,7 @@ impl TermStack {
 
     /// Compiles `term`, whose variables are taken from the given positions of a left-hand side.
     ///
-    /// A binder is opaque: its values are its free variables, which are taken from the left-hand
+    /// A binder or where clause is opaque: its values are its free variables, which are taken from the left-hand
     /// side like any other variable.
     pub fn from_term(term: &DataExpressionRef, var_map: &HashMap<DataVariable, DataPosition>) -> TermStack {
         Self::new(term, var_map, |_| None)
@@ -130,8 +138,14 @@ impl TermStack {
                         };
                         (term, *arity)
                     }
+                    Instruction::ApplyValue { arity } => {
+                        let head = values.len() - 1;
+                        let term =
+                            DataApplication::with_iter(&values[head], *arity, values[head - arity..head].iter()).into();
+                        (term, arity + 1)
+                    }
                     Instruction::Binder { template, arity } => {
-                        // Substituting the values into the binder could capture them, so they
+                        // Substituting the values into the term could capture them, so they
                         // are bound by a where clause around it instead.
                         let first = values.len() - arity;
                         let binder = template.body().protect();
@@ -197,6 +211,7 @@ impl<H> TermStack<H> {
                     for item in replacement {
                         match item {
                             Replacement::Term(term) => expansion.visit(term),
+                            Replacement::ApplyValue { arity } => expansion.emit(Instruction::ApplyValue { arity }),
                             Replacement::Hook(hook) => {
                                 hooks = true;
                                 expansion.emit(Instruction::Hook(hook));
@@ -219,8 +234,8 @@ impl<H> TermStack<H> {
                         // with `NumberEncoding::MachineWord`.
                         expansion.emit(Instruction::Term(term.clone()));
                     }
-                    DataExpressionKind::Abstraction(_) => {
-                        // Closing the binder over its free variables records which variables
+                    DataExpressionKind::Abstraction(_) | DataExpressionKind::WhereClause(_) => {
+                        // Closing the term over its free variables records which variables
                         // the values are for, so they need not be computed again for every
                         // instance.
                         let free = free_variables(&term);
@@ -230,6 +245,15 @@ impl<H> TermStack<H> {
                             expansion.visit(variable.into());
                         }
                         expansion.emit(Instruction::Binder { template, arity });
+                    }
+                    DataExpressionKind::Application(application) if !is_data_function_symbol(&application.arg(0)) => {
+                        let arguments = term.data_arguments();
+                        let arity = arguments.len();
+                        for argument in arguments {
+                            expansion.visit(argument.protect());
+                        }
+                        expansion.visit(term.data_head().protect());
+                        expansion.emit(Instruction::ApplyValue { arity });
                     }
                     DataExpressionKind::Application(_) | DataExpressionKind::FunctionSymbol(_) => {
                         let arguments = term.data_arguments();
@@ -241,9 +265,6 @@ impl<H> TermStack<H> {
                             symbol: term.data_function_symbol().protect(),
                             arity,
                         });
-                    }
-                    DataExpressionKind::WhereClause(_) => {
-                        unreachable!("is_supported_rule keeps no rule with a where clause in its right-hand side")
                     }
                 }
             },
@@ -283,6 +304,7 @@ impl<H: fmt::Debug> fmt::Display for TermStack<H> {
                 Instruction::Variable(position) => write!(f, " @{position}")?,
                 Instruction::Term(term) => write!(f, " {term}")?,
                 Instruction::Apply { symbol, arity } => write!(f, " {symbol}/{arity}")?,
+                Instruction::ApplyValue { arity } => write!(f, " apply/{arity}")?,
                 Instruction::Binder { template, arity } => write!(f, " ({template})/{arity}")?,
                 Instruction::Hook(hook) => write!(f, " {hook:?}")?,
             }

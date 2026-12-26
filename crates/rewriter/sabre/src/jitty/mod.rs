@@ -1,5 +1,3 @@
-use std::cell::RefCell;
-
 use merc_data::DataExpression;
 
 use crate::Enumerator;
@@ -7,19 +5,17 @@ use crate::InnerRewriter;
 use crate::NoQuantifierEnumerator;
 use crate::RewriteMetrics;
 use crate::RewriteSpecification;
+use crate::higher_order::HigherOrder;
 use crate::matching::condition_cache::DEFAULT_MAX_ENTRIES;
 use crate::rewrite_machine::MachineContext;
 use crate::rewrite_machine::RewriteMachine;
-use crate::rewrite_machine::TermStacks;
+use crate::strategies::CompiledRules;
+use crate::strategies::Strategies;
 use crate::utilities::EmptySubstitution;
 use crate::utilities::RewriteSubstitution;
 
-mod compile;
 mod environment;
 mod scheduler;
-mod strategy;
-
-use compile::Strategies;
 
 /// A just-in-time rewriter: it rewrites an argument only when a rule needs it, following a
 /// strategy per function symbol (van de Pol, "Just-in-time: on strategy annotations", 2001), as
@@ -95,11 +91,18 @@ impl<E: Enumerator> JittyRewriter<E> {
         enumerator: E,
         max_entries: Option<usize>,
     ) -> Self {
-        // The automata annotate the rules through a shared reference.
-        let term_stacks = RefCell::new(TermStacks::default());
-        let (automaton, strategies) = Strategies::build(spec, &term_stacks);
+        let (spec, higher_order) = HigherOrder::prepare(spec);
+
+        let rules = CompiledRules::jitty(&spec, &higher_order);
         JittyRewriter {
-            machine: RewriteMachine::new(automaton, term_stacks.into_inner(), strategies, max_entries, enumerator),
+            machine: RewriteMachine::new(
+                rules.automaton,
+                rules.term_stacks,
+                higher_order,
+                rules.strategies,
+                max_entries,
+                enumerator,
+            ),
         }
     }
 }

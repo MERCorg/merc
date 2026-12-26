@@ -16,6 +16,7 @@ use crate::matching::nonlinear::check_equivalence_classes;
 use crate::rewriter::OwnerId;
 use crate::set_automaton::MatchAnnouncement;
 use crate::set_automaton::SetAutomaton;
+use crate::set_automaton::is_first_order_rule;
 use crate::utilities::AnnouncementSabre;
 use crate::utilities::ConfigurationStack;
 use crate::utilities::DataPositionIndexed;
@@ -100,9 +101,16 @@ impl SabreRewriter {
     /// cache's capacity instead of the default, and `None` disables it (see
     /// `ConditionCache::new`).
     pub fn with_condition_cache_capacity(spec: &RewriteSpecification, max_entries: Option<usize>) -> Self {
+        // It does not evaluate binders, where clauses and applied variables.
+        let rules = spec
+            .rewrite_rules()
+            .iter()
+            .filter(|rule| is_first_order_rule(rule))
+            .cloned()
+            .collect();
         SabreRewriter {
             id: OwnerId::unique(),
-            automaton: SetAutomaton::new(spec, AnnouncementSabre::new, false),
+            automaton: SetAutomaton::new(&spec.with_rules(rules), AnnouncementSabre::new, false),
             max_entries,
         }
     }

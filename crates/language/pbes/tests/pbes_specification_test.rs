@@ -1,4 +1,5 @@
 use std::collections::HashMap;
+use std::fmt::Debug;
 use std::fs::File;
 use std::ops::ControlFlow;
 use std::process::Command;
@@ -426,22 +427,20 @@ fn test_sorts_of_the_equations_have_their_operations() {
             .any(|symbol| symbol.name() == "@func_update"),
         "the sort of f has a function update"
     );
-}
 
-/// Returns true iff a formula of `pbes` or its initial state has a lambda.
-fn has_lambda(pbes: &Pbes) -> bool {
-    format!("{:?} {:?}", pbes.equations, pbes.initial_state).contains("Binder(Lambda")
+    let applied = Pbes::from_text("pbes nu X = val((lambda n: Nat. n)[0 -> 2](0) == 2); init X;").unwrap();
+    assert_eq!(evaluate(&applied)[0].formula, PbesExpression::true_constant());
 }
 
 /// Asserts that `actual` and `expected` have the same declarations and the same values. Two terms
 /// can denote the same value, such as `Nat2Int(n + n)` and `Nat2Int(n) + Nat2Int(n)`, so the data
 /// expressions are compared by their [normal_form] with the data specification of `expected`.
 ///
-/// Only the declarations are compared if a normal form still inserts an element in a finite set or
-/// bag, since that is not unique. The elements are kept in an order, which is undecided for
-/// functions and for terms without a value, such as `Int2Nat(-2)`. The same holds for a PBES with a
-/// lambda, or with a set or bag, which consists of a function and a finite set or bag: the rewriters
-/// do not apply functions that are given as a value.
+/// An equation or the initial instantiation is skipped if its normal form is not unique:
+///
+/// - It still inserts an element in a finite set or bag. The elements are kept in an order, which is
+///   undecided for functions and for terms without a value, such as `Int2Nat(-2)`.
+/// - It has a lambda, since equal functions can differ in the names of their variables.
 fn assert_same_values(actual: &Pbes, expected: &Pbes, text: &str) {
     assert_eq!(actual.global_variables, expected.global_variables, "for\n{text}");
     assert_eq!(
@@ -454,20 +453,22 @@ fn assert_same_values(actual: &Pbes, expected: &Pbes, text: &str) {
         assert_eq!(actual.symbol, expected.symbol, "for\n{text}");
         assert_eq!(actual.variable, expected.variable, "for\n{text}");
     }
-    if [actual, expected].iter().any(|pbes| has_lambda(pbes)) {
-        return;
-    }
 
-    let actual = normal_form(actual, &expected.data_specification);
-    let expected = normal_form(expected, &expected.data_specification);
-    let is_unique = |normal_form| {
+    let (actual, actual_init) = normal_form(actual, &expected.data_specification);
+    let (expected, expected_init) = normal_form(expected, &expected.data_specification);
+    let is_unique = |normal_form: &dyn Debug| {
         let text = format!("{normal_form:?}");
-        !["@fset_insert", "@fbag_insert", "@set,", "@bag,"]
+        !["@fset_insert", "@fbag_insert", "Binder(Lambda"]
             .iter()
             .any(|part| text.contains(part))
     };
-    if is_unique(&actual) && is_unique(&expected) {
-        assert_eq!(actual, expected, "for\n{text}");
+    for (actual, expected) in actual.iter().zip(&expected) {
+        if is_unique(actual) && is_unique(expected) {
+            assert_eq!(actual, expected, "for\n{text}");
+        }
+    }
+    if is_unique(&actual_init) && is_unique(&expected_init) {
+        assert_eq!(actual_init, expected_init, "for\n{text}");
     }
 }
 

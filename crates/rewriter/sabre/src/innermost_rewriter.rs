@@ -3,6 +3,7 @@ use std::convert::Infallible;
 
 use merc_data::DataExpression;
 use merc_data::DataExpressionRef;
+use merc_data::DataFunctionSymbolRef;
 
 use crate::Enumerator;
 use crate::InnerRewriter;
@@ -10,25 +11,28 @@ use crate::NoQuantifierEnumerator;
 use crate::RewriteMetrics;
 use crate::RewriteSpecification;
 use crate::Rule;
+use crate::higher_order::Bindings;
+use crate::higher_order::HigherOrder;
 use crate::matching::condition_cache::DEFAULT_MAX_ENTRIES;
 use crate::matching::conditions::EMACondition;
 use crate::matching::conditions::extend_conditions;
 use crate::matching::nonlinear::EquivalenceClass;
 use crate::matching::nonlinear::derive_equivalence_classes;
-use crate::rewrite_machine::Annotation;
 use crate::rewrite_machine::MachineContext;
 use crate::rewrite_machine::MachineView;
 use crate::rewrite_machine::Resumed;
 use crate::rewrite_machine::RewriteMachine;
 use crate::rewrite_machine::Scheduler;
-use crate::rewrite_machine::TermStackId;
-use crate::rewrite_machine::TermStacks;
 use crate::set_automaton::MatchResult;
 use crate::set_automaton::SetAutomaton;
+use crate::strategies::Annotation;
+use crate::strategies::TermStackId;
+use crate::strategies::TermStacks;
 use crate::utilities::DataPosition;
 use crate::utilities::EmptySubstitution;
 use crate::utilities::RewriteSubstitution;
 use crate::utilities::TermStack;
+use crate::utilities::create_var_map;
 
 /// Innermost Adaptive Pattern Matching Automaton (APMA) rewrite engine.
 pub struct InnermostRewriter<E: Enumerator = NoQuantifierEnumerator> {
@@ -92,16 +96,26 @@ impl<E: Enumerator> InnermostRewriter<E> {
     /// The innermost rewriter is the rewriting machine with the [InnermostScheduler]: every
     /// symbol is eager.
     fn build(spec: &RewriteSpecification, max_entries: Option<usize>, enumerator: E) -> Self {
+        let (spec, higher_order) = HigherOrder::prepare(spec);
+
         // The automaton annotates the rules through a shared reference.
         let term_stacks = RefCell::new(TermStacks::default());
-        let automaton = SetAutomaton::with_binders(spec, |rule| {
-            term_stacks.borrow_mut().annotate(rule, TermStack::from_rule(rule))
-        });
+        let automaton = SetAutomaton::new(
+            &spec,
+            |rule| {
+                let term_stack = TermStack::new(&rule.rhs.copy(), &create_var_map(&rule.lhs), |term| {
+                    higher_order.replacement(term)
+                });
+                term_stacks.borrow_mut().annotate(rule, term_stack)
+            },
+            true,
+        );
 
         InnermostRewriter {
             machine: RewriteMachine::new(
                 automaton,
                 term_stacks.into_inner(),
+                higher_order,
                 InnermostScheduler,
                 max_entries,
                 enumerator,
@@ -161,7 +175,22 @@ impl Scheduler for InnermostScheduler {
     type State = ();
 
     #[inline(always)]
-    fn decompose(&self, _machine: &mut MachineView<'_, '_, '_, Self>, _term: &DataExpressionRef<'_>) -> bool {
+    fn decompose(
+        &self,
+        _machine: &mut MachineView<'_, '_, '_, Self>,
+        _term: &DataExpressionRef<'_>,
+        _bindings: Bindings,
+    ) -> bool {
+        false
+    }
+
+    #[inline(always)]
+    fn apply(
+        &self,
+        _machine: &mut MachineView<'_, '_, '_, Self>,
+        _symbol: &DataFunctionSymbolRef<'_>,
+        _arity: usize,
+    ) -> bool {
         false
     }
 
