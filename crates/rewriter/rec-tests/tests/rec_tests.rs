@@ -257,7 +257,7 @@ fn test_rec_specification_release(rec_files: Vec<&str>, expected_result: &str) {
 }
 
 // These specifications recurse too deeply for the default thread stack, and rely
-// on the `RUST_MIN_STACK` set in `.config/nextest.toml`.
+// on the `RUST_MIN_STACK` that the nightly CI sets.
 #[cfg_attr(miri, ignore)]
 #[cfg(all(unix, not(debug_assertions)))]
 #[ignore]

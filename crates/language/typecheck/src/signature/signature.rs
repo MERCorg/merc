@@ -310,29 +310,18 @@ pub(crate) fn push_overload(overloads: &mut Vec<ResolvedSortId>, id: ResolvedSor
 
 #[cfg(test)]
 mod tests {
-    use merc_syntax::UntypedDataSpecification;
+    use crate::test_utility::typecheck_err;
+    use crate::test_utility::typed;
 
-    use crate::DataSpecification;
     use crate::Signature;
     use crate::TypeCheckContext;
     use crate::WellTypedError;
     use crate::build_signature;
 
-    fn typecheck(text: &str) -> DataSpecification {
-        DataSpecification::from_untyped(UntypedDataSpecification::parse(text).unwrap()).unwrap()
-    }
-
-    fn typecheck_err(text: &str) -> WellTypedError {
-        match DataSpecification::from_untyped(UntypedDataSpecification::parse(text).unwrap()) {
-            Err(err) => err,
-            Ok(_) => panic!("expected {text} to be rejected"),
-        }
-    }
-
     #[test]
     #[cfg_attr(miri, ignore)] // Test is too slow under miri
     fn test_signature_display_renders_resolved_sorts() {
-        let spec = typecheck("sort D; cons c: D; map f: D -> Bool;");
+        let spec = typed("sort D; cons c: D; map f: D -> Bool;");
         let signature = spec.signature();
         let text = signature.display(spec.context(), spec.data_specification()).to_string();
 
@@ -346,7 +335,7 @@ mod tests {
         // The signature is resolved before normalization and the declaration
         // sorts after; both must agree on the interned ids, also through an
         // alias chain onto a struct representative.
-        let spec = typecheck("sort D; A = B; B = struct s; cons c: A; map g: D -> Bool;");
+        let spec = typed("sort D; A = B; B = struct s; cons c: A; map g: D -> Bool;");
         let signature = spec.signature();
         assert_eq!(
             signature.constructors["c"],
@@ -411,7 +400,7 @@ mod tests {
     #[test]
     #[cfg_attr(miri, ignore)] // Test is too slow under miri
     fn test_build_signature_is_idempotent() {
-        let spec = typecheck("sort D; cons c: D; map f: D -> Bool;");
+        let spec = typed("sort D; cons c: D; map f: D -> Bool;");
 
         let mut ctx = TypeCheckContext::new();
         let first: *const Signature = build_signature(&mut ctx, spec.data_specification()).unwrap();
@@ -455,11 +444,6 @@ mod tests {
     fn test_product_sort_in_function_domain_is_allowed() {
         typed("map f: (Pos # Pos) # Pos -> Bool;");
         typed("map f: ((Pos # Pos) -> Bool) -> Bool;");
-    }
-
-    fn typed(text: &str) -> DataSpecification {
-        DataSpecification::from_untyped(UntypedDataSpecification::parse(text).unwrap())
-            .unwrap_or_else(|err| panic!("expected {text} to typecheck, got {err}"))
     }
 
     /// Asserts that `text` is rejected because constructor `constructor` targets the basic sort

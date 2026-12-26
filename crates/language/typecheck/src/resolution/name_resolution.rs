@@ -304,6 +304,8 @@ pub(crate) fn resolve_sort_id(
 
 #[cfg(test)]
 mod tests {
+    use crate::test_utility::typecheck_err;
+    use crate::test_utility::typed;
     use merc_syntax::ConstructorId;
     use merc_syntax::DataExpr;
     use merc_syntax::DataExprKind;
@@ -311,10 +313,8 @@ mod tests {
     use merc_syntax::EquationId;
     use merc_syntax::MapId;
     use merc_syntax::SortExpressionKind;
-    use merc_syntax::UntypedDataSpecification;
     use merc_syntax::VarId;
 
-    use crate::DataSpecification;
     use crate::WellTypedError;
 
     #[test]
@@ -447,17 +447,6 @@ mod tests {
         assert_ne!(x, y);
         assert!(resolves_to(&blocks[0].equations[0].rhs, "x", x));
         assert!(resolves_to(&blocks[1].equations[0].rhs, "y", y));
-    }
-
-    fn typed(text: &str) -> DataSpecification {
-        DataSpecification::from_untyped(UntypedDataSpecification::parse(text).unwrap()).unwrap()
-    }
-
-    fn typecheck_err(text: &str) -> WellTypedError {
-        match DataSpecification::from_untyped(UntypedDataSpecification::parse(text).unwrap()) {
-            Err(err) => err,
-            Ok(_) => panic!("expected {text} to be rejected"),
-        }
     }
 
     /// Whether `expr` is the variable `name` resolved to the declaration with `var_id`.
