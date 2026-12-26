@@ -1,3 +1,12 @@
+error: lifetime may not live long enough
+  --> tests/input/aterm_container_lifetime.rs:24:56
+   |
+24 |     let t: ATermRef<'static> = container.write(|write| write.pop().unwrap());
+   |                                                 ------ ^^^^^^^^^^^^^^^^^^^^ returning this value requires that `'1` must outlive `'2`
+   |                                                 |    |
+   |                                                 |    return type of closure is ATermRef<'2>
+   |                                                 has type `&'1 mut ProtectedWriteGuard<'1, '_, Vec<ATermRef<'1>>>`
+
 error[E0597]: `container` does not live long enough
   --> tests/input/aterm_container_lifetime.rs:18:20
    |
@@ -22,12 +31,3 @@ error[E0502]: cannot borrow `container` as mutable because it is also borrowed a
 ...
 24 |     let t: ATermRef<'static> = container.write(|write| write.pop().unwrap());
    |                                ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ mutable borrow occurs here
-
-error: lifetime may not live long enough
-  --> tests/input/aterm_container_lifetime.rs:24:56
-   |
-24 |     let t: ATermRef<'static> = container.write(|write| write.pop().unwrap());
-   |                                                 ------ ^^^^^^^^^^^^^^^^^^^^ returning this value requires that `'1` must outlive `'2`
-   |                                                 |    |
-   |                                                 |    return type of closure is ATermRef<'2>
-   |                                                 has type `&'1 mut ProtectedWriteGuard<'1, '_, Vec<ATermRef<'1>>>`
