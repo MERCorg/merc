@@ -4,9 +4,12 @@ use std::fmt;
 use log::debug;
 
 use merc_collections::IndexedSet;
+use merc_syntax::ConstructorId;
 use merc_syntax::DataExpr;
 use merc_syntax::EqnSpecId;
 use merc_syntax::EquationId;
+use merc_syntax::IdDecl;
+use merc_syntax::MapId;
 use merc_syntax::SortExpression;
 use merc_syntax::SortExpressionKind;
 use merc_syntax::SortId;
@@ -20,9 +23,11 @@ use crate::AliasError;
 use crate::EquationTyping;
 use crate::InferenceError;
 use crate::NumberEncoding;
+use crate::ResolvedSortId;
 use crate::Roots;
 #[cfg(test)]
 use crate::Signature;
+use crate::StructuredSort;
 use crate::TypeCheckContext;
 use crate::TypedRoots;
 use crate::TypingInfo;
@@ -33,11 +38,13 @@ use crate::assign_declaration_ids;
 use crate::basic_sort_data_specification;
 use crate::build_signature;
 use crate::check_aliases;
+use crate::check_binders;
 use crate::check_equation_well_formedness;
 use crate::check_no_system_function_redeclaration;
 use crate::check_products_within_domains;
 use crate::check_system_specification;
 use crate::desugar_structured_sorts;
+use crate::expression_sorts;
 use crate::find_anonymous_struct;
 use crate::function_update_arities;
 use crate::hoist_anonymous_structs;
@@ -54,6 +61,7 @@ use crate::resolve_sort_id;
 use crate::resolve_sort_ids;
 use crate::resolve_system_signature;
 use crate::resolve_type_variables;
+use crate::resolved_sort_to_syntax;
 use crate::structured_sort_equations;
 use crate::typecheck_equations;
 use crate::typecheck_function_update_template;
@@ -82,6 +90,13 @@ pub struct DataSpecification {
     sort_references: Vec<typing_info::SortReference>,
     /// The reverse lookup from a name occurrence to its declaration.
     declaration_index: typing_info::DeclarationIndex,
+
+    /// The structured sorts, which are declared in `spec` as sorts with constructors and mappings.
+    structured_sorts: Vec<StructuredSort>,
+    /// The number of constructors and mappings in `spec` that do not come from a structured sort.
+    /// They come first.
+    written_constructors: usize,
+    written_maps: usize,
 }
 
 impl DataSpecification {
@@ -210,11 +225,13 @@ impl DataSpecification {
 
         // Desugar structured sorts into abstract sorts plus their constructors,
         // recognisers and projections.
+        let written_constructors = spec.constructor_declarations.len();
+        let written_maps = spec.map_declarations.len();
         let structs = desugar_structured_sorts(&mut spec);
         debug!(
             "desugared {} structured sort(s) into {} constructor(s)",
             structs.len(),
-            structs.iter().map(Vec::len).sum::<usize>()
+            structs.iter().map(|sort| sort.constructors.len()).sum::<usize>()
         );
 
         // Assign ids to desugared declarations.
@@ -252,8 +269,8 @@ impl DataSpecification {
 
         // The defining equations of each structured sort (Appendix B.10) join the system-defined
         // part, checked the same way as every other system equation.
-        for constructors in &structs {
-            system.merge(&structured_sort_equations(sources, constructors).map_err(WellTypedError::Custom)?);
+        for sort in &structs {
+            system.merge(&structured_sort_equations(sources, &sort.constructors).map_err(WellTypedError::Custom)?);
         }
 
         // A struct's own equations are generated as fresh source text, and so
@@ -335,6 +352,9 @@ impl DataSpecification {
             encoding,
             sort_references,
             declaration_index,
+            structured_sorts: structs,
+            written_constructors,
+            written_maps,
         })
     }
 
@@ -349,9 +369,63 @@ impl DataSpecification {
         &self.context_sorts
     }
 
+    /// Adds the sorts of `variables` and the sorts that `expressions` use to the context sorts, as
+    /// if they had been given to [`Self::with_context_sorts`]. These are the sorts of the
+    /// declarations and expressions that are checked against this specification without being part
+    /// of it, such as the equations of a PBES.
+    ///
+    /// # Postconditions
+    ///
+    /// The instances that lowering generates include those of every added sort and of the sorts
+    /// these need. Everything else is unchanged.
+    #[cfg_attr(
+        not(feature = "internal"),
+        expect(dead_code, reason = "only the `internal` API uses it")
+    )]
+    pub(crate) fn add_context_sorts<'a>(
+        &mut self,
+        variables: impl IntoIterator<Item = ResolvedSortId>,
+        expressions: impl IntoIterator<Item = &'a TypedExpression>,
+    ) -> Result<(), InferenceError> {
+        let mut sorts = expression_sorts(&self.context, &self.spec, expressions);
+        sorts.extend(
+            variables
+                .into_iter()
+                .filter_map(|sort| resolved_sort_to_syntax(&self.context, &self.spec, sort)),
+        );
+        // Sorted, so that lowering generates the instances in the same order every time.
+        sorts.append(&mut self.context_sorts);
+        sorts.sort();
+        sorts.dedup();
+        self.context_sorts = sorts;
+
+        for arity in function_update_arities(&self.spec, &self.context_sorts) {
+            typecheck_function_update_template(&mut self.context, &mut SourceMap::new(), arity)?;
+        }
+        Ok(())
+    }
+
     /// The resolved data specification.
     pub fn data_specification(&self) -> &UntypedDataSpecification {
         &self.spec
+    }
+
+    /// The structured sorts of the specification. [`Self::data_specification`] declares each of them
+    /// as a sort without a right-hand side, with its constructors, recognisers and projections.
+    pub fn structured_sorts(&self) -> &[StructuredSort] {
+        &self.structured_sorts
+    }
+
+    /// The constructors of [`Self::data_specification`] that were declared as such, and not by a
+    /// structured sort. They are the first ones.
+    pub fn written_constructors(&self) -> &[IdDecl<ConstructorId>] {
+        &self.spec.constructor_declarations[..self.written_constructors]
+    }
+
+    /// The mappings of [`Self::data_specification`] that were declared as such, and are not a
+    /// recogniser or projection of a structured sort. They are the first ones.
+    pub fn written_maps(&self) -> &[IdDecl<MapId>] {
+        &self.spec.map_declarations[..self.written_maps]
     }
 
     /// Maps each declared sort name to the [`SortId`] assigned during name
@@ -467,7 +541,12 @@ impl DataSpecification {
 
         let typing = infer_expression(&mut self.context, &self.spec, &expr)?;
         let info = typing_info::build(self, Roots::Expression(&expr), &typing);
-        Ok(TypedExpression { expr, typing, info })
+        Ok(TypedExpression {
+            expr,
+            typing,
+            info,
+            expected: None,
+        })
     }
 
     /// The typing of one user equation, span-keyed so hover/go-to-definition can look up a
@@ -547,6 +626,7 @@ impl DataSpecification {
         expect(dead_code, reason = "only the `internal` API uses it")
     )]
     pub(crate) fn resolve_expression_binder_sorts(&mut self, expr: &mut DataExpr) -> Result<(), WellTypedError> {
+        check_binders(expr)?;
         apply_sorts_in_data_expr(
             expr,
             &mut |sort: &SortExpression| -> Result<SortExpression, WellTypedError> {
@@ -655,24 +735,19 @@ pub(crate) fn argument_sorts(sort: &SortExpression) -> &[SortExpression] {
 /// process-body expression, the same way it's used below for every sort in the data
 /// specification proper (including equation-embedded binder sorts, via `apply_sorts_in_spec`).
 pub(crate) fn flatten_function_sorts(sort: &SortExpression) -> SortExpression {
-    sort.clone()
-        .apply(|expr| -> Result<_, Infallible> {
-            if let SortExpressionKind::Function { domain, range } = &expr.node {
-                let mut flattened_domain = Vec::new();
-                flatten_function_domain_rec(domain, &mut flattened_domain);
-
-                return Ok(Some(
-                    SortExpressionKind::FlattenedFunction {
-                        domain: flattened_domain,
-                        range: range.clone(),
-                    }
-                    .into(),
-                ));
+    let mut sort = sort.clone();
+    sort.transform(|expr| {
+        if let SortExpressionKind::Function { domain, range } = &expr.node {
+            let mut flattened_domain = Vec::new();
+            flatten_function_domain_rec(domain, &mut flattened_domain);
+            *expr = SortExpressionKind::FlattenedFunction {
+                domain: flattened_domain,
+                range: range.clone(),
             }
-
-            Ok(None)
-        })
-        .expect("flatten_function_sorts should not fail")
+            .into();
+        }
+    });
+    sort
 }
 
 /// Flattens a function sort of the form ((A_0 # A_1) # ... # A_n) -> B into a
@@ -693,11 +768,18 @@ fn flatten_function_domain_rec(sort: &SortExpression, domain: &mut Vec<SortExpre
 pub struct TypedExpression {
     /// The expression, with its variables resolved and its built-in operator nodes rewritten
     /// into applications.
-    expr: DataExpr,
+    pub(crate) expr: DataExpr,
     /// The inferred sort of every node of `expr`, and the resolution of every name.
-    typing: EquationTyping,
+    pub(crate) typing: EquationTyping,
     /// The span-keyed typing of `expr`.
-    info: TypingInfo,
+    pub(crate) info: TypingInfo,
+    /// The sort `expr` was checked against, of which its own sort is a subsort; `None` when it
+    /// was typed on its own.
+    #[cfg_attr(
+        not(feature = "internal"),
+        expect(dead_code, reason = "only the `internal` API uses it")
+    )]
+    pub(crate) expected: Option<ResolvedSortId>,
 }
 
 impl TypedExpression {

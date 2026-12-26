@@ -1,8 +1,12 @@
 use std::collections::HashSet;
+use std::convert::Infallible;
 use std::ops::ControlFlow;
 
 use thiserror::Error;
 
+use merc_syntax::DataExpr;
+use merc_syntax::DataExprKind;
+use merc_syntax::IdDecl;
 use merc_syntax::SortExpression;
 use merc_syntax::SortExpressionKind;
 use merc_syntax::SourceMap;
@@ -59,8 +63,41 @@ pub(crate) fn check_equation_well_formedness(spec: &UntypedDataSpecification) ->
             // A product sort only has meaning as the domain of a function sort.
             check_products_within_domains(&var.sort)?;
         }
+
+        for equation in &equation.equations {
+            for expr in equation.condition.iter().chain([&equation.lhs, &equation.rhs]) {
+                check_binders(expr)?;
+            }
+        }
     }
     Ok(())
+}
+
+/// Checks [check_distinct_variables] for every `lambda` and quantifier in `expr`.
+pub(crate) fn check_binders(expr: &DataExpr) -> Result<(), WellTypedError> {
+    expr.try_visit(|expr| {
+        if let DataExprKind::Lambda { variables, .. } | DataExprKind::Quantifier { variables, .. } = &expr.node {
+            check_distinct_variables(variables)?;
+        }
+        Ok(ControlFlow::Continue(()))
+    })
+    .map(|_: Option<Infallible>| ())
+}
+
+/// Checks that a single binder does not declare the same variable twice, which mCRL2 rejects. A
+/// nested binder may shadow a variable.
+pub(crate) fn check_distinct_variables(variables: &[IdDecl]) -> Result<(), WellTypedError> {
+    let mut names = HashSet::new();
+    match variables
+        .iter()
+        .find(|variable| !names.insert(variable.identifier.as_str()))
+    {
+        Some(variable) => Err(WellTypedError::DuplicateBinderVariable {
+            variable: variable.identifier.node.clone(),
+            span: variable.identifier.span.clone(),
+        }),
+        None => Ok(()),
+    }
 }
 
 #[derive(Debug, Error)]
@@ -109,6 +146,9 @@ pub enum WellTypedError {
     #[error("The variable '{}' occurs multiple times in a var block", variable)]
     DuplicateEquationVariable { variable: String, span: Span },
 
+    #[error("The variable '{}' is declared multiple times by the same binder", variable)]
+    DuplicateBinderVariable { variable: String, span: Span },
+
     #[error("Alias cycle detected: {:?}", sorts)]
     AliasCycle { sorts: Vec<String>, span: Span },
 
@@ -150,6 +190,7 @@ impl WellTypedError {
             | WellTypedError::EmptySort { span, .. }
             | WellTypedError::ProductSortOutsideFunctionDomain { span, .. }
             | WellTypedError::DuplicateEquationVariable { span, .. }
+            | WellTypedError::DuplicateBinderVariable { span, .. }
             | WellTypedError::AliasCycle { span, .. }
             | WellTypedError::RecursiveAliasThroughFunctionSort { span, .. }
             | WellTypedError::DuplicateSortDeclaration { span, .. }
@@ -217,6 +258,7 @@ pub(crate) fn is_supported_binder_sort(sort: &SortExpression) -> bool {
 
 #[cfg(test)]
 mod tests {
+    use crate::test_utility::typecheck_err;
     use merc_syntax::UntypedDataSpecification;
 
     use crate::DataSpecification;
@@ -321,13 +363,6 @@ mod tests {
         ] {
             DataSpecification::from_untyped(UntypedDataSpecification::parse(text).unwrap())
                 .unwrap_or_else(|err| panic!("expected {text} to typecheck, got {err}"));
-        }
-    }
-
-    fn typecheck_err(text: &str) -> WellTypedError {
-        match DataSpecification::from_untyped(UntypedDataSpecification::parse(text).unwrap()) {
-            Err(err) => err,
-            Ok(_) => panic!("expected {text} to be rejected"),
         }
     }
 }

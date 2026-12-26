@@ -1,3 +1,5 @@
+use std::sync::LazyLock;
+
 use rand::Rng;
 use rand::RngExt;
 use rand::seq::IndexedRandom;
@@ -14,18 +16,11 @@ use crate::IdDecl;
 use crate::Sort;
 use crate::SortExpression;
 use crate::SortExpressionKind;
-use crate::function_names::ABS;
-use crate::function_names::BAG_TO_SET;
-use crate::function_names::COUNT;
-use crate::function_names::EXP;
-use crate::function_names::FLOOR;
-use crate::function_names::MAX;
-use crate::function_names::MIN;
-use crate::function_names::PRED;
-use crate::function_names::ROUND;
-use crate::function_names::SET_TO_BAG;
-use crate::function_names::SQRT;
-use crate::function_names::SUCC;
+use crate::StandardFunction;
+use crate::UntypedDataSpecification;
+use crate::spec;
+
+use super::random_data_expression::push_factors;
 
 /// The shape of the expressions that [random_standard_expression] generates.
 #[derive(Clone, Copy, Debug)]
@@ -41,11 +36,14 @@ pub struct StandardExpressionConfig {
 /// whose free variables are in `variables`. The sort is `Bool`, `Pos`, `Nat`, `Int` or `Real`, or
 /// one of the sets and bags of natural numbers `FSet(Nat)`, `FBag(Nat)`, `Set(Nat)` and `Bag(Nat)`.
 ///
+/// The operations and their overloads are those that the bundled specifications in [spec](crate::spec)
+/// declare, except for those on lists and the partial functions, such as `Int2Nat`.
+///
 /// # Postconditions
 ///
 /// - The expression type checks at `sort` in the scope of `variables`, for a specification that
 ///   does not declare a function with the name of a standard one.
-/// - A divisor is positive.
+/// - A divisor is positive, and an exponent is a constant of at most three.
 /// - Finite sets and bags have constant elements, and at most two of them.
 ///
 /// # Panics
@@ -83,11 +81,127 @@ enum Kind {
 const BOOL: Kind = Kind::Simple(Sort::Bool);
 const POS: Kind = Kind::Simple(Sort::Pos);
 const NAT: Kind = Kind::Simple(Sort::Nat);
-const INT: Kind = Kind::Simple(Sort::Int);
-const REAL: Kind = Kind::Simple(Sort::Real);
-const FSET: Kind = Kind::Container(ComplexSort::FSet);
 const SET: Kind = Kind::Container(ComplexSort::Set);
 const BAG: Kind = Kind::Container(ComplexSort::Bag);
+
+/// The basic sorts, over which the operations of every sort are instantiated.
+const BASIC_KINDS: [Kind; 5] = [BOOL, POS, NAT, Kind::Simple(Sort::Int), Kind::Simple(Sort::Real)];
+
+/// The functions that are not defined for all of their arguments.
+const PARTIAL: [StandardFunction; 7] = [
+    StandardFunction::IntToNat,
+    StandardFunction::IntToPos,
+    StandardFunction::NatToPos,
+    StandardFunction::Pick,
+    StandardFunction::RealToInt,
+    StandardFunction::RealToNat,
+    StandardFunction::RealToPos,
+];
+
+/// The operator or function that an [Operation] applies.
+#[derive(Clone)]
+enum Symbol {
+    Unary(DataExprUnaryOp),
+    Binary(DataExprBinaryOp),
+    Function(StandardFunction),
+}
+
+/// The sort of an argument or of the result of an [Operation].
+#[derive(Clone, Copy, PartialEq)]
+enum OperandSort {
+    Kind(Kind),
+    /// The type variable of an operation that every sort has, such as `==`.
+    Variable,
+}
+
+impl OperandSort {
+    /// The sort for the given instance of the type variable.
+    fn instantiate(self, variable: Kind) -> Kind {
+        match self {
+            OperandSort::Kind(kind) => kind,
+            OperandSort::Variable => variable,
+        }
+    }
+}
+
+/// An overload of an operator or function.
+struct Operation {
+    symbol: Symbol,
+    arguments: Vec<OperandSort>,
+    result: OperandSort,
+}
+
+/// The operations that the bundled specifications declare over the sorts of [Kind], without the
+/// [PARTIAL] functions.
+static OPERATIONS: LazyLock<Vec<Operation>> = LazyLock::new(|| {
+    let element = OperandSort::Kind(NAT);
+    [
+        (spec::BOOL, OperandSort::Variable),
+        (spec::POS, OperandSort::Variable),
+        (spec::NAT, OperandSort::Variable),
+        (spec::INT, OperandSort::Variable),
+        (spec::REAL, OperandSort::Variable),
+        (spec::COMPARISON, OperandSort::Variable),
+        (spec::FSET, element),
+        (spec::FBAG, element),
+        (spec::SET, element),
+        (spec::BAG, element),
+    ]
+    .into_iter()
+    .flat_map(|(text, variable)| declared_operations(text, variable))
+    .collect()
+});
+
+/// The operations that the specification `text` declares, in which `variable` replaces the type
+/// variable.
+fn declared_operations(text: &str, variable: OperandSort) -> Vec<Operation> {
+    let spec = UntypedDataSpecification::parse(text).expect("the bundled specifications parse");
+    let operand_sort = |sort: &SortExpression| match &sort.node {
+        SortExpressionKind::Simple(simple) => Some(OperandSort::Kind(Kind::Simple(*simple))),
+        SortExpressionKind::Complex(container, _) => Some(OperandSort::Kind(Kind::Container(*container))),
+        SortExpressionKind::Reference(name) => spec
+            .type_var_declarations
+            .iter()
+            .any(|declaration| declaration.identifier == *name)
+            .then_some(variable),
+        _ => None,
+    };
+
+    let mut operations = Vec::new();
+    for declaration in &spec.map_declarations {
+        let SortExpressionKind::Function { domain, range } = &declaration.sort.node else {
+            continue;
+        };
+        let mut factors = Vec::new();
+        push_factors(domain, &mut factors);
+        // The internal functions, whose names start with `@`, have no symbol.
+        if let Some(symbol) = symbol(&declaration.identifier.node, factors.len())
+            && let Some(arguments) = factors.into_iter().map(operand_sort).collect()
+            && let Some(result) = operand_sort(range)
+        {
+            operations.push(Operation {
+                symbol,
+                arguments,
+                result,
+            });
+        }
+    }
+    operations
+}
+
+/// The operator or total function called `name` with the given number of arguments, if there is one.
+fn symbol(name: &str, arity: usize) -> Option<Symbol> {
+    let unary = DataExprUnaryOp::ALL.iter().find(|op| op.to_string() == name);
+    let binary = DataExprBinaryOp::ALL.iter().find(|op| op.to_string() == name);
+    match (arity, unary, binary) {
+        (1, Some(op), _) => Some(Symbol::Unary(op.clone())),
+        (2, _, Some(op)) => Some(Symbol::Binary(op.clone())),
+        _ => StandardFunction::ALL
+            .iter()
+            .find(|function| function.name() == name && !PARTIAL.contains(function))
+            .map(|function| Symbol::Function(*function)),
+    }
+}
 
 struct Generator<'a> {
     config: &'a StandardExpressionConfig,
@@ -101,102 +215,65 @@ impl Generator<'_> {
         if depth == 0 {
             return self.leaf(rng, kind);
         }
-        let choice = rng.random_range(0..12u32);
-        match kind {
-            Kind::Simple(Sort::Bool) => match choice {
-                0 => self.unary(rng, DataExprUnaryOp::Negation, kind, kind, depth),
-                1 => self.binary(rng, DataExprBinaryOp::Conj, kind, [BOOL, BOOL], depth),
-                2 => self.binary(rng, DataExprBinaryOp::Disj, kind, [BOOL, BOOL], depth),
-                3 => self.binary(rng, DataExprBinaryOp::LessThan, kind, [NAT, NAT], depth),
-                4 => self.binary(rng, DataExprBinaryOp::LessEqual, kind, [INT, INT], depth),
-                5 => self.binary(rng, DataExprBinaryOp::LessThan, kind, [REAL, REAL], depth),
-                6 => self.binary(rng, DataExprBinaryOp::Equal, kind, [POS, POS], depth),
-                7 => self.binary(rng, DataExprBinaryOp::In, kind, [NAT, SET], depth),
-                8 => self.binary(rng, DataExprBinaryOp::In, kind, [NAT, FSET], depth),
-                9 => self.binary(rng, DataExprBinaryOp::In, kind, [NAT, BAG], depth),
-                _ => self.leaf(rng, kind),
-            },
-            Kind::Simple(Sort::Pos) => match choice {
-                0 => self.binary(rng, DataExprBinaryOp::Add, kind, [POS, POS], depth),
-                1 => self.binary(rng, DataExprBinaryOp::Multiply, kind, [POS, POS], depth),
-                2 => self.call(rng, MAX, kind, &[POS, POS], depth),
-                3 => self.call(rng, MIN, kind, &[POS, POS], depth),
-                4 => self.call(rng, SUCC, kind, &[NAT], depth),
-                5 => DataExpr::if_then_else(
-                    self.operand(rng, kind, BOOL, depth),
-                    self.operand(rng, kind, POS, depth),
-                    self.operand(rng, kind, POS, depth),
-                ),
-                6 => self.binary(rng, DataExprBinaryOp::Add, kind, [POS, NAT], depth),
-                _ => self.leaf(rng, kind),
-            },
-            Kind::Simple(Sort::Nat) => match choice {
-                0 => self.binary(rng, DataExprBinaryOp::Add, kind, [NAT, NAT], depth),
-                1 => self.binary(rng, DataExprBinaryOp::Multiply, kind, [NAT, NAT], depth),
-                2 => self.binary(rng, DataExprBinaryOp::IntDiv, kind, [NAT, POS], depth),
-                3 => self.binary(rng, DataExprBinaryOp::Mod, kind, [NAT, POS], depth),
-                4 => self.call(rng, MAX, kind, &[NAT, NAT], depth),
-                5 => self.call(rng, PRED, kind, &[POS], depth),
-                6 => self.power(rng, kind, depth),
-                7 => self.call(rng, ABS, kind, &[INT], depth),
-                8 if self.config.large_numbers => self.call(rng, SQRT, kind, &[NAT], depth),
-                8 => self.call(rng, MIN, kind, &[NAT, NAT], depth),
-                9 => self.call(rng, COUNT, kind, &[NAT, BAG], depth),
-                10 => self.unary(rng, DataExprUnaryOp::Size, kind, FSET, depth),
-                _ => self.leaf(rng, kind),
-            },
-            Kind::Simple(Sort::Int) => match choice {
-                0 => self.binary(rng, DataExprBinaryOp::Add, kind, [INT, INT], depth),
-                1 => self.binary(rng, DataExprBinaryOp::Subtract, kind, [INT, INT], depth),
-                2 => self.binary(rng, DataExprBinaryOp::Multiply, kind, [INT, INT], depth),
-                3 => self.binary(rng, DataExprBinaryOp::IntDiv, kind, [INT, POS], depth),
-                4 => self.binary(rng, DataExprBinaryOp::Mod, kind, [INT, POS], depth),
-                5 => self.unary(rng, DataExprUnaryOp::Minus, kind, NAT, depth),
-                6 => self.binary(rng, DataExprBinaryOp::Subtract, kind, [NAT, NAT], depth),
-                7 => self.call(rng, PRED, kind, &[INT], depth),
-                8 => self.call(rng, FLOOR, kind, &[REAL], depth),
-                9 => self.call(rng, ROUND, kind, &[REAL], depth),
-                10 => self.power(rng, kind, depth),
-                _ => self.leaf(rng, kind),
-            },
-            Kind::Simple(Sort::Real) => match choice {
-                0 => self.binary(rng, DataExprBinaryOp::Add, kind, [REAL, REAL], depth),
-                1 => self.binary(rng, DataExprBinaryOp::Subtract, kind, [REAL, REAL], depth),
-                2 => self.binary(rng, DataExprBinaryOp::Multiply, kind, [REAL, REAL], depth),
-                3 => self.binary(rng, DataExprBinaryOp::Div, kind, [REAL, POS], depth),
-                4 => self.unary(rng, DataExprUnaryOp::Minus, kind, REAL, depth),
-                5 => self.call(rng, ABS, kind, &[REAL], depth),
-                6 => self.call(rng, MAX, kind, &[REAL, REAL], depth),
-                7 => self.binary(rng, DataExprBinaryOp::Div, kind, [INT, POS], depth),
-                _ => self.leaf(rng, kind),
-            },
-            Kind::Container(ComplexSort::FSet | ComplexSort::FBag) => {
-                let op = match choice {
-                    0..=2 => DataExprBinaryOp::Add,
-                    3..=4 => DataExprBinaryOp::Multiply,
-                    5..=6 if kind == FSET => DataExprBinaryOp::Subtract,
-                    _ => return self.leaf(rng, kind),
-                };
-                DataExpr::binary(op, self.leaf(rng, kind), self.leaf(rng, kind))
+        let is_infinite_container = kind == SET || kind == BAG;
+        if is_infinite_container && rng.random_bool(0.2) {
+            return self.comprehension(rng, if kind == SET { BOOL } else { NAT }, depth);
+        }
+        if rng.random_bool(0.25) {
+            return self.leaf(rng, kind);
+        }
+
+        let operations: Vec<&Operation> = OPERATIONS
+            .iter()
+            .filter(|operation| self.is_applicable(operation, kind))
+            .collect();
+        let operation = operations.choose(rng).expect("every sort has an operation");
+        self.apply(rng, operation, kind, depth)
+    }
+
+    /// Whether `operation` can be the head of an expression of sort `kind`.
+    fn is_applicable(&self, operation: &Operation, kind: Kind) -> bool {
+        if matches!(operation.symbol, Symbol::Function(StandardFunction::Sqrt)) && !self.config.large_numbers {
+            return false;
+        }
+        match operation.result {
+            OperandSort::Kind(result) => result == kind,
+            OperandSort::Variable => BASIC_KINDS.contains(&kind),
+        }
+    }
+
+    /// An application of `operation` with a result of sort `kind` to random operands.
+    fn apply<R: Rng>(&self, rng: &mut R, operation: &Operation, kind: Kind, depth: usize) -> DataExpr {
+        let variable = match operation.result {
+            OperandSort::Variable => kind,
+            OperandSort::Kind(_) => *BASIC_KINDS.choose(rng).expect("not empty"),
+        };
+        let mut arguments: Vec<DataExpr> = Vec::with_capacity(operation.arguments.len());
+        for (index, sort) in operation.arguments.iter().enumerate() {
+            arguments.push(match &operation.symbol {
+                Symbol::Function(StandardFunction::Exp) if index == 1 => DataExpr::number(rng.random_range(0..=3u32)),
+                // A positive number can be used wherever a divisor is expected.
+                Symbol::Binary(DataExprBinaryOp::Div | DataExprBinaryOp::IntDiv | DataExprBinaryOp::Mod)
+                    if index == 1 =>
+                {
+                    self.operand(rng, kind, POS, depth)
+                }
+                _ => self.operand(rng, kind, sort.instantiate(variable), depth),
+            });
+        }
+
+        let mut pop = || {
+            arguments
+                .pop()
+                .expect("the arity of the operation determines its symbol")
+        };
+        match &operation.symbol {
+            Symbol::Unary(op) => DataExpr::unary(op.clone(), pop()),
+            Symbol::Binary(op) => {
+                let rhs = pop();
+                DataExpr::binary(op.clone(), pop(), rhs)
             }
-            Kind::Container(ComplexSort::Set) => match choice {
-                0 => self.comprehension(rng, BOOL, depth),
-                1 => self.unary(rng, DataExprUnaryOp::Negation, kind, SET, depth),
-                2 => self.binary(rng, DataExprBinaryOp::Add, kind, [SET, SET], depth),
-                3 => self.binary(rng, DataExprBinaryOp::Multiply, kind, [SET, SET], depth),
-                4 => self.binary(rng, DataExprBinaryOp::Subtract, kind, [SET, SET], depth),
-                5 => self.call(rng, BAG_TO_SET, kind, &[BAG], depth),
-                _ => self.leaf(rng, kind),
-            },
-            Kind::Container(ComplexSort::Bag) => match choice {
-                0 => self.comprehension(rng, NAT, depth),
-                1 => self.binary(rng, DataExprBinaryOp::Add, kind, [BAG, BAG], depth),
-                2 => self.binary(rng, DataExprBinaryOp::Multiply, kind, [BAG, BAG], depth),
-                3 => self.binary(rng, DataExprBinaryOp::Subtract, kind, [BAG, BAG], depth),
-                4 => self.call(rng, SET_TO_BAG, kind, &[SET], depth),
-                _ => self.leaf(rng, kind),
-            },
-            Kind::Container(ComplexSort::List) => unreachable!("lists are not generated"),
+            Symbol::Function(function) => DataExpr::standard(*function, arguments),
         }
     }
 
@@ -205,10 +282,12 @@ impl Generator<'_> {
     ///
     /// The time to type check an operation on containers is exponential in the number of elements
     /// of its operands and of overloaded names around it, so its operands are literals, and it only
-    /// occurs directly below the root.
+    /// occurs directly below the root. The operands of an operation on finite sets and bags are
+    /// literals as well.
     fn operand<R: Rng>(&self, rng: &mut R, result: Kind, kind: Kind, depth: usize) -> DataExpr {
         let is_container = |kind: Kind| kind == SET || kind == BAG;
         let depth = match (is_container(result), is_container(kind)) {
+            _ if matches!(result, Kind::Container(ComplexSort::FSet | ComplexSort::FBag)) => 0,
             (true, true) => 0,
             (true, false) => (depth - 1).min(1),
             (false, true) if depth < self.config.depth => 0,
@@ -216,39 +295,6 @@ impl Generator<'_> {
             (false, false) => depth - 1,
         };
         self.expression(rng, kind, depth)
-    }
-
-    /// `op e` with a result of sort `result`, for a random operand of sort `kind`.
-    fn unary<R: Rng>(&self, rng: &mut R, op: DataExprUnaryOp, result: Kind, kind: Kind, depth: usize) -> DataExpr {
-        DataExpr::unary(op, self.operand(rng, result, kind, depth))
-    }
-
-    /// `lhs op rhs` with a result of sort `result`, for random operands of the given sorts.
-    fn binary<R: Rng>(
-        &self,
-        rng: &mut R,
-        op: DataExprBinaryOp,
-        result: Kind,
-        [lhs, rhs]: [Kind; 2],
-        depth: usize,
-    ) -> DataExpr {
-        let lhs = self.operand(rng, result, lhs, depth);
-        DataExpr::binary(op, lhs, self.operand(rng, result, rhs, depth))
-    }
-
-    /// `name(e1, ..., ek)` with a result of sort `result`, for random arguments of the given sorts.
-    fn call<R: Rng>(&self, rng: &mut R, name: &str, result: Kind, arguments: &[Kind], depth: usize) -> DataExpr {
-        let arguments = arguments
-            .iter()
-            .map(|argument| self.operand(rng, result, *argument, depth))
-            .collect();
-        DataExpr::call(name, arguments)
-    }
-
-    /// `exp(e, c)` of sort `kind`, for a small constant `c`.
-    fn power<R: Rng>(&self, rng: &mut R, kind: Kind, depth: usize) -> DataExpr {
-        let base = self.operand(rng, kind, kind, depth);
-        DataExpr::call(EXP, vec![base, DataExpr::number(rng.random_range(0..=3u32))])
     }
 
     /// `{ y: Nat | body }` for a random body of sort `kind`: a set for `Bool` and a bag for `Nat`.
@@ -269,7 +315,7 @@ impl Generator<'_> {
             variables,
         };
         DataExprKind::SetBagComp {
-            variable,
+            variable: Box::new(variable),
             predicate: Box::new(body.expression(rng, kind, (depth - 1).min(1))),
         }
         .into()

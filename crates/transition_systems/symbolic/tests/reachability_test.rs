@@ -102,7 +102,7 @@ fn test_lpsreach_random_reachability() {
     let sym_path = temp.path().join("spec.sym");
 
     random_test(10, |rng| {
-        let spec = random_lps(rng, 4, 2, 0.4);
+        let spec = random_lps(rng, &["p", "q", "r"], 5);
         std::fs::write(&spec_path, spec.to_string()).expect("Failed to write random LPS spec");
 
         let status =

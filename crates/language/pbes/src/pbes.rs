@@ -8,6 +8,7 @@ use merc_data::DataVariable;
 use merc_data::Mcrl2DataSpecification;
 use merc_data::SortNormaliser;
 use merc_data::collect_variables;
+use merc_lowering::PrettyDataSpecification;
 use merc_utilities::MercError;
 use merc_utilities::TermTraverse;
 
@@ -191,8 +192,15 @@ impl fmt::Display for PbesEquation {
 }
 
 impl fmt::Display for Pbes {
+    /// Writes the PBES as specification text: the user defined part of its data specification
+    /// as by [PrettyDataSpecification], and its formulas as by the [Display](fmt::Display) of
+    /// [PbesExpression].
+    ///
+    /// # Panics
+    ///
+    /// On the data expressions and sorts that cannot be raised.
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        write!(f, "{:?}", self.data_specification.user_defined())?;
+        write!(f, "{}", PrettyDataSpecification(&self.data_specification))?;
         if !self.global_variables.is_empty() {
             write!(f, "glob ")?;
             fmt_variables(f, &self.global_variables)?;

@@ -1,7 +1,8 @@
 use merc_aterm::Protected;
 use merc_data::DataExpressionRef;
 
-use crate::rewrite_machine::TermStackId;
+use crate::higher_order::Bindings;
+use crate::strategies::TermStackId;
 use crate::subject::subterm;
 use crate::utilities::DataPosition;
 
@@ -21,7 +22,8 @@ pub(crate) struct Closure {
 /// be evaluated: the arguments of the matched term. Only a right-hand side with hooks has one.
 ///
 /// An argument is a term, either a normal form or a subterm that is not rewritten yet, or a
-/// [Closure] when it is a part of an earlier right-hand side that has not been evaluated.
+/// [Closure] when it is a part of an earlier right-hand side that has not been evaluated. A subterm
+/// that is not rewritten yet comes with its [Bindings].
 ///
 /// For example, take `f(b, x) = if(b, g(x), 0)` and `if(true, x, y) = x`, with `if` lazy in its
 /// branches. The term stacks `T1` and `T2` of the right-hand side of `f` build `g(x)` and `0`, and
@@ -54,8 +56,27 @@ struct Entry {
     references: u32,
     start: usize,
     arity: usize,
-    /// The closures of the arguments that are one.
-    closures: Vec<Option<Closure>>,
+    /// What rewriting each argument takes. It is empty, to avoid the allocation, when that is
+    /// `Suspended::Term(Bindings::Input)` for every argument that is not a normal form.
+    suspended: Vec<Suspended>,
+}
+
+/// An argument of an environment that is not rewritten yet.
+#[derive(Clone, Copy, Debug)]
+pub(crate) enum Suspended {
+    /// The argument is a term, whose free variables stand for what the bindings say.
+    Term(Bindings),
+    Closure(Closure),
+}
+
+impl Entry {
+    /// See [Environments::suspended].
+    fn suspended(&self, index: usize) -> Suspended {
+        self.suspended
+            .get(index)
+            .copied()
+            .unwrap_or(Suspended::Term(Bindings::Input))
+    }
 }
 
 impl Environments {
@@ -73,39 +94,41 @@ impl Environments {
             }
         };
 
-        let mut closures: Vec<Option<Closure>> = Vec::new();
+        let mut suspended: Vec<Suspended> = Vec::new();
         let entries = &mut self.entries;
         self.arguments.write(|write| {
             for index in 0..arity {
-                let closure = match arguments(index) {
-                    Argument::Term(term) => {
+                let argument = match arguments(index) {
+                    Argument::Term(term, bindings) => {
                         // Safety: term is stored in the container on the same line.
                         write[start + index] = Some(unsafe { write.protect(&term) }.into());
-                        continue;
+                        Suspended::Term(bindings)
                     }
-                    Argument::Closure(closure) => closure,
+                    Argument::Closure(closure) => Suspended::Closure(closure),
                     Argument::Forward(env, argument) => {
                         let entry = &entries[env.0 as usize];
-                        match entry.closures.get(argument).copied().flatten() {
-                            Some(closure) => closure,
-                            None => {
-                                let term = write[entry.start + argument]
-                                    .as_ref()
-                                    .expect("an argument without a closure is a term");
-                                // Safety: term is stored in the container on the next line.
-                                let term = unsafe { write.protect(term) };
-                                write[start + index] = Some(term.into());
-                                continue;
-                            }
+                        let forwarded = entry.suspended(argument);
+                        if let Suspended::Term(_) = forwarded {
+                            let term = write[entry.start + argument]
+                                .as_ref()
+                                .expect("an argument without a closure is a term");
+                            // Safety: term is stored in the container on the next line.
+                            let term = unsafe { write.protect(term) };
+                            write[start + index] = Some(term.into());
                         }
+                        forwarded
                     }
                 };
 
-                entries[closure.env.0 as usize].references += 1;
-                if closures.is_empty() {
-                    closures.resize(arity, None);
+                match argument {
+                    Suspended::Term(Bindings::Input) => continue,
+                    Suspended::Term(_) => {}
+                    Suspended::Closure(closure) => entries[closure.env.0 as usize].references += 1,
                 }
-                closures[index] = Some(closure);
+                if suspended.is_empty() {
+                    suspended.resize(arity, Suspended::Term(Bindings::Input));
+                }
+                suspended[index] = argument;
             }
         });
 
@@ -113,7 +136,7 @@ impl Environments {
             references: 1,
             start,
             arity,
-            closures,
+            suspended,
         };
         match self.free.pop() {
             Some(id) => {
@@ -145,7 +168,10 @@ impl Environments {
                 continue;
             }
 
-            pending.extend(entry.closures.drain(..).flatten().map(|closure| closure.env));
+            pending.extend(entry.suspended.drain(..).filter_map(|argument| match argument {
+                Suspended::Closure(closure) => Some(closure.env),
+                Suspended::Term(_) => None,
+            }));
             let (start, arity) = (entry.start, entry.arity);
             self.arguments.write(|write| write[start..start + arity].fill(None));
             if self.free_arguments.len() <= arity {
@@ -156,9 +182,9 @@ impl Environments {
         }
     }
 
-    /// Returns the closure of argument `index` of `env`, if it is one.
-    pub fn closure(&self, env: EnvId, index: usize) -> Option<Closure> {
-        self.entries[env.0 as usize].closures.get(index).copied().flatten()
+    /// Returns what rewriting argument `index` of `env`, which is not a normal form, takes.
+    pub fn suspended(&self, env: EnvId, index: usize) -> Suspended {
+        self.entries[env.0 as usize].suspended(index)
     }
 
     /// Calls `f` with argument `index` of `env`, which must be a term.
@@ -185,7 +211,8 @@ impl Environments {
 
 /// What an argument of an environment stands for, see [Environments::create].
 pub(crate) enum Argument<'a> {
-    Term(DataExpressionRef<'a>),
+    /// A term, whose free variables stand for what the bindings say if it is not a normal form.
+    Term(DataExpressionRef<'a>, Bindings),
     /// A closure, to which the environment adds a reference.
     Closure(Closure),
     /// The same value as the given argument of another environment.

@@ -26,6 +26,12 @@ use merc_lts::read_lts;
 use merc_lts::read_mcrl2_aut;
 use merc_lts::write_lts;
 use merc_lts::write_mcrl2_aut;
+use merc_native_lps::EXPLICIT_LPS_PREPROCESSING as NATIVE_LPS_PREPROCESSING;
+use merc_native_lps::InnerDataRewriter;
+use merc_native_lps::LinearProcessSpecification as NativeLps;
+use merc_native_lps::LpsMultiActionLabel;
+use merc_native_lps::RewriterKind;
+use merc_native_lps::explore_lps_explicit as explore_native_lps_explicit;
 use merc_reduction::Equivalence;
 use merc_reduction::compare_lts;
 use merc_syntax::random_lps;
@@ -37,11 +43,17 @@ use merc_lps::convert_data_specification;
 use merc_lps::explore_lps_explicit;
 use merc_lps::explore_lps_explicit_parallel;
 
-/// Reads the LPS at `lps_path` and preprocesses it exactly as the `merc-lps`
+/// Reads the LPS at `lps_path`, a `.lps` file or the text of an LPS, and preprocesses it exactly as the `merc-lps`
 /// tool does, since the explorers themselves take the LPS as given. Each
 /// exploration consumes its own LPS, so this is called once per exploration.
 fn read_preprocessed_lps(lps_path: &Path) -> LinearProcessSpecification {
-    let lps = read_lps(lps_path.to_str().unwrap()).expect("Failed to read LPS");
+    let filename = lps_path.to_str().unwrap();
+    let lps = if lps_path.extension().is_some_and(|extension| extension == "lps") {
+        read_lps(filename)
+    } else {
+        read_lps_text(filename)
+    }
+    .expect("Failed to read LPS");
     preprocess(&lps, EXPLICIT_LPS_PREPROCESSING).expect("Failed to preprocess LPS")
 }
 
@@ -289,7 +301,7 @@ fn test_mcrl2_explore_dining3_local_cache() {
 /// [`explore_lps_explicit`], and asserts strong bisimilarity against `lps2lts`.
 ///
 /// Random specs are written to a temp file and converted with `txt2lps` (no
-/// linearisation step required for the FSM-shaped output of [`random_lps`]).
+/// linearisation step required for the output of [`random_lps`]).
 fn compare_random_lps_with_lps2lts(strategy: CachingStrategy) {
     let Ok(mcrl2_path) = std::env::var("MCRL2_PATH") else {
         println!("Skipping test: MCRL2_PATH not set");
@@ -305,7 +317,7 @@ fn compare_random_lps_with_lps2lts(strategy: CachingStrategy) {
     let aut_path = temp_dir.path().join("reference.aut");
 
     random_test(20, |rng| {
-        let spec = random_lps(rng, 5, 3, 0.4);
+        let spec = random_lps(rng, &["p", "q", "r"], 6);
         std::fs::write(&spec_path, spec.to_string()).expect("Failed to write random LPS spec");
 
         let status =
@@ -469,27 +481,14 @@ fn test_mcrl2_explore_parallel_dining3() {
 /// and sequential exploration agree on each.
 #[test]
 #[cfg_attr(miri, ignore)]
-fn test_mcrl2_explore_parallel_random_lps() {
-    let Ok(mcrl2_path) = std::env::var("MCRL2_PATH") else {
-        println!("Skipping test: MCRL2_PATH not set");
-        return;
-    };
-
-    let txt2lps = Path::new(&mcrl2_path).join("txt2lps");
-
+fn test_explore_parallel_random_lps() {
     let temp_dir = temp_dir("test_explore_random_lps_parallel").unwrap();
     let spec_path = temp_dir.path().join("spec.mcrl2");
-    let lps_path = temp_dir.path().join("spec.lps");
 
     random_test(20, |rng| {
-        let spec = random_lps(rng, 5, 3, 0.4);
+        let spec = random_lps(rng, &["p", "q", "r"], 6);
         std::fs::write(&spec_path, spec.to_string()).expect("Failed to write random LPS spec");
-
-        let status =
-            traced_command(Command::new(&txt2lps).arg(&spec_path).arg(&lps_path)).expect("Failed to execute txt2lps");
-        assert!(status.success(), "txt2lps failed with status: {status}");
-
-        assert_parallel_matches_sequential(&lps_path);
+        assert_parallel_matches_sequential(&spec_path);
     });
 }
 
@@ -503,6 +502,87 @@ fn test_mcrl2_random_lps() {
 #[cfg_attr(miri, ignore)]
 fn test_mcrl2_random_lps_local_cache() {
     compare_random_lps_with_lps2lts(CachingStrategy::Local);
+}
+
+/// Asserts that `text` denotes the same behaviour when merc lowers and explores it as when mCRL2
+/// parses and explores it. The transitions are labelled by multi-actions, whose order is irrelevant.
+fn assert_native_lps_matches_mcrl2(text: &str) {
+    let directory = temp_dir("test_native_lps").unwrap();
+    let path = directory.path().join("spec.mcrl2");
+    std::fs::write(&path, text).unwrap();
+
+    let lps = read_preprocessed_lps(&path);
+    let rewriter =
+        DataRewriter::new(&lps.data_specification(), RewriteStrategy::default()).expect("the rewriter should be built");
+    let mut builder: LtsBuilderMem<Mcrl2MultiActionLabel> = LtsBuilderMem::new(Vec::new(), Vec::new());
+    let expected = explore_lps_explicit(
+        &mut builder,
+        lps,
+        rewriter,
+        CachingStrategy::None,
+        ExplorationStrategy::Dfs,
+        false,
+        &Timing::new(),
+    )
+    .expect("mCRL2 explores the LPS");
+
+    let lps = NativeLps::from_text(text).unwrap_or_else(|error| panic!("{error} in\n{text}"));
+    let rewriter =
+        InnerDataRewriter::new(RewriterKind::default(), &lps.data_specification).expect("the rewriter should be built");
+    let mut builder: LtsBuilderMem<LpsMultiActionLabel> = LtsBuilderMem::new(Vec::new(), Vec::new());
+    let actual = explore_native_lps_explicit(
+        &mut builder,
+        &lps,
+        &rewriter,
+        NATIVE_LPS_PREPROCESSING,
+        CachingStrategy::None,
+        ExplorationStrategy::Dfs,
+        false,
+        &Timing::new(),
+    )
+    .expect("merc explores the LPS");
+
+    let parse = |label: String| LtsMultiAction::<SimpleAction>::from_string(&label);
+    let (bisimilar, _) = compare_lts(
+        Equivalence::StrongBisim,
+        expected.relabel(|label| parse(label.to_string())).unwrap(),
+        actual.relabel(|label| parse(label.to_string())).unwrap(),
+        false,
+        false,
+        &Timing::new(),
+    );
+    assert!(bisimilar, "merc and mCRL2 disagree on\n{text}");
+}
+
+/// The lowering agrees with mCRL2 on assignments, overloaded actions, widened numbers, structured
+/// sorts, multi-actions and global variables.
+#[test]
+#[cfg_attr(miri, ignore)]
+fn test_lps_from_text_agrees_with_mcrl2() {
+    assert_native_lps_matches_mcrl2(
+        "sort D = struct d1 | d2(value: Nat);
+         act a: Nat; a: D; b: D # Bool; c;
+         glob g: Nat;
+         proc P(n: Nat, d: D, l: List(Nat)) =
+             sum e: Bool . (n < 3) -> a(n) | b(d, e) . P(n = if(e, n + 1, 0))
+           + (n == 3) -> a(d) . P(0, d2(n), [1, n])
+           + sum n: Nat . (n in l) -> a(n) . P(d = d1)
+           + (n == 2) -> tau . P(l = [])
+           + (d == d2(3)) -> c . P()
+           + (n == 1) -> delta;
+         init P(l = [], d = d1, n = 0);",
+    );
+}
+
+/// As [test_lps_from_text_agrees_with_mcrl2], for random LPSs.
+#[test]
+#[cfg_attr(miri, ignore)]
+fn test_random_lps_from_text_agrees_with_mcrl2() {
+    let iterations = if cfg!(debug_assertions) { 10 } else { 100 };
+    random_test(iterations, |rng| {
+        let spec = random_lps(rng, &["p", "q", "r"], 5);
+        assert_native_lps_matches_mcrl2(&spec.to_string());
+    });
 }
 
 /// In `P(d: Bool) = sum d: Bool . d -> a(d) . P(!d)` the summation variable shadows the parameter,

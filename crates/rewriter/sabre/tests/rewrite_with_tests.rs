@@ -7,14 +7,12 @@ use ahash::HashMapExt;
 use merc_data::DataExpression;
 use merc_data::DataVariable;
 use merc_data::collect_variables;
-use merc_sabre::Condition;
 use merc_sabre::InnerRewriter;
 use merc_sabre::InnermostRewriter;
 use merc_sabre::NaiveRewriter;
 use merc_sabre::RewriteSpecification;
 use merc_sabre::Rule;
 use merc_sabre::SabreRewriter;
-use merc_sabre::test_utility::create_rewrite_rule;
 use merc_sabre::utilities::EmptySubstitution;
 use merc_sabre::utilities::RewriteSubstitution;
 use merc_sabre::utilities::Shadowed;
@@ -73,8 +71,8 @@ fn assert_all_engines(
 /// argument, so it may hold a free variable.
 fn plus_spec() -> RewriteSpecification {
     RewriteSpecification::new(vec![
-        create_rewrite_rule("plus(x, zero)", "x", &["x", "y"]).unwrap(),
-        create_rewrite_rule("plus(x, s(y))", "s(plus(x, y))", &["x", "y"]).unwrap(),
+        Rule::from_string("plus(x, zero)", "x", &["x", "y"]).unwrap(),
+        Rule::from_string("plus(x, s(y))", "s(plus(x, y))", &["x", "y"]).unwrap(),
     ])
 }
 
@@ -189,8 +187,8 @@ fn test_plain_rewrite_leaves_open_terms_alone() {
 #[cfg_attr(miri, ignore)] // Test is too slow under miri
 fn test_substituted_value_is_not_rewritten() {
     let spec = RewriteSpecification::new(vec![
-        create_rewrite_rule("f(x)", "g(x)", &["x"]).unwrap(),
-        create_rewrite_rule("a", "b", &[]).unwrap(),
+        Rule::from_string("f(x)", "g(x)", &["x"]).unwrap(),
+        Rule::from_string("a", "b", &[]).unwrap(),
     ]);
 
     let rewriter = InnermostRewriter::new(&spec);
@@ -210,7 +208,7 @@ fn test_substituted_value_is_not_rewritten() {
 #[test]
 #[cfg_attr(miri, ignore)] // Test is too slow under miri
 fn test_nonlinear_pattern_with_substituted_variable() {
-    let spec = RewriteSpecification::new(vec![create_rewrite_rule("eq(x, x)", "t", &["x"]).unwrap()]);
+    let spec = RewriteSpecification::new(vec![Rule::from_string("eq(x, x)", "t", &["x"]).unwrap()]);
 
     assert_all_engines(
         &spec,
@@ -232,11 +230,9 @@ fn test_nonlinear_pattern_with_substituted_variable() {
 #[test]
 #[cfg_attr(miri, ignore)] // Test is too slow under miri
 fn test_condition_depends_on_substituted_subterm() {
-    let spec = RewriteSpecification::new(vec![Rule::with_condition(
-        vec![Condition::new(term("x", &["x"]), term("a", &[]), true)],
-        term("f(x)", &["x"]),
-        term("t", &["x"]),
-    )]);
+    let spec = RewriteSpecification::new(vec![
+        Rule::from_string_with_condition(("x", "a", true), "f(x)", "t", &["x"]).unwrap(),
+    ]);
 
     assert_all_engines(
         &spec,

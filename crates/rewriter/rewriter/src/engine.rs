@@ -24,7 +24,7 @@ pub enum RewriterEngine {
     Jitty(JittyRewriter<Enumerator>),
     #[cfg(feature = "compiling")]
     InnermostCompiling(SabreCompilingRewriter),
-    Sabre(SabreRewriter),
+    Sabre(SabreRewriter<Enumerator>),
 }
 
 /// The [InnerRewriter::Context] of a [RewriterEngine], of the same variant.
@@ -34,7 +34,7 @@ pub enum RewriterEngineContext {
     Jitty(JittyContext<Enumerator>),
     #[cfg(feature = "compiling")]
     InnermostCompiling,
-    Sabre(SabreContext),
+    Sabre(Box<SabreContext<Enumerator>>),
 }
 
 impl RewriterEngine {
@@ -55,7 +55,7 @@ impl RewriterEngine {
             RewriterKind::InnermostCompiling => {
                 RewriterEngine::InnermostCompiling(SabreCompilingRewriter::new(specification, true, false)?)
             }
-            RewriterKind::Sabre => RewriterEngine::Sabre(SabreRewriter::new(specification)),
+            RewriterKind::Sabre => RewriterEngine::Sabre(SabreRewriter::with_enumerator(specification, enumerator)),
         })
     }
 }
@@ -84,7 +84,7 @@ impl InnerRewriter for RewriterEngine {
             RewriterEngine::Jitty(rewriter) => RewriterEngineContext::Jitty(rewriter.create_context()),
             #[cfg(feature = "compiling")]
             RewriterEngine::InnermostCompiling(_) => RewriterEngineContext::InnermostCompiling,
-            RewriterEngine::Sabre(rewriter) => RewriterEngineContext::Sabre(rewriter.create_context()),
+            RewriterEngine::Sabre(rewriter) => RewriterEngineContext::Sabre(Box::new(rewriter.create_context())),
         }
     }
 

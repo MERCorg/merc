@@ -1,5 +1,6 @@
 use std::cell::OnceCell;
 
+use merc_aterm::Term;
 use merc_data::BinderType;
 use merc_data::DataAbstraction;
 use merc_data::DataApplication;
@@ -8,6 +9,7 @@ use merc_data::DataExpressionKind;
 use merc_data::DataExpressionRef;
 use merc_data::DataFunctionSymbol;
 use merc_data::DataVariable;
+use merc_data::is_data_function_symbol;
 use merc_utilities::debug_trace;
 
 use super::Config;
@@ -20,26 +22,27 @@ use super::Stacks;
 use crate::Enumerator;
 use crate::RewriteMetrics;
 use crate::Rewriter;
-use crate::Rule;
 use crate::binder::BinderRewriter;
 use crate::binder::BinderState;
-use crate::binder::rewrite_binder;
+use crate::binder::rewrite_scope;
+use crate::higher_order::Bindings;
+use crate::higher_order::Curried;
+use crate::higher_order::HigherOrder;
+use crate::higher_order::apply_value;
 use crate::matching::condition_cache::ConditionCache;
 use crate::matching::conditions::EMACondition;
-use crate::matching::conditions::extend_conditions;
-use crate::matching::nonlinear::EquivalenceClass;
 use crate::matching::nonlinear::check_equivalence_classes;
-use crate::matching::nonlinear::derive_equivalence_classes;
 use crate::rewriter::OwnerId;
 use crate::set_automaton::MatchAnnouncement;
 use crate::set_automaton::MatchResult;
 use crate::set_automaton::SetAutomaton;
+use crate::strategies::Annotation;
+use crate::strategies::TermStacks;
 use crate::subject::Subject;
 use crate::utilities::EmptySubstitution;
 use crate::utilities::Instruction;
 use crate::utilities::RewriteSubstitution;
 use crate::utilities::SliceSubstitution;
-use crate::utilities::TermStack;
 use crate::utilities::TermStackBuilder;
 
 /// What [rewrite_aux] does next, after the configuration on top has been looked at.
@@ -71,10 +74,19 @@ enum Step<'p, S: Scheduler> {
         scope: S::Scope,
     },
 
-    /// Rewrite a binder of the input term under `sigma`.
-    SubjectBinder(DataAbstraction),
+    /// Apply the term on top to the `arity` terms below it, see [apply_value].
+    ApplyValue {
+        arity: usize,
+    },
 
-    /// Rewrite the binder `b` of a right-hand side, given as the `template` `lambda x0, .., xn .
+    /// Rewrite a binder or where clause that is not in a right-hand side, whose free variables stand
+    /// for what `bindings` says.
+    SubjectBinder {
+        binder: DataExpression,
+        bindings: Bindings,
+    },
+
+    /// Rewrite the binder or where clause `b` of a right-hand side, given as the `template` `lambda x0, .., xn .
     /// b` over its free variables, under `xi := v_i` for the `arity` terms `v_i` on top.
     RhsBinder {
         template: &'p DataAbstraction,
@@ -97,13 +109,14 @@ enum Then<K> {
 /// holds what does not change while rewriting; the stacks and caches that rewriting reuses are in
 /// a [MachineContext].
 ///
-/// The right-hand sides of the rules are term stacks (see [TermStack]), which the machine
-/// evaluates in place.
+/// The right-hand sides of the rules are term stacks (see
+/// [TermStack](crate::utilities::TermStack)), which the machine evaluates in place.
 pub(crate) struct RewriteMachine<E: Enumerator, S: Scheduler> {
     id: OwnerId,
     /// Matches the symbols that the scheduler leaves to the machine.
     automaton: SetAutomaton<Annotation>,
     term_stacks: TermStacks<S::Hook>,
+    higher_order: HigherOrder,
     scheduler: S,
     /// Decides `exists`/`forall` quantifiers the rewriter reaches; see [Enumerator].
     enumerator: E,
@@ -131,6 +144,7 @@ impl<E: Enumerator, S: Scheduler> RewriteMachine<E, S> {
     pub fn new(
         automaton: SetAutomaton<Annotation>,
         term_stacks: TermStacks<S::Hook>,
+        higher_order: HigherOrder,
         scheduler: S,
         max_entries: Option<usize>,
         enumerator: E,
@@ -139,6 +153,7 @@ impl<E: Enumerator, S: Scheduler> RewriteMachine<E, S> {
             id: OwnerId::unique(),
             automaton,
             term_stacks,
+            higher_order,
             scheduler,
             enumerator,
             max_entries,
@@ -178,6 +193,7 @@ impl<E: Enumerator, S: Scheduler> RewriteMachine<E, S> {
             metrics: &mut context.metrics,
             automaton: &self.automaton,
             term_stacks: &self.term_stacks,
+            higher_order: &self.higher_order,
             state: &mut context.state,
             scheduler: &self.scheduler,
             condition_cache: &mut context.condition_cache,
@@ -194,62 +210,6 @@ impl<E: Enumerator, S: Scheduler> MachineContext<E, S> {
     pub fn metrics(&self) -> &RewriteMetrics {
         &self.metrics
     }
-}
-
-/// The term stacks of a [RewriteMachine], which [TermStackId]s refer to: the right-hand sides of
-/// the rules, and whatever else its scheduler compiles.
-pub(crate) struct TermStacks<H> {
-    stacks: Vec<TermStack<H>>,
-}
-
-impl<H> Default for TermStacks<H> {
-    fn default() -> Self {
-        TermStacks { stacks: Vec::new() }
-    }
-}
-
-/// The index of a term stack in [TermStacks]. Only [TermStacks] makes one, so it refers to a term
-/// stack of the machine that holds it.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) struct TermStackId(u32);
-
-impl<H> TermStacks<H> {
-    /// Adds `term_stack`, the right-hand side of `rule`, and returns the annotation of the rule.
-    pub fn annotate(&mut self, rule: &Rule, term_stack: TermStack<H>) -> Annotation {
-        let right_hand_side = self.reserve();
-        self.set(right_hand_side, term_stack);
-        Annotation {
-            equivalence_classes: derive_equivalence_classes(rule),
-            conditions: extend_conditions(rule),
-            right_hand_side,
-        }
-    }
-
-    /// Returns the id of a new term stack, which [TermStacks::set] fills in, so that a term stack
-    /// can refer to one that is compiled after it.
-    pub fn reserve(&mut self) -> TermStackId {
-        self.stacks.push(TermStack::default());
-        TermStackId(u32::try_from(self.stacks.len() - 1).expect("fewer than 2^32 term stacks"))
-    }
-
-    /// Sets the term stack of a reserved `id`.
-    pub fn set(&mut self, id: TermStackId, term_stack: TermStack<H>) {
-        self.stacks[id.0 as usize] = term_stack;
-    }
-
-    /// Returns the term stack that `id` refers to.
-    pub fn get(&self, id: TermStackId) -> &TermStack<H> {
-        &self.stacks[id.0 as usize]
-    }
-}
-
-/// What the machine needs to apply a rule.
-pub(crate) struct Annotation {
-    /// Positions in the pattern with the same variable, for non-linear patterns
-    pub equivalence_classes: Vec<EquivalenceClass>,
-    pub conditions: Vec<EMACondition>,
-    /// The right-hand side.
-    pub right_hand_side: TermStackId,
 }
 
 /// The [RewriteMachine] during one step, with the guards on its stacks held. This is all that a
@@ -285,7 +245,7 @@ impl<S: Scheduler> MachineView<'_, '_, '_, S> {
 /// The fields are borrowed separately, rather than through `&mut MachineContext`, so that a nested
 /// rewrite (a condition, or a quantifier's candidate body) can reuse the same stack while the
 /// automaton is borrowed. It is also the [Rewriter] through which a binder is rewritten
-/// (see [rewrite_binder]), with the same stack, automaton and enumerator.
+/// (see [rewrite_scope]), with the same stack, automaton and enumerator.
 ///
 /// A nested quantifier is therefore first tried while rewriting the outer body, with the outer
 /// variables still free. If that does not settle it, it remains in the outer body, and is tried
@@ -297,6 +257,7 @@ struct RewriteContext<'a, E: Enumerator, S: Scheduler> {
     metrics: &'a mut RewriteMetrics,
     automaton: &'a SetAutomaton<Annotation>,
     term_stacks: &'a TermStacks<S::Hook>,
+    higher_order: &'a HigherOrder,
     state: &'a mut S::State,
     scheduler: &'a S,
     condition_cache: &'a mut ConditionCache,
@@ -337,8 +298,10 @@ impl<E: Enumerator, S: Scheduler> RewriteContext<'_, E, S> {
 /// Uses a stack of terms and configurations to avoid recursion and to keep track of terms in
 /// normal form without explicit tagging. Every configuration leaves its result on top of the
 /// term stack:
-///     - Rewrite { term }: Pushes the normal form of `term`, by rewriting its arguments from
-///       left to right and then matching the redex, unless the scheduler takes it over.
+///     - Rewrite { term, bindings }: Pushes the normal form of `term`, by rewriting its arguments
+///       from left to right and then matching the redex, unless the scheduler takes it over.
+///     - ApplyValue { arity } and Body { lambda, base }: Apply a term that is not a function
+///       symbol, see [apply_value].
 ///     - Construct { symbol, arity }: Matches `symbol` applied to the `arity` terms on top, and
 ///       replaces them by its normal form.
 ///     - Evaluate: Evaluates the term stack of a right-hand side in place, keeping the index of
@@ -351,10 +314,15 @@ impl<E: Enumerator, S: Scheduler> RewriteContext<'_, E, S> {
 /// matched, constructed or used to instantiate a condition afterwards is already
 /// substituted.
 ///
-/// A binder is rewritten by [rewrite_binder] under a substitution for its free variables, and
+/// Free variables of the body of a lambda that is being applied are its arguments instead, which
+/// is what the [Bindings] of a `Rewrite` keep apart.
+///
+/// A binder or where clause is rewritten by [rewrite_scope] under a substitution for its free variables, and
 /// which one depends on where it comes from:
 ///     - A binder of the input term is reached through `Rewrite`, while `sigma` is not yet
 ///       consumed for its free variables, so its body is rewritten under `sigma`.
+///     - A binder in the body of a lambda that is being applied is reached through `Rewrite` too,
+///       and its body is rewritten under the arguments of that lambda.
 ///     - A binder of a right-hand side is reached by its term stack. Its free variables are
 ///       variables of the rule, and their values are the normal forms of the matched subterms,
 ///       which are rewritten like any other argument first. These are already substituted, so
@@ -372,7 +340,7 @@ fn rewrite_aux<Sigma: RewriteSubstitution, E: Enumerator, S: Scheduler>(
 
     context.with_machine(|machine| {
         machine.stacks.configs.push(Config::Return);
-        machine.stacks.schedule_rewrite(&input_term.copy());
+        machine.stacks.schedule_rewrite(&input_term.copy(), Bindings::Input);
     });
 
     loop {
@@ -384,6 +352,7 @@ fn rewrite_aux<Sigma: RewriteSubstitution, E: Enumerator, S: Scheduler>(
         let scheduler = context.scheduler;
         let automaton = context.automaton;
         let term_stacks = context.term_stacks;
+        let higher_order = context.higher_order;
         let step = context.with_machine(|machine| {
             // The steps that only change the stacks are taken without leaving the guards. The
             // guards postpone garbage collection, so they are left after a bounded number.
@@ -410,17 +379,16 @@ fn rewrite_aux<Sigma: RewriteSubstitution, E: Enumerator, S: Scheduler>(
                         .pop()
                         .expect("The stack always ends with a Return configuration")
                     {
-                        Config::Rewrite { term } => decompose(machine, scheduler, &term, sigma),
+                        Config::Rewrite { term, bindings } => {
+                            decompose(machine, scheduler, higher_order, &term, bindings, sigma)
+                        }
+                        Config::ApplyValue { arity } => Step::ApplyValue { arity },
+                        Config::Body { base, .. } => {
+                            machine.stacks.keep_top_from(base);
+                            Step::Continue
+                        }
                         Config::Resume(continuation) => Step::Resume(continuation),
-                        Config::Return => Step::Return(
-                            machine
-                                .stacks
-                                .terms
-                                .pop()
-                                .expect("The result should be the last element on the stack")
-                                .expect("The result should be Some")
-                                .protect(),
-                        ),
+                        Config::Return => Step::Return(machine.stacks.pop()),
                         Config::Construct { .. } | Config::Evaluate(_) => {
                             unreachable!("these configurations are handled before they are taken from the stack")
                         }
@@ -429,6 +397,21 @@ fn rewrite_aux<Sigma: RewriteSubstitution, E: Enumerator, S: Scheduler>(
 
                 // A step leaves what it protects on the stacks, but a later step may take it off.
                 machine.stacks.checkpoint();
+
+                let step = match step {
+                    Step::ApplyValue { arity } => match apply_value(machine, scheduler, higher_order, arity) {
+                        None => Step::Continue,
+                        Some(curried) => {
+                            // The match takes off the arguments that this pushed.
+                            machine.stacks.checkpoint();
+                            Step::Match {
+                                head: Head::Curried(curried),
+                                arity: curried.arity(),
+                            }
+                        }
+                    },
+                    step => step,
+                };
 
                 match step {
                     Step::Continue => {}
@@ -473,7 +456,7 @@ fn rewrite_aux<Sigma: RewriteSubstitution, E: Enumerator, S: Scheduler>(
 
         match step {
             Step::Continue => {}
-            Step::Match { .. } | Step::Resume(_) | Step::Hook { .. } => {
+            Step::Match { .. } | Step::ApplyValue { .. } | Step::Resume(_) | Step::Hook { .. } => {
                 unreachable!("these are handled within the guards on the stacks")
             }
             Step::Conditions {
@@ -489,31 +472,39 @@ fn rewrite_aux<Sigma: RewriteSubstitution, E: Enumerator, S: Scheduler>(
                     Then::Resume(continuation) => scheduler.matched(machine, continuation, found),
                 });
             }
-            Step::SubjectBinder(abstraction) => {
-                let range = sigma_range.get_or_init(|| sigma.range());
-                let value = rewrite_binder(context, &abstraction, sigma, range);
+            Step::SubjectBinder { binder, bindings } => {
+                let value = match bindings {
+                    Bindings::Input => {
+                        let range = sigma_range.get_or_init(|| sigma.range());
+                        rewrite_scope(context, &binder, sigma, range)
+                    }
+                    Bindings::Lambda(frame) => {
+                        let (variables, values) = context.with_machine(|machine| {
+                            let (variables, base) = machine.stacks.lambda_variables(frame);
+                            let variables = variables.to_vec();
+                            let values = machine.stacks.protect_arguments(base, variables.len());
+                            (variables, values)
+                        });
+                        let values = SliceSubstitution::new(&variables, &values);
+                        rewrite_scope(context, &binder, &values, &values.range())
+                    }
+                    Bindings::NormalForm => unreachable!("a normal form is not taken apart"),
+                };
                 context.with_machine(|machine| machine.stacks.push(&value.copy()));
             }
             Step::RhsBinder { template, arity } => {
                 let values: Vec<DataExpression> = context.with_machine(|machine| {
                     let first = machine.stacks.len() - arity;
-                    let values = machine
-                        .stacks
-                        .arguments(first, arity)
-                        .iter()
-                        .flatten()
-                        .map(|value| value.protect())
-                        .collect();
+                    let values = machine.stacks.protect_arguments(first, arity);
                     machine.stacks.truncate(first);
                     values
                 });
 
                 // The lambda only records which variables the values are for.
                 let variables: Vec<DataVariable> = template.variables().into_iter().collect();
-                let abstraction: DataAbstraction = template.body().protect().into();
 
                 let values = SliceSubstitution::new(&variables, &values);
-                let value = rewrite_binder(context, &abstraction, &values, &values.range());
+                let value = rewrite_scope(context, &template.body().protect(), &values, &values.range());
                 context.with_machine(|machine| machine.stacks.push(&value.copy()));
             }
             Step::Return(result) => return result,
@@ -521,20 +512,44 @@ fn rewrite_aux<Sigma: RewriteSubstitution, E: Enumerator, S: Scheduler>(
     }
 }
 
-/// Takes `term` apart, to push its normal form.
+/// Takes `term` apart, to push its normal form. Its free variables stand for what `bindings` says,
+/// where `sigma` is the substitution of the input term.
 fn decompose<'p, S: Scheduler, Sigma: RewriteSubstitution>(
     machine: &mut MachineView<'_, '_, '_, S>,
     scheduler: &S,
+    higher_order: &HigherOrder,
     term: &DataExpressionRef<'_>,
+    bindings: Bindings,
     sigma: &Sigma,
 ) -> Step<'p, S> {
+    if bindings == Bindings::NormalForm {
+        machine.stacks.push(term);
+        return Step::Continue;
+    }
+
     match term.kind() {
         // A machine number is a value in normal form, without a head symbol to match.
         DataExpressionKind::MachineNumber(_) => machine.stacks.push(term),
-        // A binder has no head function symbol either, and is not addressed by the set automaton.
-        DataExpressionKind::Abstraction(binder) => return Step::SubjectBinder(binder.protect()),
+        // A binder or where clause has no head function symbol either, and is not addressed by the
+        // set automaton.
+        DataExpressionKind::Abstraction(_) | DataExpressionKind::WhereClause(_) => {
+            return Step::SubjectBinder {
+                binder: term.protect(),
+                bindings,
+            };
+        }
+        DataExpressionKind::Application(application)
+            if !is_data_function_symbol(&application.arg(0)) || higher_order.is_rewritten_head(term) =>
+        {
+            let arity = term.data_arguments().len();
+            machine.stacks.schedule_apply_value(arity);
+            machine.stacks.schedule_rewrite(&term.data_head(), bindings);
+            for index in (0..arity).rev() {
+                machine.stacks.schedule_rewrite(&term.data_arg(index), bindings);
+            }
+        }
         DataExpressionKind::Application(_) | DataExpressionKind::FunctionSymbol(_) => {
-            if scheduler.decompose(machine, term) {
+            if scheduler.decompose(machine, term, bindings) {
                 return Step::Continue;
             }
 
@@ -543,18 +558,21 @@ fn decompose<'p, S: Scheduler, Sigma: RewriteSubstitution>(
             // The last configuration runs first, so the arguments are scheduled from right to
             // left to be rewritten from left to right.
             for index in (0..arity).rev() {
-                machine.stacks.schedule_rewrite(&term.data_arg(index));
+                machine.stacks.schedule_rewrite(&term.data_arg(index), bindings);
             }
         }
         // A variable has no head symbol to match on. It is replaced by its image under sigma,
         // which is assumed to be in normal form. Variables outside the domain of sigma are their
         // own normal form.
-        DataExpressionKind::Variable(variable) => match sigma.get(&variable) {
-            Some(replacement) => machine.stacks.push(&replacement.copy()),
-            None => machine.stacks.push(term),
-        },
-        DataExpressionKind::WhereClause(_) => {
-            unimplemented!("rewriting a where clause: {term}")
+        DataExpressionKind::Variable(variable) => {
+            if let Bindings::Lambda(frame) = bindings {
+                machine.stacks.push_variable(frame, &variable);
+            } else {
+                match sigma.get(&variable) {
+                    Some(replacement) => machine.stacks.push(&replacement.copy()),
+                    None => machine.stacks.push(term),
+                }
+            }
         }
     }
     Step::Continue
@@ -592,6 +610,7 @@ fn evaluate_term_stack<'p, S: Scheduler>(
                     arity: *arity,
                 });
             }
+            Instruction::ApplyValue { arity } => break Some(Step::ApplyValue { arity: *arity }),
             Instruction::Binder { template, arity } => {
                 break Some(Step::RhsBinder {
                     template,
@@ -613,14 +632,7 @@ fn evaluate_term_stack<'p, S: Scheduler>(
     // The value of the term stack replaces the arguments of the matched term, if they are still
     // there.
     machine.stacks.configs.pop();
-    let value = machine
-        .stacks
-        .terms
-        .pop()
-        .expect("a term stack has a value")
-        .expect("the value of a term stack is present");
-    machine.stacks.terms.truncate(base);
-    machine.stacks.terms.push(Some(value));
+    machine.stacks.keep_top_from(base);
     scheduler.leave(machine, scope);
     Step::Continue
 }
@@ -632,6 +644,9 @@ pub(crate) enum Head<'a> {
     Construct,
     /// The symbol of an application in a term stack that is being evaluated, or of a scheduler.
     Symbol(&'a DataFunctionSymbol),
+    /// A curried application, which is matched as its symbol applied to the arguments of all its
+    /// applications.
+    Curried(&'a Curried),
 }
 
 /// Replaces the redex on top of the stack by the native value or the right-hand side of the rule
@@ -651,6 +666,7 @@ fn reduce<S: Scheduler>(
             symbol
         }
         Head::Symbol(symbol) => symbol.copy(),
+        Head::Curried(curried) => curried.symbol.copy(),
     };
 
     let first = machine.stacks.len() - arity;
@@ -670,7 +686,10 @@ fn reduce<S: Scheduler>(
         }
         None => {
             // No rule applies, so the redex is a normal form, which is only constructed now.
-            let term: DataExpression = if arity == 0 {
+            let term: DataExpression = if let Head::Curried(curried) = head {
+                let arguments = machine.stacks.arguments(first, arity).iter().flatten();
+                curried.apply(arguments.map(|argument| argument.copy()))
+            } else if arity == 0 {
                 symbol.protect().into()
             } else {
                 DataApplication::with_iter(&symbol, arity, machine.stacks.arguments(first, arity).iter().flatten())
@@ -694,6 +713,7 @@ fn walk_redex<'a, S: Scheduler>(
             _ => unreachable!("the redex belongs to the construct on top of the stack"),
         },
         Head::Symbol(symbol) => symbol.copy(),
+        Head::Curried(curried) => curried.symbol.copy(),
     };
     let first = machine.stacks.len() - arity;
     walk(
@@ -729,10 +749,6 @@ impl<E: Enumerator, S: Scheduler> BinderRewriter for RewriteContext<'_, E, S> {
         let result = enumerator.decide(enumerator_context, &mut frame, self, binder, variables, body);
         self.binders.frames.push(frame);
         result
-    }
-
-    fn fresh_variable(&mut self, variable: &DataVariable) -> DataVariable {
-        self.binders.fresh_variable(variable)
     }
 }
 
@@ -886,6 +902,7 @@ where
             f(&Subject::Arguments(symbol.copy(), arguments))
         }
         Head::Symbol(symbol) => f(&Subject::Arguments(symbol.copy(), arguments)),
+        Head::Curried(curried) => f(&Subject::Arguments(curried.symbol.copy(), arguments)),
     }
 }
 

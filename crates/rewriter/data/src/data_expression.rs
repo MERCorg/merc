@@ -107,16 +107,12 @@ mod inner {
             }
         }
 
-        /// Same as [DataExpression::data_function_symbol], but returns `None` for a variable, a
-        /// binder, or an application whose head is not a function symbol instead of panicking.
+        /// Same as [DataExpression::data_function_symbol], but returns `None` for a term without a
+        /// head symbol, such as a variable, a binder, or an application of one, instead of panicking.
         ///
         /// Pattern matching uses this to observe a symbol: a variable, an undecided quantifier
         /// or a higher-order application in the subject term has no head symbol and therefore
         /// matches no pattern position.
-        ///
-        /// # Panics
-        ///
-        /// Panics for machine numbers and where clauses.
         pub fn try_data_function_symbol(&self) -> Option<DataFunctionSymbolRef<'_>> {
             match self.kind() {
                 DataExpressionKind::Application(_) => {
@@ -124,10 +120,10 @@ mod inner {
                     is_data_function_symbol(&head).then(|| head.into())
                 }
                 DataExpressionKind::FunctionSymbol(symbol) => Some(symbol),
-                DataExpressionKind::Variable(_) | DataExpressionKind::Abstraction(_) => None,
-                DataExpressionKind::MachineNumber(_) | DataExpressionKind::WhereClause(_) => {
-                    panic!("try_data_function_symbol not implemented for {self}")
-                }
+                DataExpressionKind::Variable(_)
+                | DataExpressionKind::Abstraction(_)
+                | DataExpressionKind::MachineNumber(_)
+                | DataExpressionKind::WhereClause(_) => None,
             }
         }
 

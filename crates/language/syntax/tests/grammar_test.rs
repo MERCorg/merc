@@ -1,5 +1,8 @@
+use std::collections::BTreeSet;
+
 use indoc::indoc;
 use merc_syntax::DataExpr;
+use merc_syntax::StandardFunction;
 use merc_syntax::StateFrmKind;
 use merc_syntax::StateFrmUnaryOp;
 use merc_syntax::UntypedDataSpecification;
@@ -11,6 +14,7 @@ use merc_syntax::SortExpressionKind;
 use merc_syntax::UntypedProcessSpecification;
 use merc_syntax::UntypedStateFrmSpec;
 use merc_syntax::parse_sortexpr;
+use merc_syntax::spec;
 use merc_utilities::test_logger;
 use test_case::test_case;
 
@@ -519,4 +523,54 @@ fn state_formula_unary_minus_binds_tighter_than_addition() {
         panic!("'-<a>true' should be a unary formula");
     };
     assert_eq!(*op, StateFrmUnaryOp::Minus);
+}
+
+/// The bundled specifications declare exactly the functions of [StandardFunction], next to operators,
+/// internal functions, and `less_total`, which only their own equations use.
+#[test]
+#[cfg_attr(miri, ignore)] // pest calls into psm, which miri does not support.
+fn standard_functions_are_those_of_the_bundled_specifications() {
+    let binary = [
+        spec::BAG,
+        spec::BOOL,
+        spec::COMPARISON,
+        spec::FBAG,
+        spec::FSET,
+        spec::INT,
+        spec::LIST,
+        spec::NAT,
+        spec::POS,
+        spec::REAL,
+        spec::SET,
+    ];
+    let machine_word = [
+        spec::BAG64,
+        spec::BOOL,
+        spec::COMPARISON,
+        spec::FBAG64,
+        spec::FSET64,
+        spec::INT64,
+        spec::LIST64,
+        spec::NAT64,
+        spec::POS64,
+        spec::REAL64,
+        spec::SET64,
+    ];
+    let expected: BTreeSet<String> = StandardFunction::ALL
+        .iter()
+        .map(|function| function.to_string())
+        .collect();
+    let is_function = |name: &String| {
+        name.starts_with(char::is_alphabetic) && !["div", "mod", "in", "less_total"].contains(&name.as_str())
+    };
+
+    for texts in [binary, machine_word] {
+        let declared: BTreeSet<String> = texts
+            .into_iter()
+            .flat_map(|text| UntypedDataSpecification::parse(text).unwrap().map_declarations)
+            .map(|declaration| declaration.identifier.to_string())
+            .filter(is_function)
+            .collect();
+        assert_eq!(declared, expected);
+    }
 }

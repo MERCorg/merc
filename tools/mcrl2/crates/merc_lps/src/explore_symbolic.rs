@@ -399,7 +399,7 @@ mod tests {
             let storage = oxidd::ldd::new_manager(LDD_NODE_CAPACITY, LDD_CACHE_CAPACITY, 1);
             let timing = Timing::new();
 
-            let spec = merc_syntax::random_lps(rng, 4, 2, 0.4);
+            let spec = merc_syntax::random_lps(rng, &["p", "q", "r"], 5);
             std::fs::write(&spec_path, spec.to_string()).expect("Failed to write spec");
 
             // Compile the random spec to an LPS (no linearisation needed for the FSM-shaped output).

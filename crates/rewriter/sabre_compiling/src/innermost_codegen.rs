@@ -12,6 +12,7 @@ use merc_aterm::Term;
 use merc_sabre::AnnouncementInnermost;
 use merc_sabre::RewriteSpecification;
 use merc_sabre::SetAutomaton;
+use merc_sabre::is_first_order_rule;
 use merc_sabre::matching::conditions::EMACondition;
 use merc_sabre::matching::nonlinear::EquivalenceClass;
 use merc_sabre::utilities::DataPosition;
@@ -31,7 +32,14 @@ pub fn generate(spec: &RewriteSpecification, source_dir: &Path) -> Result<(), Me
     let mut file = File::create(PathBuf::from(source_dir).join("lib.rs"))?;
 
     let mut formatter = IndentFormatter::new(&mut file);
-    let apma = SetAutomaton::new(spec, AnnouncementInnermost::new, true);
+    // The generated code cannot evaluate binders, where clauses and applied variables.
+    let rules = spec
+        .rewrite_rules()
+        .iter()
+        .filter(|rule| is_first_order_rule(rule))
+        .cloned()
+        .collect();
+    let apma = SetAutomaton::new(&RewriteSpecification::new(rules), AnnouncementInnermost::new, true);
     debug_assert!(!apma.states().is_empty(), "Automaton must have at least one state");
 
     // Emit transitions in a deterministic (state, symbol) order so the generated
@@ -419,8 +427,8 @@ fn generate_rewrite_term_stack_impl(
                     term_addr,
                 )?;
             }
-            Instruction::Binder { .. } => {
-                unreachable!("SetAutomaton::new keeps no rule with a binder in its right-hand side")
+            Instruction::Binder { .. } | Instruction::ApplyValue { .. } => {
+                unreachable!("only first-order rules are compiled")
             }
             Instruction::Hook(hook) => match *hook {},
         }

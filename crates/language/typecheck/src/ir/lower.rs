@@ -120,9 +120,10 @@ mod tests {
 
     use merc_syntax::DataExpr;
     use merc_syntax::DataExprKind;
+    use merc_syntax::Sort;
+    use merc_syntax::SortExpressionKind;
     use merc_syntax::UntypedDataSpecification;
-    use merc_syntax::random_boolean_data_expression;
-    use merc_syntax::random_integer_data_expression;
+    use merc_syntax::random_value_expression;
     use merc_utilities::random_test;
 
     use crate::DataSpecification;
@@ -243,16 +244,14 @@ mod tests {
 
     #[test]
     #[cfg_attr(miri, ignore)] // Test is too slow under miri
-    fn test_lowering_is_idempotent() {
+    fn test_random_lowering_is_idempotent() {
         let spec =
             UntypedDataSpecification::parse("map f: Bool; var b: Bool; c: Bool; n: Nat; m: Nat; eqn f = b;").unwrap();
         let variables = spec.equation_declarations[0].variables.clone();
 
         random_test(100, |rng: &mut StdRng| {
-            for expr in [
-                random_boolean_data_expression(rng, &variables),
-                random_integer_data_expression(rng, &variables),
-            ] {
+            for sort in [Sort::Bool, Sort::Int, Sort::Real] {
+                let expr = random_value_expression(rng, &spec, &SortExpressionKind::Simple(sort).into(), &variables, 3);
                 let once = lower_data_expr(expr);
                 assert!(is_lowered(&once), "not lowered: {once}");
                 assert_eq!(lower_data_expr(once.clone()), once, "lowering must be idempotent");

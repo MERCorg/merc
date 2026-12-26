@@ -68,6 +68,24 @@ A rewriter is split into a part that threads can share and a context:
 - `DataRewriter` and the enum `Rewriter`, now called `RewriterKind`, are moved to
   the `merc_rewriter` crate, together with the feature `clap`.
 
+All rewriters now apply functions that are given as a value: lambdas, variables and symbols with a
+curried left-hand side. They also rewrite where clauses, and use rules with binders and where
+clauses in the right-hand side and the conditions. The module `higher_order` has what they share.
+Function updates are brought into a normal form.
+
+The `SabreRewriter` can be used for the rules of a typed mCRL2 specification. It constructs the set
+automaton while it rewrites, since the complete automaton of such a specification is too large. It
+also evaluates machine numbers natively, and decides quantifiers with an `Enumerator`, given with
+`SabreRewriter::with_enumerator`. `SabreRewriter` and `SabreContext` therefore have the enumerator as
+a type parameter.
+
+- `RewriteSpecification::native_symbols` returns a `NativeOperation` for every symbol.
+- `is_supported_rule` no longer excludes rules for their right-hand side or conditions. Use
+  `is_first_order_rule` in addition to select the rules without binders, where clauses and applied
+  variables.
+- `Transition`, the type of the transitions of a `SetAutomaton`, is exported.
+- The module `strategies` has the strategies and compiled rules of the `JittyRewriter`.
+
 `RewritingStatistics` is replaced by `RewriteMetrics`, which is only gathered
 with the feature `metrics`.
 

@@ -21,6 +21,8 @@ use merc_data::SortAlias;
 use merc_data::SortArrow;
 use merc_data::SortCons;
 use merc_data::SortExpression as DataSortExpression;
+use merc_data::StructuredConstructor;
+use merc_data::StructuredSort as DataStructuredSort;
 use merc_number::MACHINEWORD_BITS;
 use merc_syntax::BagElement;
 use merc_syntax::ComplexSort;
@@ -34,6 +36,7 @@ use merc_syntax::UntypedDataSpecification;
 
 use merc_typecheck::DataSpecification;
 use merc_typecheck::NumberEncoding;
+use merc_typecheck::StructuredSort;
 use merc_typecheck::TypedExpression;
 use merc_typecheck::internal::EquationTyping;
 use merc_typecheck::internal::ExprId;
@@ -42,6 +45,7 @@ use merc_typecheck::internal::ResolvedSort;
 use merc_typecheck::internal::ResolvedSortId;
 use merc_typecheck::internal::TypeCheckContext;
 use merc_typecheck::internal::context;
+use merc_typecheck::internal::expected_sort;
 use merc_typecheck::internal::expression_typing;
 use merc_typecheck::internal::instantiate_used_templates;
 use merc_typecheck::internal::is_system_generated_name;
@@ -480,6 +484,12 @@ pub(crate) fn lower_equation(
 /// Lowers the expression `expr`, type checked against `data`, to a term that a rewriter built
 /// from [`lower_data_specification`] of `data` accepts.
 ///
+/// # Postconditions
+///
+/// - When `expr` was checked against an expected sort, the term has that sort.
+/// - A variable of the scope that `expr` was checked in is lowered to the free variable with its
+///   name and its lowered sort.
+///
 /// # Panics
 ///
 /// When lowering does not support a construct that type checking accepted, which is a bug.
@@ -489,6 +499,7 @@ pub fn lower_expression(data: &DataSpecification, expr: &TypedExpression) -> Dat
         data.data_specification(),
         expression_typing(expr),
         expr.expression(),
+        expected_sort(expr),
         data.number_encoding(),
     )
     .unwrap_or_else(|| {
@@ -499,13 +510,23 @@ pub fn lower_expression(data: &DataSpecification, expr: &TypedExpression) -> Dat
     })
 }
 
-/// Lowers a single expression with its `typing`, as [lower_equation] does for the sides of an
-/// equation. Returns `None` when the expression contains an unsupported construct.
+/// Converts the sort `sort`, resolved by type checking against `data`, into the aterm sort it
+/// denotes, such as the sort of a parameter or a quantified variable.
+///
+/// # Panics
+///
+/// When `sort` is `Unit` or a type variable, which no variable has as its sort.
+pub fn lower_resolved_sort(data: &DataSpecification, sort: ResolvedSortId) -> DataSortExpression {
+    lower_sort(context(data), data.data_specification(), sort)
+}
+
+/// Lowers the standalone expression `expr` with `typing`, widened to `expected` if given.
 pub(crate) fn lower_typed_expression(
     ctx: &TypeCheckContext,
     spec: &UntypedDataSpecification,
     typing: &EquationTyping,
     expr: &DataExpr,
+    expected: Option<ResolvedSortId>,
     encoding: NumberEncoding,
 ) -> Option<DataExpression> {
     let EquationTyping { sorts, names } = typing;
@@ -519,9 +540,13 @@ pub(crate) fn lower_typed_expression(
         encoding,
         literals: HashMap::new(),
     };
+    let root = walker.peek_id();
     let lowered = walker.lower(expr)?;
     walker.debug_assert_walked_all();
-    Some(lowered)
+    match expected {
+        Some(expected) => walker.coerce(root, lowered, sorts[*root], expected),
+        None => Some(lowered),
+    }
 }
 
 /// Lowers expressions node by node, reading each node's sort and name target from the typing
@@ -607,6 +632,19 @@ impl Lowering<'_> {
         from: ResolvedSortId,
         to: ResolvedSortId,
     ) -> Option<DataExpression> {
+        self.coerce_below(id, term, from, to, 0)
+    }
+
+    /// Like [Self::coerce], where `term` is inside eta-expansions that bind the first `eta_count`
+    /// variables `@eta0`, `@eta1`, .., which can occur in it.
+    fn coerce_below(
+        &self,
+        id: ExprId,
+        term: DataExpression,
+        from: ResolvedSortId,
+        to: ResolvedSortId,
+        eta_count: usize,
+    ) -> Option<DataExpression> {
         if from == to {
             return Some(term);
         }
@@ -639,14 +677,14 @@ impl Lowering<'_> {
                     .enumerate()
                     .map(|(i, &sort)| {
                         DataVariable::with_sort(
-                            format!("@eta{i}").as_str(),
+                            format!("@eta{}", eta_count + i).as_str(),
                             lower_sort(self.ctx, self.spec, sort).copy(),
                         )
                     })
                     .collect();
                 let args: Vec<DataExpression> = vars.iter().map(|v| v.clone().into()).collect();
                 let applied = DataApplication::with_args(&term, &args).into();
-                let coerced = self.coerce(id, applied, from_range, to_range)?;
+                let coerced = self.coerce_below(id, applied, from_range, to_range, eta_count + vars.len())?;
                 Some(DataAbstraction::new(BinderType::Lambda, &vars, coerced).into())
             }
             _ => None,
@@ -943,13 +981,38 @@ fn flatten_product_domain(sort: &SortExpression, domain: &mut Vec<DataSortExpres
     }
 }
 
+/// Lowers the definition of a structured sort. The sorts of its arguments can name an alias.
+fn lower_structured_sort(sort: &StructuredSort) -> DataSortExpression {
+    let constructors: Vec<StructuredConstructor> = sort
+        .constructors
+        .iter()
+        .map(|constructor| StructuredConstructor {
+            name: constructor.name.node.clone(),
+            arguments: constructor
+                .args
+                .iter()
+                .map(|(projection, sort)| {
+                    let projection = projection.as_ref().map(|name| name.node.clone());
+                    (projection, lower_syntax_sort(sort))
+                })
+                .collect(),
+            recogniser: constructor.recogniser.as_ref().map(|name| name.node.clone()),
+        })
+        .collect();
+    DataStructuredSort::new(&constructors).into()
+}
+
 /// Lowers the type checked specification `data` to a [`Mcrl2DataSpecification`] that contains:
 ///
 /// - **sorts**: the sorts the user declared without a right-hand side.
-/// - **aliases**: the sorts declared with a right-hand side.
-/// - **constructors, mappings and equations**: those of the user, then those of the system
-///   defined sorts, then the instantiations of the container, function update and comparison
-///   templates that `data` uses.
+/// - **aliases**: the sorts declared with a right-hand side, which can be a structured sort.
+/// - **constructors, mappings and equations**: those of the user, then those of the structured sorts
+///   and the system defined sorts, then the instantiations of the container, function update and
+///   comparison templates that `data` uses.
+///
+/// The [user defined part](Mcrl2DataSpecification::user_defined) consists of the elements of the
+/// user. A constructor, recogniser or projection of a structured sort is system defined, since it
+/// follows from the alias, as in the files of mCRL2.
 ///
 /// # Panics
 ///
@@ -965,7 +1028,11 @@ pub fn lower_data_specification(data: &DataSpecification) -> Mcrl2DataSpecificat
     let sorts: Vec<BasicSort> = spec
         .sort_declarations
         .iter()
-        .filter(|d| d.expr.is_none() && !is_system_generated_name(&d.identifier))
+        .filter(|d| {
+            d.expr.is_none()
+                && !is_system_generated_name(&d.identifier)
+                && !data.structured_sorts().iter().any(|sort| sort.name == d.identifier)
+        })
         .map(|d| BasicSort::new(d.identifier.as_str()))
         .collect();
 
@@ -973,11 +1040,14 @@ pub fn lower_data_specification(data: &DataSpecification) -> Mcrl2DataSpecificat
         .sort_declarations
         .iter()
         .filter_map(|d| {
-            let expr = d.expr.as_ref()?;
-            Some(SortAlias::new(
-                BasicSort::new(d.identifier.as_str()),
-                lower_syntax_sort(expr),
-            ))
+            let reference = match &d.expr {
+                Some(expr) => lower_syntax_sort(expr),
+                None => {
+                    let sort = data.structured_sorts().iter().find(|sort| sort.name == d.identifier)?;
+                    lower_structured_sort(sort)
+                }
+            };
+            Some(SortAlias::new(BasicSort::new(d.identifier.as_str()), reference))
         })
         .collect();
 
@@ -1042,6 +1112,7 @@ pub fn lower_data_specification(data: &DataSpecification) -> Mcrl2DataSpecificat
             equations.push(DataEquation::new(&vars, lowered.condition, lowered.lhs, lowered.rhs));
         }
     }
+    let user_equations = equations.len();
 
     for eqn_spec in &system.equation_declarations {
         let eqn_spec_id = eqn_spec
@@ -1115,7 +1186,14 @@ pub fn lower_data_specification(data: &DataSpecification) -> Mcrl2DataSpecificat
         }
     }
 
-    Mcrl2DataSpecification::new(sorts, aliases, constructors, mappings, equations)
+    let system_constructors = constructors.split_off(data.written_constructors().len());
+    let system_mappings = mappings.split_off(data.written_maps().len());
+    let system_equations = equations.split_off(user_equations);
+    Mcrl2DataSpecification::new(sorts, aliases, constructors, mappings, equations).with_system_defined(
+        system_constructors,
+        system_mappings,
+        system_equations,
+    )
 }
 
 #[cfg(test)]

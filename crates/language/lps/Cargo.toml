@@ -35,17 +35,17 @@ merc_io.workspace = true
 merc_lowering.workspace = true
 merc_lts = { workspace = true, features = ["clap"] }
 merc_macros.workspace = true
+merc_process.workspace = true
 merc_rewriter.workspace = true
 merc_sabre.workspace = true
 merc_symbolic = { workspace = true, features = ["clap"] }
 merc_syntax.workspace = true
+merc_typecheck = { workspace = true, features = ["internal"] }
 merc_unsafety.workspace = true
 merc_utilities.workspace = true
 
 [dev-dependencies]
-merc_process.workspace = true
 merc_reduction.workspace = true
-merc_typecheck.workspace = true
 rand.workspace = true
 tempfile.workspace = true
 test-case.workspace = true

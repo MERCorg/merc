@@ -14,7 +14,7 @@ use crate::Mcrl2Parser;
 use crate::ParseResult;
 use crate::Quantifier;
 use crate::Rule;
-use crate::function_names::IF;
+use crate::StandardFunction;
 use crate::respan;
 use crate::spanned::Spanned;
 
@@ -113,7 +113,8 @@ pub enum DataExprKind {
     EmptyBag,
     Bag(Vec<BagElement>),
     SetBagComp {
-        variable: IdDecl,
+        // Boxed, since the declaration would determine the size of every expression.
+        variable: Box<IdDecl>,
         predicate: Box<DataExpr>,
     },
     Lambda {
@@ -240,15 +241,20 @@ impl DataExpr {
         .into()
     }
 
-    /// `name(arguments)`, for the function called `name`. The standard functions are in
-    /// [function_names](crate::function_names).
+    /// `name(arguments)`, for the function called `name`. See [DataExpr::standard] for the functions of
+    /// the standard sorts.
     pub fn call(name: &str, arguments: Vec<DataExpr>) -> Self {
         DataExpr::apply(DataExpr::id(name), arguments)
     }
 
+    /// `function(arguments)`, for a function of the standard sorts.
+    pub fn standard(function: StandardFunction, arguments: Vec<DataExpr>) -> Self {
+        DataExpr::call(function.name(), arguments)
+    }
+
     /// `if(condition, then, otherwise)`.
     pub fn if_then_else(condition: DataExpr, then: DataExpr, otherwise: DataExpr) -> Self {
-        DataExpr::call(IF, vec![condition, then, otherwise])
+        DataExpr::standard(StandardFunction::If, vec![condition, then, otherwise])
     }
 
     /// `op expr`.
@@ -926,7 +932,7 @@ impl Mcrl2Parser {
         let span: Span = input.as_span().into();
         match_nodes!(input.into_children();
             [VarDecl(variable), DataExpr(predicate)] => {
-                Ok(DataExprKind::SetBagComp { variable, predicate: Box::new(predicate) }.spanned(span))
+                Ok(DataExprKind::SetBagComp { variable: Box::new(variable), predicate: Box::new(predicate) }.spanned(span))
             },
         )
     }

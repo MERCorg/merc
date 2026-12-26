@@ -257,7 +257,12 @@ impl fmt::Display for LinearProcessSpecification {
             writeln!(f, "glob {};", Variables(&self.global_variables))?;
         }
 
-        writeln!(f, "proc P({}) =", Variables(&self.process_parameters))?;
+        // A declaration without parameters has no parentheses.
+        if self.process_parameters.is_empty() {
+            writeln!(f, "proc P =")?;
+        } else {
+            writeln!(f, "proc P({}) =", Variables(&self.process_parameters))?;
+        }
         let summands = self
             .action_summands
             .iter()

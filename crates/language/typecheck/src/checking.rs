@@ -3,6 +3,7 @@ use std::collections::HashMap;
 use merc_syntax::ActDecl;
 use merc_syntax::DataExpr;
 use merc_syntax::IdDecl;
+use merc_syntax::NodeId;
 use merc_syntax::SortExpression;
 use merc_syntax::Span;
 use merc_syntax::VarId;
@@ -11,8 +12,10 @@ use crate::DataSpecification;
 use crate::InferenceError;
 use crate::ResolvedSortId;
 use crate::Roots;
+use crate::TypedExpression;
 use crate::TypingInfo;
 use crate::WellTypedError;
+use crate::check_distinct_variables;
 use crate::infer_expression_in_scope;
 use crate::lower_data_expr;
 use crate::typing_info;
@@ -23,6 +26,55 @@ use crate::typing_info;
 /// resolution already tied every occurrence to its binder's unique [VarId], so
 /// a binder can only ever be found by the occurrences it actually scopes over.
 pub type Scope = [(VarId, ResolvedSortId)];
+
+/// The checked data expressions of a specification, found by the [NodeId] of the expression in the
+/// syntax tree that was checked, so they can be looked up in any order and more than once.
+#[derive(Default)]
+pub struct TypedExpressions {
+    expressions: HashMap<NodeId, TypedExpression>,
+}
+
+impl TypedExpressions {
+    /// Records that `source` was checked as `checked`.
+    ///
+    /// # Panics
+    ///
+    /// When variable resolution did not assign `source` a [NodeId].
+    pub fn insert(&mut self, source: &DataExpr, checked: TypedExpression) {
+        let id = source
+            .node_id
+            .expect("variable resolution assigned every embedded data expression a NodeId");
+        let previous = self.expressions.insert(id, checked);
+        debug_assert!(previous.is_none(), "every node is checked once");
+    }
+
+    /// The checked expression of `source`.
+    ///
+    /// # Preconditions
+    ///
+    /// `source` is a node of the checked specification or a clone of one: every specification numbers
+    /// its nodes from the start, so a node of another one can have the same [NodeId].
+    ///
+    /// # Panics
+    ///
+    /// When `source` has no [NodeId], or one that was not checked.
+    pub fn get(&self, source: &DataExpr) -> &TypedExpression {
+        let checked = source
+            .node_id
+            .and_then(|id| self.expressions.get(&id))
+            .expect("the expression belongs to the checked specification");
+        debug_assert_eq!(
+            checked.expr.span, source.span,
+            "the expression was checked as part of this specification"
+        );
+        checked
+    }
+
+    /// Every checked expression, in no particular order.
+    pub fn iter(&self) -> impl Iterator<Item = &TypedExpression> {
+        self.expressions.values()
+    }
+}
 
 /// Prepares a raw expression for inference.
 pub(crate) fn prepare_expression<E>(data: &mut DataSpecification, expr: &DataExpr) -> Result<DataExpr, E>
@@ -50,18 +102,40 @@ pub fn check_expression_against<E>(
 where
     E: From<WellTypedError> + From<InferenceError>,
 {
+    typecheck_expression_against::<E>(data, scope, expr, expected, typing).map(|_| ())
+}
+
+/// As [check_expression_against], and returns the checked expression, which
+/// `merc_lowering::lower_expression` lowers to a term of sort `expected`. The variables of `scope`
+/// that occur in it are lowered to free variables.
+pub fn typecheck_expression_against<E>(
+    data: &mut DataSpecification,
+    scope: &Scope,
+    expr: &DataExpr,
+    expected: ResolvedSortId,
+    typing: &mut TypingInfo,
+) -> Result<TypedExpression, E>
+where
+    E: From<WellTypedError> + From<InferenceError>,
+{
     let lowered = prepare_expression::<E>(data, expr)?;
     let (ctx, spec) = data.context_and_specs_mut();
     let equation_typing = infer_expression_in_scope(ctx, spec, &lowered, scope, Some(expected))?;
-    typing.merge(typing_info::build(
+    let info = typing_info::build(
         data,
         Roots::ExpressionAgainst {
             expr: &lowered,
             expected,
         },
         &equation_typing,
-    ));
-    Ok(())
+    );
+    typing.merge(info.clone());
+    Ok(TypedExpression {
+        expr: lowered,
+        typing: equation_typing,
+        info,
+        expected: Some(expected),
+    })
 }
 
 /// Brings `variables`, whose sorts are already resolved to `sorts`, into `scope`, and records each
@@ -91,7 +165,7 @@ pub fn declare_variables<'a, V, S>(
 }
 
 /// Resolves the sorts of the given binder variables with `resolve`, recording their sort
-/// references, and declares them (see [`declare_variables`]).
+/// references, and declares them (see [`declare_variables`]). Fails when two have the same name.
 pub fn collect_binder_sorts<E, F>(
     data: &mut DataSpecification,
     scope: &mut Vec<(VarId, ResolvedSortId)>,
@@ -101,8 +175,10 @@ pub fn collect_binder_sorts<E, F>(
     mut resolve: F,
 ) -> Result<(), E>
 where
+    E: From<WellTypedError>,
     F: FnMut(&mut DataSpecification, &SortExpression) -> Result<ResolvedSortId, E>,
 {
+    check_distinct_variables(variables)?;
     let mut sorts = Vec::with_capacity(variables.len());
     for var in variables {
         typing_info::collect_sort_name_references(&var.sort, sort_references);

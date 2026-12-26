@@ -303,10 +303,6 @@ mod tests {
         }
     }
 
-    fn template_variable() -> SortExpression {
-        BasicSort::new("S").into()
-    }
-
     #[test]
     #[cfg_attr(miri, ignore)] // pest calls into psm, which miri does not support.
     fn test_numeric_symbols_match_their_declarations() {
@@ -327,7 +323,7 @@ mod tests {
     #[test]
     #[cfg_attr(miri, ignore)] // pest calls into psm, which miri does not support.
     fn test_container_symbols_match_their_declarations() {
-        let s = template_variable();
+        let s: SortExpression = BasicSort::new("S").into();
         assert_declared(empty_list(&s), &[spec!(LIST), spec!(LIST64)]);
         assert_declared(empty_fset(&s), &[spec!(FSET), spec!(FSET64)]);
         assert_declared(empty_fbag(&s), &[spec!(FBAG), spec!(FBAG64)]);

@@ -12,14 +12,12 @@ use log::log_enabled;
 use log::trace;
 use log::warn;
 use merc_aterm::Term;
-use merc_data::BinderType;
-use merc_data::DataAbstractionRef;
 use merc_data::DataExpression;
 use merc_data::DataExpressionKind;
 use merc_data::DataExpressionRef;
 use merc_data::DataFunctionSymbol;
 use merc_data::DataVariable;
-use merc_data::MachineWordOp;
+use merc_data::NativeOperation;
 use merc_data::free_variables;
 use merc_data::is_data_application;
 use merc_data::is_data_binder;
@@ -42,7 +40,8 @@ use super::MatchGoal;
 /// The Set Automaton used to find all matching patterns in a term.
 pub struct SetAutomaton<T> {
     states: Vec<State>,
-    transitions: FxHashMap<(usize, usize), Transition<T>>,
+    /// By state, operation id and number of arguments.
+    transitions: FxHashMap<(usize, usize, usize), Transition<T>>,
     /// Per state, the destinations for a label that holds no symbol with a transition; see
     /// [SetAutomaton::fallback_destinations].
     fallbacks: Vec<SmallVec<[(DataPosition, usize); 1]>>,
@@ -71,9 +70,8 @@ pub struct Transition<T> {
     pub announcements: SmallVec<[(MatchAnnouncement, T); 1]>,
     pub destinations: SmallVec<[(DataPosition, usize); 1]>,
 
-    /// Set when `symbol` is a machine-word operation, which is evaluated
-    /// natively instead of being governed by rewrite rules.
-    pub native: Option<MachineWordOp>,
+    /// Set when `symbol` is evaluated natively instead of being governed by rewrite rules.
+    pub native: Option<NativeOperation>,
 }
 
 /// The result of walking the automaton to find a match for a term, shared by
@@ -81,8 +79,7 @@ pub struct Transition<T> {
 pub enum MatchResult<'a, T> {
     /// An ordinary rewrite rule matched at the term's root.
     Rule(&'a MatchAnnouncement, &'a T),
-    /// The term's head symbol is a machine-word operation, and it evaluated
-    /// (all its arguments were concrete) to this result.
+    /// The term's head symbol is a native operation, and it evaluated to this result.
     Native(DataExpression),
 }
 
@@ -106,7 +103,7 @@ impl MatchObligation {
 /// This is only used during construction to avoid creating all the goals for
 /// the initial state.
 #[derive(Debug)]
-enum GoalsOrInitial {
+pub(super) enum GoalsOrInitial {
     InitialState,
     Goals(Vec<MatchGoal>),
 }
@@ -122,56 +119,40 @@ impl<M> SetAutomaton<M> {
     where
         F: Fn(&Rule) -> M,
     {
-        Self::build(spec, annotate, apma, false)
-    }
-
-    /// Like [SetAutomaton::new] for an APMA, but also keeps the rules with `exists`/`forall`
-    /// binders in their right-hand side, for a rewriter that evaluates
-    /// [Instruction::Binder](crate::utilities::Instruction::Binder).
-    pub fn with_binders<F>(spec: &RewriteSpecification, annotate: F) -> SetAutomaton<M>
-    where
-        F: Fn(&Rule) -> M,
-    {
-        Self::build(spec, annotate, true, true)
-    }
-
-    fn build<F>(spec: &RewriteSpecification, annotate: F, apma: bool, binders: bool) -> SetAutomaton<M>
-    where
-        F: Fn(&Rule) -> M,
-    {
         let start = Instant::now();
 
         // States are labelled s0, s1, s2, etcetera. state_counter keeps track of count.
         let mut state_counter: usize = 1;
 
         // Remove rules that we cannot deal with
-        let mut supported_rules: Vec<Rule> = spec
+        let supported_rules: Vec<Rule> = spec
             .rewrite_rules()
             .iter()
-            .filter(|rule| is_supported_rule_with(rule, binders))
+            .filter(|rule| is_supported_rule(rule))
             .map(Rule::clone)
             .collect();
 
-        remove_rules_with_conflicting_arities(spec, &mut supported_rules);
-
-        // Find the indices of all the function symbols.
+        // All function symbols with the numbers of arguments that they occur with. A symbol such as
+        // `@false_` of the set equations, which occurs both as a constant and applied, is a
+        // different symbol for every number of arguments.
         let symbols = {
-            let mut symbols = HashMap::default();
+            let mut symbols: HashSet<(DataFunctionSymbol, usize)> = HashSet::default();
 
             for rule in &supported_rules {
-                rule_symbols(rule, &mut |symbol, arity| add_symbol(symbol, arity, &mut symbols));
+                rule_symbols(rule, &mut |symbol, arity| {
+                    symbols.insert((symbol, arity));
+                });
             }
 
             // The term being rewritten may contain machine numbers even when no
             // rule mentions one, so the stand-in symbol always needs a transition
             // for matching to be able to step over such a position.
-            add_symbol(machine_number_symbol(), 0, &mut symbols);
+            symbols.insert((machine_number_symbol(), 0));
 
-            // Machine-word operations have no rules of their own — they are
-            // `defined_by_code` — so without this they would have no transition
-            // at all and could never be recognised as native ops.
+            // Native operations have no rules of their own, so without this they
+            // would have no transition at all and could never be recognised.
             for (symbol, op) in spec.native_symbols() {
-                add_symbol(symbol.clone(), op.arity(), &mut symbols);
+                symbols.insert((symbol.clone(), op.arity()));
             }
 
             symbols
@@ -182,7 +163,7 @@ impl<M> SetAutomaton<M> {
         // already paired each symbol with its operation exactly once; this
         // table lets the state × symbol loop below look that up for every
         // state without ever touching a string again.
-        let native_ops: FxHashMap<usize, MachineWordOp> = spec
+        let native_ops: FxHashMap<usize, NativeOperation> = spec
             .native_symbols()
             .iter()
             .map(|(symbol, op)| (symbol.operation_id(), *op))
@@ -233,7 +214,7 @@ impl<M> SetAutomaton<M> {
         // with the arity of the observed term, and a label that holds no symbol at all.
         let unknown = unknown_symbol();
         debug_assert!(
-            !symbols.contains_key(&unknown),
+            symbols.iter().all(|(symbol, _)| *symbol != unknown),
             "The stand-in for unknown symbols must not occur in a rule"
         );
 
@@ -241,10 +222,16 @@ impl<M> SetAutomaton<M> {
         while let Some(s_index) = queue.pop_front() {
             // The fallback is derived for arity zero: the arguments of an unknown symbol are not
             // covered by its destinations, the rewriter starts them in the initial state.
-            let fallback = std::iter::once((&unknown, &0usize));
-            for (symbol, arity) in symbols.iter().chain(fallback) {
-                let (mut announcements, pos_to_goals) =
-                    states[s_index].derive_transition(symbol, *arity, &supported_rules, apma);
+            let fallback = std::iter::once((&unknown, 0));
+            for (symbol, arity) in symbols.iter().map(|(symbol, arity)| (symbol, *arity)).chain(fallback) {
+                let (mut announcements, pos_to_goals) = derive_transition(
+                    states[s_index].match_goals.iter(),
+                    &states[s_index].label,
+                    symbol,
+                    arity,
+                    &supported_rules,
+                    apma,
+                );
 
                 announcements.sort_by(|ma1, ma2| ma1.position.cmp(&ma2.position));
 
@@ -284,7 +271,10 @@ impl<M> SetAutomaton<M> {
                 // A transition that announces nothing and leads nowhere matches no pattern, as a
                 // missing one does. Most pairs of a state and a symbol are such a dead end, so
                 // storing them would dominate the automaton's size.
-                let native = native_ops.get(&symbol.operation_id()).copied();
+                let native = native_ops
+                    .get(&symbol.operation_id())
+                    .copied()
+                    .filter(|op| op.arity() == arity);
                 if announcements.is_empty() && destinations.is_empty() && native.is_none() {
                     continue;
                 }
@@ -300,14 +290,14 @@ impl<M> SetAutomaton<M> {
 
                 // Add the resulting outgoing transition to the state.
                 debug_assert!(
-                    !&transitions.contains_key(&(s_index, symbol.operation_id())),
+                    !&transitions.contains_key(&(s_index, symbol.operation_id(), arity)),
                     "Set automaton should not contain duplicated transitions"
                 );
                 transitions.insert(
-                    (s_index, symbol.operation_id()),
+                    (s_index, symbol.operation_id(), arity),
                     Transition {
                         symbol: symbol.clone(),
-                        arity: *arity,
+                        arity,
                         announcements,
                         destinations,
                         native,
@@ -362,18 +352,11 @@ impl<M> SetAutomaton<M> {
         &self.states
     }
 
-    /// Returns the transition for the given state and function symbol operation
-    /// id, if one exists.
-    pub fn get_transition(&self, state: usize, operation_id: usize) -> Option<&Transition<M>> {
-        self.transitions.get(&(state, operation_id))
-    }
-
     /// Returns the transition for the given state, function symbol operation id and number of
     /// arguments of the observed term, if one exists. A symbol that occurs in the rules with a
     /// different arity is a different symbol, so it has no transition here.
     pub fn get_transition_with_arity(&self, state: usize, operation_id: usize, arity: usize) -> Option<&Transition<M>> {
-        self.get_transition(state, operation_id)
-            .filter(|transition| transition.arity == arity)
+        self.transitions.get(&(state, operation_id, arity))
     }
 
     /// Returns the destinations to take from `state` when its label holds a term that has no
@@ -393,7 +376,7 @@ impl<M> SetAutomaton<M> {
     pub fn iter_transitions(&self) -> impl Iterator<Item = (usize, usize, &Transition<M>)> {
         self.transitions
             .iter()
-            .map(|(&(state, operation_id), transition)| (state, operation_id, transition))
+            .map(|(&(state, operation_id, _), transition)| (state, operation_id, transition))
     }
 
     /// Provides a formatter for the .dot file format
@@ -428,316 +411,9 @@ pub struct State {
 }
 
 impl State {
-    /// Derives the outgoing transition for `symbol`: the match announcements it completes, and
-    /// its destinations as sets of match goals rather than full states, since it is not yet known
-    /// whether a destination state already exists.
-    fn derive_transition(
-        &self,
-        symbol: &DataFunctionSymbol,
-        arity: usize,
-        rewrite_rules: &[Rule],
-        apma: bool,
-    ) -> (Vec<MatchAnnouncement>, Vec<(DataPosition, GoalsOrInitial)>) {
-        // Computes the derivative containing the goals that are completed, unchanged and reduced
-        let mut derivative = self.compute_derivative(symbol, arity);
-
-        // The outputs/matching patterns of the transitions are those who are completed
-        let outputs = derivative.completed.into_iter().map(|x| x.announcement).collect();
-
-        // The new match goals are the unchanged and reduced match goals.
-        let mut new_match_goals = derivative.unchanged;
-        new_match_goals.append(&mut derivative.reduced);
-
-        let mut destinations = vec![];
-        // If we are building an APMA we do not deepen the position or create a hypertransitions
-        // with multiple endpoints
-        if apma {
-            if !new_match_goals.is_empty() {
-                destinations.push((DataPosition::empty(), GoalsOrInitial::Goals(new_match_goals)));
-            }
-        } else {
-            Self::build_set_automaton_destinations(
-                &self.label,
-                arity,
-                rewrite_rules,
-                new_match_goals,
-                &mut destinations,
-            );
-        }
-
-        // Sort the destination such that transitions which do not deepen the position are listed first
-        destinations.sort_unstable_by(|(pos1, _), (pos2, _)| pos1.cmp(pos2));
-        (outputs, destinations)
-    }
-
-    /// Partitions match goals, computes greatest-common-prefix destinations, and
-    /// adds fresh match goals for each argument position not covered by an
-    /// existing partition.
-    fn build_set_automaton_destinations(
-        label: &DataPosition,
-        arity: usize,
-        rewrite_rules: &[Rule],
-        new_match_goals: Vec<MatchGoal>,
-        destinations: &mut Vec<(DataPosition, GoalsOrInitial)>,
-    ) {
-        let partitioned = MatchGoal::partition(new_match_goals);
-
-        // Get the greatest common prefix and shorten the positions
-        let mut obligations_per_partition = vec![];
-        let mut gcp_length_per_partition = vec![];
-        for p in partitioned {
-            let mut obligation_positions = vec![];
-            for goal in &p {
-                for obligation in &goal.obligations {
-                    obligation_positions.push(obligation.position.clone());
-                }
-            }
-            obligations_per_partition.push(obligation_positions);
-
-            let gcp = MatchGoal::greatest_common_prefix(&p);
-            let gcp_length = gcp.len();
-            gcp_length_per_partition.push(gcp_length);
-            let mut goals = MatchGoal::remove_prefix(p, gcp_length);
-            goals.sort_unstable();
-            destinations.push((gcp, GoalsOrInitial::Goals(goals)));
-        }
-
-        Self::add_fresh_match_goals(
-            label,
-            arity,
-            rewrite_rules,
-            &obligations_per_partition,
-            &gcp_length_per_partition,
-            destinations,
-        );
-    }
-
-    /// Adds fresh match goals for argument positions `1..=arity` that are not
-    /// covered by an existing partition.
-    fn add_fresh_match_goals(
-        label: &DataPosition,
-        arity: usize,
-        rewrite_rules: &[Rule],
-        obligations_per_partition: &[Vec<DataPosition>],
-        gcp_length_per_partition: &[usize],
-        destinations: &mut Vec<(DataPosition, GoalsOrInitial)>,
-    ) {
-        // Handle fresh match goals, they are the positions Label(state).i
-        // where i is between 1 and the arity of the function symbol of
-        // the transition. Position 1 is the first argument.
-        for i in 1..arity + 1 {
-            let mut pos = label.clone();
-            pos.push(i);
-
-            // Obligation positions, not announcement positions: the latter are
-            // empty for root-anchored goals and an empty position is a prefix
-            // of every position, so every fresh subtree would be merged and
-            // construction would not terminate in practice.
-            //
-            // Every obligation lies at or below its announcement position, so
-            // this only ever splits off fresh positions that the announcement
-            // test would have merged. Root-anchored goals still determine the
-            // state label, and the partition's prefix sorts before the split-off
-            // position, so root matches are still attempted first. What changes
-            // is the order in which sibling subterms are explored once the root
-            // goals fail.
-            let partition_key = obligations_per_partition
-                .iter()
-                .enumerate()
-                .find(|(_, obligation_positions)| {
-                    obligation_positions
-                        .iter()
-                        .any(|op| MatchGoal::pos_comparable(&pos, op))
-                })
-                .map(|(k, _)| k);
-
-            if let Some(key) = partition_key {
-                // If the fresh goals fall in an existing partition
-                let gcp_length = gcp_length_per_partition[key];
-                debug_assert!(
-                    gcp_length <= pos.len(),
-                    "greatest common prefix cannot be deeper than the fresh position"
-                );
-                let pos = DataPosition::new(&pos.indices()[gcp_length..]);
-
-                // Add the fresh goals to the partition
-                if let GoalsOrInitial::Goals(goals) = &mut destinations[key].1 {
-                    for rr in rewrite_rules {
-                        goals.push(MatchGoal {
-                            obligations: vec![MatchObligation::new(rr.lhs.clone(), pos.clone())],
-                            announcement: MatchAnnouncement {
-                                rule: (*rr).clone(),
-                                position: pos.clone(),
-                                symbols_seen: 0,
-                            },
-                        });
-                    }
-                }
-            } else {
-                // The transition is simply to the initial state
-                // GoalsOrInitial::InitialState avoids unnecessary work of creating all these fresh goals
-                destinations.push((pos, GoalsOrInitial::InitialState));
-            }
-        }
-    }
-
-    /// Classifies a match goal against the current symbol and label, returning
-    /// which bucket it belongs to.
-    fn classify_match_goal(
-        mg: &MatchGoal,
-        symbol: &DataFunctionSymbol,
-        label: &DataPosition,
-    ) -> MatchGoalClassification {
-        debug_assert!(
-            !mg.obligations.is_empty(),
-            "The obligations should never be empty, should be completed then"
-        );
-
-        // Completed match goals
-        if mg.obligations.len() == 1
-            && mg.obligations.iter().any(|mo| {
-                mo.position == *label
-                    && mo.pattern.data_function_symbol() == symbol.copy()
-                    && mo.pattern.data_arguments().all(|x| is_data_variable(&x))
-            })
-        {
-            return MatchGoalClassification::Completed;
-        }
-
-        // Discarded: head symbol does not match
-        if mg
-            .obligations
-            .iter()
-            .any(|mo| mo.position == *label && mo.pattern.data_function_symbol() != symbol.copy())
-        {
-            return MatchGoalClassification::Discarded;
-        }
-
-        // Unchanged match goals
-        if mg.obligations.iter().all(|mo| mo.position != *label) {
-            return MatchGoalClassification::Unchanged;
-        }
-
-        MatchGoalClassification::Reducible
-    }
-
-    /// For a transition 'symbol' of state 'self' this function computes which match goals are
-    /// completed, unchanged and reduced.
-    fn compute_derivative(&self, symbol: &DataFunctionSymbol, arity: usize) -> Derivative {
-        let mut result = Derivative {
-            completed: vec![],
-            unchanged: vec![],
-            reduced: vec![],
-        };
-
-        for mg in &self.match_goals {
-            match Self::classify_match_goal(mg, symbol, &self.label) {
-                MatchGoalClassification::Completed => {
-                    result.completed.push(mg.clone());
-                }
-                MatchGoalClassification::Discarded => {
-                    // Match goal is discarded since head symbol does not match.
-                }
-                MatchGoalClassification::Unchanged => {
-                    let mut mg = mg.clone();
-                    if mg.announcement.rule.lhs
-                        != mg
-                            .obligations
-                            .first()
-                            .expect("A match goal has at least one obligation")
-                            .pattern
-                    {
-                        mg.announcement.symbols_seen += 1;
-                    }
-                    result.unchanged.push(mg.clone());
-                }
-                MatchGoalClassification::Reducible => {
-                    let mut mg = mg.clone();
-                    let mut new_obligations = vec![];
-
-                    for mo in mg.obligations {
-                        if mo.pattern.data_function_symbol() == symbol.copy() && mo.position == self.label {
-                            // Reduced match obligation
-                            for (index, t) in mo.pattern.data_arguments().enumerate() {
-                                assert!(
-                                    index < arity,
-                                    "This pattern associates function symbol {:?} with different arities {} and {}",
-                                    symbol,
-                                    index + 1,
-                                    arity
-                                );
-
-                                if !is_data_variable(&t) {
-                                    let mut new_pos = mo.position.clone();
-                                    new_pos.push(index + 1);
-                                    new_obligations.push(MatchObligation {
-                                        pattern: t.protect(),
-                                        position: new_pos,
-                                    });
-                                }
-                            }
-                        } else {
-                            // remains unchanged
-                            new_obligations.push(mo.clone());
-                        }
-                    }
-
-                    new_obligations.sort_unstable_by_key(|mo1| mo1.position.len());
-                    mg.obligations = new_obligations;
-                    mg.announcement.symbols_seen += 1;
-
-                    result.reduced.push(mg);
-                }
-            }
-        }
-
-        trace!(
-            "=== compute_derivative(symbol = {}, label = {}) ===",
-            symbol, self.label
-        );
-        trace!("Match goals: {{");
-        for mg in &self.match_goals {
-            trace!("\t {mg:?}");
-        }
-
-        trace!("}}");
-        trace!("Completed: {{");
-        for mg in &result.completed {
-            trace!("\t {mg:?}");
-        }
-
-        trace!("}}");
-        trace!("Unchanged: {{");
-        for mg in &result.unchanged {
-            trace!("\t {mg:?}");
-        }
-
-        trace!("}}");
-        trace!("Reduced: {{");
-        for mg in &result.reduced {
-            trace!("\t {mg:?}");
-        }
-        trace!("}}");
-
-        result
-    }
-
     /// Create a state from a set of match goals
     fn new(goals: Vec<MatchGoal>) -> State {
-        // The label of the state is the smallest position of the match obligations of the root match goals.
-        // This design decision was taken as it presumably has two advantages.
-        // 1. Patterns that overlap will be more quickly distinguished, potentially decreasing
-        // the size of the automaton.
-        // 2. The average lookahead may be shorter.
-        let label = goals
-            .iter()
-            .filter(|goal| goal.announcement.position.is_empty())
-            .flat_map(|goal| &goal.obligations)
-            .map(|obligation| &obligation.position)
-            .min()
-            .expect("A state has a root match goal, which has at least one obligation")
-            .clone();
-
+        let label = state_label(goals.iter());
         State {
             label,
             match_goals: goals,
@@ -753,6 +429,308 @@ impl State {
     pub fn match_goals(&self) -> &[MatchGoal] {
         &self.match_goals
     }
+}
+
+/// Derives the outgoing transition for `symbol` of the state with the given match goals and label:
+/// the match announcements it completes, and
+/// its destinations as sets of match goals rather than full states, since it is not yet known
+/// whether a destination state already exists.
+pub(super) fn derive_transition<'a>(
+    match_goals: impl Iterator<Item = &'a MatchGoal>,
+    label: &DataPosition,
+    symbol: &DataFunctionSymbol,
+    arity: usize,
+    rewrite_rules: &[Rule],
+    apma: bool,
+) -> (Vec<MatchAnnouncement>, Vec<(DataPosition, GoalsOrInitial)>) {
+    // Computes the derivative containing the goals that are completed, unchanged and reduced
+    let mut derivative = compute_derivative(match_goals, label, symbol, arity);
+
+    // The outputs/matching patterns of the transitions are those who are completed
+    let outputs = derivative.completed.into_iter().map(|x| x.announcement).collect();
+
+    // The new match goals are the unchanged and reduced match goals.
+    let mut new_match_goals = derivative.unchanged;
+    new_match_goals.append(&mut derivative.reduced);
+
+    let mut destinations = vec![];
+    // If we are building an APMA we do not deepen the position or create a hypertransitions
+    // with multiple endpoints
+    if apma {
+        if !new_match_goals.is_empty() {
+            destinations.push((DataPosition::empty(), GoalsOrInitial::Goals(new_match_goals)));
+        }
+    } else {
+        build_set_automaton_destinations(label, arity, rewrite_rules, new_match_goals, &mut destinations);
+    }
+
+    // Sort the destination such that transitions which do not deepen the position are listed first
+    destinations.sort_unstable_by(|(pos1, _), (pos2, _)| pos1.cmp(pos2));
+    (outputs, destinations)
+}
+
+/// Partitions match goals, computes greatest-common-prefix destinations, and
+/// adds fresh match goals for each argument position not covered by an
+/// existing partition.
+fn build_set_automaton_destinations(
+    label: &DataPosition,
+    arity: usize,
+    rewrite_rules: &[Rule],
+    new_match_goals: Vec<MatchGoal>,
+    destinations: &mut Vec<(DataPosition, GoalsOrInitial)>,
+) {
+    let partitioned = MatchGoal::partition(new_match_goals);
+
+    // Get the greatest common prefix and shorten the positions
+    let mut obligations_per_partition = vec![];
+    let mut gcp_length_per_partition = vec![];
+    for p in partitioned {
+        let mut obligation_positions = vec![];
+        for goal in &p {
+            for obligation in &goal.obligations {
+                obligation_positions.push(obligation.position.clone());
+            }
+        }
+        obligations_per_partition.push(obligation_positions);
+
+        let gcp = MatchGoal::greatest_common_prefix(&p);
+        let gcp_length = gcp.len();
+        gcp_length_per_partition.push(gcp_length);
+        let mut goals = MatchGoal::remove_prefix(p, gcp_length);
+        goals.sort_unstable();
+        destinations.push((gcp, GoalsOrInitial::Goals(goals)));
+    }
+
+    add_fresh_match_goals(
+        label,
+        arity,
+        rewrite_rules,
+        &obligations_per_partition,
+        &gcp_length_per_partition,
+        destinations,
+    );
+}
+
+/// Adds fresh match goals for argument positions `1..=arity` that are not
+/// covered by an existing partition.
+fn add_fresh_match_goals(
+    label: &DataPosition,
+    arity: usize,
+    rewrite_rules: &[Rule],
+    obligations_per_partition: &[Vec<DataPosition>],
+    gcp_length_per_partition: &[usize],
+    destinations: &mut Vec<(DataPosition, GoalsOrInitial)>,
+) {
+    // Handle fresh match goals, they are the positions Label(state).i
+    // where i is between 1 and the arity of the function symbol of
+    // the transition. Position 1 is the first argument.
+    for i in 1..arity + 1 {
+        let mut pos = label.clone();
+        pos.push(i);
+
+        // Obligation positions, not announcement positions: the latter are
+        // empty for root-anchored goals and an empty position is a prefix
+        // of every position, so every fresh subtree would be merged and
+        // construction would not terminate in practice.
+        //
+        // Every obligation lies at or below its announcement position, so
+        // this only ever splits off fresh positions that the announcement
+        // test would have merged. Root-anchored goals still determine the
+        // state label, and the partition's prefix sorts before the split-off
+        // position, so root matches are still attempted first. What changes
+        // is the order in which sibling subterms are explored once the root
+        // goals fail.
+        let partition_key = obligations_per_partition
+            .iter()
+            .enumerate()
+            .find(|(_, obligation_positions)| {
+                obligation_positions
+                    .iter()
+                    .any(|op| MatchGoal::pos_comparable(&pos, op))
+            })
+            .map(|(k, _)| k);
+
+        if let Some(key) = partition_key {
+            // If the fresh goals fall in an existing partition
+            let gcp_length = gcp_length_per_partition[key];
+            debug_assert!(
+                gcp_length <= pos.len(),
+                "greatest common prefix cannot be deeper than the fresh position"
+            );
+            let pos = DataPosition::new(&pos.indices()[gcp_length..]);
+
+            // Add the fresh goals to the partition
+            if let GoalsOrInitial::Goals(goals) = &mut destinations[key].1 {
+                for rr in rewrite_rules {
+                    goals.push(MatchGoal {
+                        obligations: vec![MatchObligation::new(rr.lhs.clone(), pos.clone())],
+                        announcement: MatchAnnouncement {
+                            rule: (*rr).clone(),
+                            position: pos.clone(),
+                            symbols_seen: 0,
+                        },
+                    });
+                }
+            }
+        } else {
+            // The transition is simply to the initial state
+            // GoalsOrInitial::InitialState avoids unnecessary work of creating all these fresh goals
+            destinations.push((pos, GoalsOrInitial::InitialState));
+        }
+    }
+}
+
+/// Classifies a match goal against the current symbol and label, returning
+/// which bucket it belongs to.
+fn classify_match_goal(
+    mg: &MatchGoal,
+    symbol: &DataFunctionSymbol,
+    arity: usize,
+    label: &DataPosition,
+) -> MatchGoalClassification {
+    let has_symbol = |pattern: &DataExpression| {
+        pattern.data_function_symbol() == symbol.copy() && pattern.data_arguments().len() == arity
+    };
+
+    debug_assert!(
+        !mg.obligations.is_empty(),
+        "The obligations should never be empty, should be completed then"
+    );
+
+    // Completed match goals
+    if mg.obligations.len() == 1
+        && mg.obligations.iter().any(|mo| {
+            mo.position == *label
+                && has_symbol(&mo.pattern)
+                && mo.pattern.data_arguments().all(|x| is_data_variable(&x))
+        })
+    {
+        return MatchGoalClassification::Completed;
+    }
+
+    // Discarded: head symbol does not match
+    if mg
+        .obligations
+        .iter()
+        .any(|mo| mo.position == *label && !has_symbol(&mo.pattern))
+    {
+        return MatchGoalClassification::Discarded;
+    }
+
+    // Unchanged match goals
+    if mg.obligations.iter().all(|mo| mo.position != *label) {
+        return MatchGoalClassification::Unchanged;
+    }
+
+    MatchGoalClassification::Reducible
+}
+
+/// For a transition `symbol` of the state with the given match goals and label, this function computes which match goals are
+/// completed, unchanged and reduced.
+fn compute_derivative<'a>(
+    match_goals: impl Iterator<Item = &'a MatchGoal>,
+    label: &DataPosition,
+    symbol: &DataFunctionSymbol,
+    arity: usize,
+) -> Derivative {
+    let mut result = Derivative {
+        completed: vec![],
+        unchanged: vec![],
+        reduced: vec![],
+    };
+
+    for mg in match_goals {
+        trace!("Match goal: {mg:?}");
+        match classify_match_goal(mg, symbol, arity, label) {
+            MatchGoalClassification::Completed => {
+                result.completed.push(mg.clone());
+            }
+            MatchGoalClassification::Discarded => {
+                // Match goal is discarded since head symbol does not match.
+            }
+            MatchGoalClassification::Unchanged => {
+                let mut mg = mg.clone();
+                if mg.announcement.rule.lhs
+                    != mg
+                        .obligations
+                        .first()
+                        .expect("A match goal has at least one obligation")
+                        .pattern
+                {
+                    mg.announcement.symbols_seen += 1;
+                }
+                result.unchanged.push(mg.clone());
+            }
+            MatchGoalClassification::Reducible => {
+                let mut mg = mg.clone();
+                let mut new_obligations = vec![];
+
+                for mo in mg.obligations {
+                    // The goal is not discarded, so the pattern has the symbol at the label.
+                    if mo.position == *label {
+                        // Reduced match obligation
+                        for (index, t) in mo.pattern.data_arguments().enumerate() {
+                            if !is_data_variable(&t) {
+                                let mut new_pos = mo.position.clone();
+                                new_pos.push(index + 1);
+                                new_obligations.push(MatchObligation {
+                                    pattern: t.protect(),
+                                    position: new_pos,
+                                });
+                            }
+                        }
+                    } else {
+                        // remains unchanged
+                        new_obligations.push(mo.clone());
+                    }
+                }
+
+                new_obligations.sort_unstable_by_key(|mo1| mo1.position.len());
+                mg.obligations = new_obligations;
+                mg.announcement.symbols_seen += 1;
+
+                result.reduced.push(mg);
+            }
+        }
+    }
+
+    trace!("=== compute_derivative(symbol = {}, label = {}) ===", symbol, label);
+    trace!("Completed: {{");
+    for mg in &result.completed {
+        trace!("\t {mg:?}");
+    }
+
+    trace!("}}");
+    trace!("Unchanged: {{");
+    for mg in &result.unchanged {
+        trace!("\t {mg:?}");
+    }
+
+    trace!("}}");
+    trace!("Reduced: {{");
+    for mg in &result.reduced {
+        trace!("\t {mg:?}");
+    }
+    trace!("}}");
+
+    result
+}
+
+/// Returns the label of the state with the given match goals.
+///
+/// It is the smallest position of the match obligations of the root match goals. This design decision
+/// was taken as it presumably has two advantages.
+/// 1. Patterns that overlap will be more quickly distinguished, potentially decreasing
+///    the size of the automaton.
+/// 2. The average lookahead may be shorter.
+pub(super) fn state_label<'a>(goals: impl Iterator<Item = &'a MatchGoal>) -> DataPosition {
+    goals
+        .filter(|goal| goal.announcement.position.is_empty())
+        .flat_map(|goal| &goal.obligations)
+        .map(|obligation| &obligation.position)
+        .min()
+        .expect("A state has a root match goal, which has at least one obligation")
+        .clone()
 }
 
 /// The stand-in function symbol under which every machine number is matched.
@@ -776,69 +754,29 @@ pub(crate) fn machine_number_symbol() -> DataFunctionSymbol {
 /// The stand-in function symbol from which [SetAutomaton::fallback_destinations] are derived. It
 /// differs from every symbol in the rules, so every match goal that inspects the label is
 /// discarded by it.
-fn unknown_symbol() -> DataFunctionSymbol {
+pub(super) fn unknown_symbol() -> DataFunctionSymbol {
     DataFunctionSymbol::new("@unknown_symbol@")
 }
 
-/// Adds the given function symbol to the indexed symbols. Errors when a
-/// function symbol is overloaded with different arities.
-fn add_symbol(function_symbol: DataFunctionSymbol, arity: usize, symbols: &mut HashMap<DataFunctionSymbol, usize>) {
-    if let Some(x) = symbols.get(&function_symbol) {
-        assert_eq!(
-            *x, arity,
-            "Function symbol {function_symbol} occurs with different arities",
-        );
-    } else {
-        symbols.insert(function_symbol, arity);
-    }
+/// Returns false iff `t` has a binder, a where clause, or an application of a term that is not a
+/// function symbol.
+fn is_first_order_term(t: &DataExpression) -> bool {
+    t.iter().all(|subterm| {
+        !is_data_binder(&subterm)
+            && !is_data_where_clause(&subterm)
+            && (!is_data_application(&subterm) || is_data_function_symbol(&subterm.arg(0)))
+    })
 }
 
-/// Returns false iff this is a higher order term, of the shape t(t_0, ..., t_n), contains a
-/// where clause, a binder (unless `binders` allows an `exists`/`forall`), or is an unknown term.
-fn is_supported_term(t: &DataExpression, binders: bool) -> bool {
-    for subterm in t.iter() {
-        if is_data_application(&subterm) && !is_data_function_symbol(&subterm.arg(0)) {
-            warn!("{} is higher order", DataExpressionRef::from(subterm.copy()));
-            return false;
-        }
-
-        // A lambda or comprehension could only be rebuilt, since their reduction is not
-        // implemented, so only the binders that the rewriter can decide are kept.
-        if is_data_binder(&subterm)
-            && !(binders
-                && matches!(
-                    DataAbstractionRef::from(subterm.copy()).binder_type(),
-                    BinderType::Exists | BinderType::Forall
-                ))
-        {
-            warn!(
-                "{} contains an unsupported binder",
-                DataExpressionRef::from(subterm.copy())
-            );
-            return false;
-        }
-
-        if is_data_where_clause(&subterm) {
-            warn!("{} contains a where clause", DataExpressionRef::from(subterm.copy()));
-            return false;
-        }
-    }
-
-    true
-}
-
-/// Checks whether the set automaton can use this rule: no higher order rules or binders, no
-/// machine number in its left-hand side, and every variable of its condition or right-hand side
-/// occurs in its left-hand side.
+/// Checks whether the set automaton can use this rule: its left-hand side is first order and has no
+/// machine number, and every variable of its condition or right-hand side occurs in its left-hand
+/// side.
+///
+/// The condition and the right-hand side can be any term. A rewriter makes a curried left-hand side
+/// first order before it builds the automaton, see [HigherOrder](crate::higher_order::HigherOrder).
 pub fn is_supported_rule(rule: &Rule) -> bool {
-    is_supported_rule_with(rule, false)
-}
-
-/// Like [is_supported_rule], but `binders` allows `exists`/`forall` binders in the right-hand
-/// side; see [SetAutomaton::with_binders].
-pub(crate) fn is_supported_rule_with(rule: &Rule, binders: bool) -> bool {
-    // There should be no terms of the shape t(t0,...,t_n)
-    if !is_supported_term(&rule.rhs, binders) || !is_supported_term(&rule.lhs, false) {
+    if !is_first_order_term(&rule.lhs) {
+        warn!("the left-hand side of '{rule}' is higher order; dropping the equation");
         return false;
     }
 
@@ -850,13 +788,18 @@ pub(crate) fn is_supported_rule_with(rule: &Rule, binders: bool) -> bool {
         return false;
     }
 
-    for cond in &rule.conditions {
-        if !is_supported_term(&cond.rhs, false) || !is_supported_term(&cond.lhs, false) {
-            return false;
-        }
-    }
-
     free_variables_occur_in_rhs(rule)
+}
+
+/// Checks whether every term of this rule is built from function symbols that are applied to
+/// arguments, variables and machine numbers.
+pub fn is_first_order_rule(rule: &Rule) -> bool {
+    is_first_order_term(&rule.lhs)
+        && is_first_order_term(&rule.rhs)
+        && rule
+            .conditions
+            .iter()
+            .all(|condition| is_first_order_term(&condition.lhs) && is_first_order_term(&condition.rhs))
 }
 
 /// Returns false iff `expr` has a free variable outside `lhs_variables`, warning about `rule`
@@ -894,43 +837,6 @@ fn free_variables_occur_in_rhs(rule: &Rule) -> bool {
     true
 }
 
-/// Removes from `rules` every rule that mentions a function symbol that occurs with more than one
-/// arity, among `rules`, the native symbols of `spec` and the machine number symbol.
-///
-/// The automaton indexes every function symbol with one arity. A symbol that occurs with two, such
-/// as `@false_` of the set equations both as a constant and applied, cannot be indexed, so terms
-/// with it are then left as they are, rather than the construction failing.
-pub(crate) fn remove_rules_with_conflicting_arities(spec: &RewriteSpecification, rules: &mut Vec<Rule>) {
-    let mut arities: HashMap<DataFunctionSymbol, HashSet<usize>> = HashMap::default();
-    for rule in rules.iter() {
-        rule_symbols(rule, &mut |symbol, arity| {
-            arities.entry(symbol).or_default().insert(arity);
-        });
-    }
-    arities.entry(machine_number_symbol()).or_default().insert(0);
-    for (symbol, op) in spec.native_symbols() {
-        arities.entry(symbol.clone()).or_default().insert(op.arity());
-    }
-
-    let conflicting: HashSet<DataFunctionSymbol> = arities
-        .into_iter()
-        .filter(|(_, arities)| arities.len() > 1)
-        .map(|(symbol, _)| symbol)
-        .collect();
-    if conflicting.is_empty() {
-        return;
-    }
-
-    rules.retain(|rule| {
-        let mut mentions = false;
-        rule_symbols(rule, &mut |symbol, _| mentions |= conflicting.contains(&symbol));
-        if mentions {
-            warn!("{rule} is not used, since it mentions a function symbol that occurs with different arities");
-        }
-        !mentions
-    });
-}
-
 /// Calls `record` with every function symbol of `rule`, in its left- and right-hand side and its
 /// conditions, and the arity that it occurs with.
 fn rule_symbols<F: FnMut(DataFunctionSymbol, usize)>(rule: &Rule, record: &mut F) {
@@ -950,16 +856,13 @@ fn find_symbols<F: FnMut(DataFunctionSymbol, usize)>(t: &DataExpressionRef<'_>, 
                 record(function_symbol.protect(), 0);
             }
             DataExpressionKind::Application(application) => {
-                // REC specifications should never contain this so it can be a debug error.
-                assert!(
-                    is_data_function_symbol(&application.data_function_symbol()),
-                    "Error in term {application}, higher order term rewrite systems are not supported"
-                );
-
-                record(
-                    application.data_function_symbol().protect(),
-                    application.data_arguments().len(),
-                );
+                // Any other head is visited as a subterm.
+                if is_data_function_symbol(&application.arg(0)) {
+                    record(
+                        application.data_function_symbol().protect(),
+                        application.data_arguments().len(),
+                    );
+                }
             }
             DataExpressionKind::MachineNumber(_) => {
                 // A machine number has no function symbol of its own, so it is represented by the
@@ -985,26 +888,19 @@ mod tests {
     use merc_data::DataWhrDecl;
 
     use super::*;
-    use crate::rewrite_specification::Condition;
-
-    fn rule(lhs: &str, rhs: &str, variables: &[&str]) -> Rule {
-        let variables: AHashSet<String> = variables.iter().map(|v| v.to_string()).collect();
-        Rule::new(
-            DataExpression::from_string_untyped(lhs, &variables).unwrap(),
-            DataExpression::from_string_untyped(rhs, &variables).unwrap(),
-        )
-    }
 
     #[test]
     fn test_unbound_right_hand_side_variable_is_unsupported() {
         // `y` is well-typed (it would just be an equation `f(x) = y`), but has no value to draw
         // from when `f(x)` matches — see `free_variables_occur_in_rhs`'s doc comment.
-        assert!(!is_supported_rule(&rule("f(x)", "y", &["x", "y"])));
+        assert!(!is_supported_rule(
+            &Rule::from_string("f(x)", "y", &["x", "y"]).unwrap()
+        ));
     }
 
     #[test]
     fn test_bound_right_hand_side_variable_is_supported() {
-        assert!(is_supported_rule(&rule("f(x)", "x", &["x"])));
+        assert!(is_supported_rule(&Rule::from_string("f(x)", "x", &["x"]).unwrap()));
     }
 
     #[test]
@@ -1013,41 +909,34 @@ mod tests {
         let y = DataVariable::from(DataExpression::from_string_untyped("y", &variables).unwrap());
         let body = DataExpression::from_string_untyped("f(x, y)", &variables).unwrap();
 
-        let mut supported = rule("g(x)", "x", &["x"]);
+        let mut supported = Rule::from_string("g(x)", "x", &["x"]).unwrap();
         supported.rhs = DataAbstraction::new(BinderType::Exists, std::slice::from_ref(&y), body.clone()).into();
         assert!(free_variables_occur_in_rhs(&supported));
 
         // A where clause's declared value is outside its scope, so `y` is free there.
-        let mut unsupported = rule("g(x)", "x", &["x"]);
+        let mut unsupported = Rule::from_string("g(x)", "x", &["x"]).unwrap();
         unsupported.rhs = DataWhereClause::new(body, &[DataWhrDecl::new(y.clone(), y.into())]).into();
         assert!(!free_variables_occur_in_rhs(&unsupported));
     }
 
     #[test]
-    fn test_quantifier_in_right_hand_side_needs_binder_support() {
+    fn test_rule_with_a_binder_is_supported_but_not_first_order() {
         let variables: AHashSet<String> = ["x", "y"].iter().map(|v| v.to_string()).collect();
         let y = DataVariable::from(DataExpression::from_string_untyped("y", &variables).unwrap());
         let body = DataExpression::from_string_untyped("f(x, y)", &variables).unwrap();
 
-        let mut quantifier = rule("g(x)", "x", &["x"]);
-        quantifier.rhs = DataAbstraction::new(BinderType::Exists, std::slice::from_ref(&y), body.clone()).into();
-        assert!(!is_supported_rule(&quantifier));
-        assert!(is_supported_rule_with(&quantifier, true));
-
-        let mut lambda = rule("g(x)", "x", &["x"]);
-        lambda.rhs = DataAbstraction::new(BinderType::Lambda, std::slice::from_ref(&y), body).into();
-        assert!(!is_supported_rule_with(&lambda, true));
+        for binder in [BinderType::Exists, BinderType::Lambda] {
+            let mut binder_rule = Rule::from_string("g(x)", "x", &["x"]).unwrap();
+            assert!(is_first_order_rule(&binder_rule));
+            binder_rule.rhs = DataAbstraction::new(binder, std::slice::from_ref(&y), body.clone()).into();
+            assert!(is_supported_rule(&binder_rule));
+            assert!(!is_first_order_rule(&binder_rule));
+        }
     }
 
     #[test]
     fn test_unbound_condition_variable_is_unsupported() {
-        let mut broken = rule("f(x)", "x", &["x", "y"]);
-        let variables: AHashSet<String> = ["x", "y"].iter().map(|v| v.to_string()).collect();
-        broken.conditions.push(Condition::new(
-            DataExpression::from_string_untyped("y", &variables).unwrap(),
-            DataExpression::from_string_untyped("x", &variables).unwrap(),
-            true,
-        ));
+        let broken = Rule::from_string_with_condition(("y", "x", true), "f(x)", "x", &["x", "y"]).unwrap();
         assert!(!is_supported_rule(&broken));
     }
 }

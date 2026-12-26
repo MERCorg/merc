@@ -1,8 +1,7 @@
 /// The rewrite engines that a [crate::DataRewriter] can use.
 ///
-/// Only [RewriterKind::Innermost] and [RewriterKind::Jitty] decide quantifiers, up to the default
-/// [merc_enumerate::EnumerationLimits]. The others ignore the rules with a binder in their
-/// right-hand side.
+/// [RewriterKind::Innermost], [RewriterKind::Jitty] and [RewriterKind::Sabre] decide quantifiers, up to the
+/// default [merc_enumerate::EnumerationLimits]. The others leave quantifiers undecided.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 #[cfg_attr(feature = "clap", derive(clap::ValueEnum))]
 pub enum RewriterKind {

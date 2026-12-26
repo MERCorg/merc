@@ -2,23 +2,25 @@
 
 use std::fmt;
 
+use ahash::AHashSet;
 use itertools::Itertools;
 use merc_data::DataExpression;
 use merc_data::DataFunctionSymbol;
-use merc_data::MachineWordOp;
 use merc_data::Mcrl2DataSpecification;
+use merc_data::NativeOperation;
+use merc_utilities::MercError;
 
 /// A rewrite specification is a set of rewrite rules, given by [Rule], plus
-/// the machine-word (`@word`) operations available natively.
+/// the operations that are evaluated natively.
 #[derive(Debug, Default, Clone)]
 pub struct RewriteSpecification {
     rewrite_rules: Vec<Rule>,
-    native_symbols: Vec<(DataFunctionSymbol, MachineWordOp)>,
+    native_symbols: Vec<(DataFunctionSymbol, NativeOperation)>,
 }
 
 impl RewriteSpecification {
     /// Create a new rewrite specification from the given rewrite rules, with
-    /// no native machine-word operations available.
+    /// no native operations available.
     pub fn new(rewrite_rules: Vec<Rule>) -> RewriteSpecification {
         RewriteSpecification {
             rewrite_rules,
@@ -35,7 +37,7 @@ impl RewriteSpecification {
     /// literal `true`, matching how the mCRL2 rewriter treats equation
     /// conditions.
     ///
-    /// The machine-word operations among `spec.constructors()` (`@zero_word`,
+    /// The native operations among `spec.constructors()` (`@zero_word`,
     /// `@succ_word`) and `spec.mappings()` (the rest) are carried along as
     /// [`RewriteSpecification::native_symbols`] — they have no equations of
     /// their own (they are `defined_by_code`), so they would otherwise be
@@ -56,7 +58,7 @@ impl RewriteSpecification {
             })
             .collect();
 
-        // Resolving a name to a `MachineWordOp` happens exactly once per native
+        // Resolving a name to a `NativeOperation` happens exactly once per native
         // symbol, here — every downstream consumer (the `SetAutomaton`, built
         // per state, per symbol) looks the operation up by the symbol's
         // identity instead of ever re-parsing its name.
@@ -64,7 +66,7 @@ impl RewriteSpecification {
             .constructors()
             .iter()
             .chain(spec.mappings())
-            .filter_map(|symbol| MachineWordOp::from_name(symbol.name().value()).map(|op| (symbol.clone(), op)))
+            .filter_map(|symbol| NativeOperation::from_name(symbol.name().value()).map(|op| (symbol.clone(), op)))
             .collect();
 
         RewriteSpecification {
@@ -73,8 +75,7 @@ impl RewriteSpecification {
         }
     }
 
-    /// Returns a specification with the given rules, and the native machine-word operations of
-    /// this one.
+    /// Returns a specification with the given rules, and the native operations of this one.
     pub(crate) fn with_rules(&self, rewrite_rules: Vec<Rule>) -> RewriteSpecification {
         RewriteSpecification {
             rewrite_rules,
@@ -87,9 +88,9 @@ impl RewriteSpecification {
         &self.rewrite_rules
     }
 
-    /// Returns the native machine-word operations available to this
+    /// Returns the native operations available to this
     /// specification, paired with their correctly-sorted function symbols.
-    pub fn native_symbols(&self) -> &[(DataFunctionSymbol, MachineWordOp)] {
+    pub fn native_symbols(&self) -> &[(DataFunctionSymbol, NativeOperation)] {
         &self.native_symbols
     }
 }
@@ -133,6 +134,45 @@ impl Rule {
             lhs,
             rhs,
         }
+    }
+
+    /// Parses the rewrite rule `lhs = rhs`, in which the names in `variables` are variables, see
+    /// [DataExpression::from_string_untyped]. The terms of the rule are untyped.
+    ///
+    /// # Errors
+    ///
+    /// When `lhs` or `rhs` does not parse.
+    pub fn from_string(lhs: &str, rhs: &str, variables: &[&str]) -> Result<Rule, MercError> {
+        let variables = variables.iter().map(|variable| variable.to_string()).collect();
+        Ok(Rule::new(
+            DataExpression::from_string_untyped(lhs, &variables)?,
+            DataExpression::from_string_untyped(rhs, &variables)?,
+        ))
+    }
+
+    /// Parses the rewrite rule `lhs = rhs` that applies under `condition`, which consists of the
+    /// arguments of [Condition::new]. Otherwise as [Rule::from_string].
+    ///
+    /// # Errors
+    ///
+    /// When one of the terms does not parse.
+    pub fn from_string_with_condition(
+        condition: (&str, &str, bool),
+        lhs: &str,
+        rhs: &str,
+        variables: &[&str],
+    ) -> Result<Rule, MercError> {
+        let (left, right, equality) = condition;
+        let names: AHashSet<String> = variables.iter().map(|variable| variable.to_string()).collect();
+        let condition = Condition::new(
+            DataExpression::from_string_untyped(left, &names)?,
+            DataExpression::from_string_untyped(right, &names)?,
+            equality,
+        );
+        Ok(Rule {
+            conditions: vec![condition],
+            ..Rule::from_string(lhs, rhs, variables)?
+        })
     }
 }
 

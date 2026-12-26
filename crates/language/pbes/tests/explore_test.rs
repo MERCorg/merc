@@ -1,28 +1,18 @@
 use merc_data::BasicSort;
 use merc_data::ContainerSortKind;
-use merc_data::DataApplication;
-use merc_data::DataEquation;
-use merc_data::DataExpression;
-use merc_data::DataFunctionSymbol;
 use merc_data::DataVariable;
 use merc_data::Mcrl2DataSpecification;
 use merc_data::SortAlias;
-use merc_data::SortArrow;
 use merc_data::SortCons;
 use merc_data::SortExpression;
 use merc_explore::ExplorationStrategy;
-use merc_lowering::lower_data_specification;
 use merc_pbes::AppliedPbesTransformation;
 use merc_pbes::EXPLICIT_PBES_PREPROCESSING;
-use merc_pbes::FixpointSymbol;
 use merc_pbes::Pbes;
-use merc_pbes::PbesEquation;
-use merc_pbes::PbesExpression;
 use merc_pbes::PbesGame;
 use merc_pbes::PbesTransformation;
 use merc_pbes::PbesVertexLabel;
 use merc_pbes::PropositionalVariable;
-use merc_pbes::PropositionalVariableInstantiation;
 use merc_pbes::TransformedPbes;
 use merc_pbes::explore_pbes;
 use merc_pbes::quantifiers_inside;
@@ -30,14 +20,8 @@ use merc_pbes::read_pbes;
 use merc_pbes::write_pbes;
 use merc_rewriter::InnerDataRewriter;
 use merc_rewriter::RewriterKind;
-use merc_syntax::Quantifier;
-use merc_syntax::SourceMap;
-use merc_syntax::UntypedDataSpecification;
-use merc_typecheck::DataSpecification;
-use merc_typecheck::NumberEncoding;
 use merc_utilities::MercError;
 use merc_utilities::Timing;
-use merc_utilities::optimized_conjunction;
 use merc_vpg::PG;
 use merc_vpg::Player;
 use merc_vpg::solve_zielonka;
@@ -65,16 +49,10 @@ fn rewriter(pbes: &Pbes) -> InnerDataRewriter {
     InnerDataRewriter::new(RewriterKind::default(), &pbes.data_specification).unwrap()
 }
 
-/// As [Pbes::new], with the data specification completed as a reader does.
-fn complete_pbes(
-    data_specification: Mcrl2DataSpecification,
-    global_variables: Vec<DataVariable>,
-    equations: Vec<PbesEquation>,
-    initial_state: PropositionalVariableInstantiation,
-) -> Pbes {
-    let mut pbes = Pbes::new(data_specification, global_variables, equations, initial_state);
-    pbes.data_specification = pbes.complete_data_specification().unwrap();
-    pbes
+/// The PBES that `text` describes.
+#[track_caller]
+fn pbes(text: &str) -> Pbes {
+    Pbes::from_text(text).unwrap_or_else(|error| panic!("{text}\nis a valid PBES: {error}"))
 }
 
 /// The winner of the initial vertex of `game`.
@@ -85,113 +63,6 @@ fn solve(game: &PbesGame) -> Player {
     } else {
         Player::Odd
     }
-}
-
-/// The user defined part of the data specification `source`, which has no constructors: this is what
-/// a `.pbes` file stores.
-fn data_specification(source: &str) -> Mcrl2DataSpecification {
-    let untyped = UntypedDataSpecification::parse(source).unwrap();
-    let maps = untyped.map_declarations.len();
-    let equations = untyped
-        .equation_declarations
-        .iter()
-        .map(|group| group.equations.len())
-        .sum();
-    let typed =
-        DataSpecification::from_untyped_with(untyped, NumberEncoding::MachineWord, &mut SourceMap::new()).unwrap();
-
-    // Lowering places the declarations of the user before the system defined ones.
-    let complete = lower_data_specification(&typed);
-    Mcrl2DataSpecification::new(
-        complete.sorts().to_vec(),
-        complete.aliases().to_vec(),
-        Vec::new(),
-        complete.mappings()[..maps].to_vec(),
-        complete.equations()[..equations].to_vec(),
-    )
-}
-
-/// A data specification that defines the data parts of [example] as maps.
-fn example_data_specification() -> Mcrl2DataSpecification {
-    data_specification(
-        "
-        map guard: Nat # Nat -> Bool;
-            next: Nat # Nat -> Nat;
-            is_three: Nat -> Bool;
-            one: Nat;
-        var s, n: Nat;
-        eqn guard(s, n) = s == 1 && 0 < n && n < 3;
-            next(s, n) = s + n;
-            is_three(s) = s == 3;
-            one = 1;
-    ",
-    )
-}
-
-/// The map of `data` with the given name.
-fn mapping(data: &Mcrl2DataSpecification, name: &str) -> DataFunctionSymbol {
-    data.mappings()
-        .iter()
-        .find(|symbol| symbol.name().value() == name)
-        .unwrap_or_else(|| panic!("no map {name}"))
-        .clone()
-}
-
-/// The application of the map `name` of `data` to `arguments`.
-fn apply(data: &Mcrl2DataSpecification, name: &str, arguments: &[DataExpression]) -> DataExpression {
-    DataApplication::with_args(&mapping(data, name), arguments).into()
-}
-
-fn nat(name: &str) -> DataVariable {
-    DataVariable::with_sort(name, SortExpression::nat().copy())
-}
-
-fn instantiation(name: &str, arguments: &[DataExpression]) -> PbesExpression {
-    PropositionalVariableInstantiation::new(name, arguments).into()
-}
-
-/// `init X(one)` for
-///
-/// ```text
-/// mu X(s: Nat) = (exists n: Nat . guard(s, n) && X(next(s, n))) || Y(s);
-/// sigma Y(s: Nat) = is_three(s) && Y(s);
-/// ```
-///
-/// From 1 the guard allows the steps to 2 and 3; from 3 the loop on `Y` decides the solution.
-fn example(sigma: FixpointSymbol) -> Pbes {
-    let data = example_data_specification();
-    let s = nat("s");
-    let n = nat("n");
-    let s_: DataExpression = s.clone().into();
-    let n_: DataExpression = n.clone().into();
-
-    let body = optimized_conjunction([
-        apply(&data, "guard", &[s_.clone(), n_.clone()]).into(),
-        instantiation("X", &[apply(&data, "next", &[s_.clone(), n_])]),
-    ]);
-    let x = PbesExpression::or(
-        &PbesExpression::exists(std::slice::from_ref(&n), &body),
-        &instantiation("Y", std::slice::from_ref(&s_)),
-    );
-    let y = PbesExpression::and(
-        &apply(&data, "is_three", std::slice::from_ref(&s_)).into(),
-        &instantiation("Y", std::slice::from_ref(&s_)),
-    );
-
-    let initial = PropositionalVariableInstantiation::new("X", &[mapping(&data, "one").into()]);
-    complete_pbes(
-        data,
-        Vec::new(),
-        vec![
-            PbesEquation::new(
-                FixpointSymbol::Mu,
-                PropositionalVariable::new("X", std::slice::from_ref(&s)),
-                x,
-            ),
-            PbesEquation::new(sigma, PropositionalVariable::new("Y", std::slice::from_ref(&s)), y),
-        ],
-        initial,
-    )
 }
 
 /// The instantiations of `game`, as text and sorted.
@@ -208,93 +79,80 @@ fn instantiations(game: &PbesGame) -> Vec<String> {
     result
 }
 
-/// With `nu` for `Y` the loop on 3 holds, so `X(1)` is true; with `mu` it is false.
+/// From 1 the guard allows the steps to 2 and 3; from 3 the loop on `Y` decides the solution: with
+/// `nu` for `Y` it holds, so `X(1)` is true, and with `mu` it is false.
 #[test]
 #[cfg_attr(miri, ignore)] // Rewriting is too slow under miri
 fn test_example() {
-    for (sigma, expected) in [(FixpointSymbol::Nu, Player::Even), (FixpointSymbol::Mu, Player::Odd)] {
-        let game = explore(&example(sigma)).unwrap();
-        assert_eq!(solve(&game), expected, "for {sigma:?}");
+    for (sigma, expected) in [("nu", Player::Even), ("mu", Player::Odd)] {
+        let game = explore(&pbes(&format!(
+            "
+            pbes mu X(s: Nat) = (exists n: Nat . val(s == 1 && 0 < n && n < 3) && X(s + n)) || Y(s);
+                 {sigma} Y(s: Nat) = val(s == 3) && Y(s);
+            init X(1);
+            "
+        )))
+        .unwrap();
+        assert_eq!(solve(&game), expected, "for {sigma}");
         assert_eq!(instantiations(&game).len(), 6, "X and Y for 1, 2 and 3");
     }
 }
 
-/// `exists n, m: Nat . guard(one, n) && X`: `m` does not occur, so the explorer removes it instead of
-/// enumerating all of `Nat`. The guard has the solutions 1 and 2, so `X` holds.
+/// `m` does not occur, so the explorer removes it instead of enumerating all of `Nat`. The guard has
+/// the solutions 1 and 2, so `X` holds.
 #[test]
 #[cfg_attr(miri, ignore)] // Rewriting is too slow under miri
 fn test_unused_quantified_variable_is_removed() {
-    let data = example_data_specification();
-    let n = nat("n");
-    let m = nat("m");
-    let guard = apply(&data, "guard", &[mapping(&data, "one").into(), n.clone().into()]);
-    let pbes = complete_pbes(
-        data,
-        Vec::new(),
-        vec![PbesEquation::new(
-            FixpointSymbol::Nu,
-            PropositionalVariable::new("X", &[]),
-            PbesExpression::exists(&[n, m], &PbesExpression::and(&guard.into(), &instantiation("X", &[]))),
-        )],
-        PropositionalVariableInstantiation::new("X", &[]),
-    );
-
+    let pbes = pbes("pbes nu X = exists n, m: Nat . val(0 < n && n < 3) && X; init X;");
     assert_eq!(solve(&explore_with(&pbes, true).unwrap()), Player::Even);
 }
 
-/// Alternation: `nu X = Y; mu Y = X` is true and `mu X = Y; nu Y = X` false.
+/// The condition of an implication bounds a universal quantifier, however it is written, so only the
+/// values below 3 are enumerated.
 #[test]
-#[cfg_attr(miri, ignore)] // Building the rewriter is too slow under miri
-fn test_alternation() {
-    for (outer, inner, expected) in [
-        (FixpointSymbol::Nu, FixpointSymbol::Mu, Player::Even),
-        (FixpointSymbol::Mu, FixpointSymbol::Nu, Player::Odd),
+#[cfg_attr(miri, ignore)] // Rewriting is too slow under miri
+fn test_condition_of_an_implication_bounds_a_quantifier() {
+    for body in [
+        "val(n < 3) => X(n)",
+        "(val(n < 5) && val(n < 3)) => X(n)",
+        "!!val(n < 3) => X(n)",
+        "val(!(n < 3)) || X(n)",
     ] {
-        let pbes = complete_pbes(
-            Mcrl2DataSpecification::default(),
-            Vec::new(),
-            vec![
-                PbesEquation::new(outer, PropositionalVariable::new("X", &[]), instantiation("Y", &[])),
-                PbesEquation::new(inner, PropositionalVariable::new("Y", &[]), instantiation("X", &[])),
-            ],
-            PropositionalVariableInstantiation::new("X", &[]),
-        );
-        assert_eq!(solve(&explore(&pbes).unwrap()), expected);
+        let pbes = pbes(&format!("pbes nu X(m: Nat) = forall n: Nat . {body}; init X(0);"));
+        for prepare in [false, true] {
+            let game = explore_with(&pbes, prepare).unwrap();
+            assert_eq!(solve(&game), Player::Even, "for {body}");
+            assert_eq!(instantiations(&game), ["X(0)", "X(1)", "X(2)"], "for {body}");
+        }
     }
 }
 
-/// `nu X = exists e: D . e == d && Y(e)` and `mu Y(e: D) = (e == d)`, where the sort `D`
-/// has no constructors, so its values cannot be enumerated: the one-point rule eliminates `e`
-/// instead, since the guard fixes it to `d`. The explorer does that when it prepares the PBES, and
-/// without it the exploration fails.
+/// The outer fixpoint decides an infinite alternation.
+#[test]
+#[cfg_attr(miri, ignore)] // Building the rewriter is too slow under miri
+fn test_alternation() {
+    for (text, expected) in [
+        ("pbes nu X = Y; mu Y = X; init X;", Player::Even),
+        ("pbes mu X = Y; nu Y = X; init X;", Player::Odd),
+    ] {
+        assert_eq!(solve(&explore(&pbes(text)).unwrap()), expected, "for {text}");
+    }
+}
+
+/// The sort `D` has no constructors, so its values cannot be enumerated: the one-point rule
+/// eliminates `e` instead, since the guard fixes it to `d`. The explorer does that when it prepares
+/// the PBES, and without it the exploration fails.
 #[test]
 #[cfg_attr(miri, ignore)] // Rewriting is too slow under miri
 fn test_one_point_rule() {
-    let data = data_specification(
+    let pbes = pbes(
         "
         sort D;
         map d: D;
-    ",
-    );
-    let sort = mapping(&data, "d").sort().protect();
-    let e = DataVariable::with_sort("e", sort.copy());
-    let is_d = DataExpression::equal(&sort, &e.clone().into(), &mapping(&data, "d").into());
-    let x = PbesExpression::exists(
-        std::slice::from_ref(&e),
-        &PbesExpression::and(&is_d.clone().into(), &instantiation("Y", &[e.clone().into()])),
-    );
-    let pbes = complete_pbes(
-        data,
-        Vec::new(),
-        vec![
-            PbesEquation::new(FixpointSymbol::Nu, PropositionalVariable::new("X", &[]), x),
-            PbesEquation::new(
-                FixpointSymbol::Mu,
-                PropositionalVariable::new("Y", std::slice::from_ref(&e)),
-                is_d.into(),
-            ),
-        ],
-        PropositionalVariableInstantiation::new("X", &[]),
+        pbes nu X = exists e: D . val(e == d) && Y(e);
+             mu Y(e: D) = val(e == d);
+        init X;
+        ",
     );
 
     let game = explore(&pbes).unwrap();
@@ -308,33 +166,25 @@ fn test_one_point_rule() {
     );
 }
 
-/// `mu X(s: Nat) = is_three(s) || exists n: Nat . guard(one, n) && X(next(next(one, one), n))` with
-/// `init X(one)`: the constant `next(one, one)` is replaced by a variable with the value 2, and the
-/// guard has the solutions 1 and 2, so `X` is instantiated for 1, 3 and 4.
+/// The constant `next(one, one)` is replaced by a variable with the value 2, and the guard has the
+/// solutions 1 and 2, so `X` is instantiated for 1, 3 and 4.
 #[test]
 #[cfg_attr(miri, ignore)] // Rewriting is too slow under miri
 fn test_constants_are_replaced_and_put_back() {
-    let data = example_data_specification();
-    let (s, n) = (nat("s"), nat("n"));
-    let one = DataExpression::from(mapping(&data, "one"));
-    let two = apply(&data, "next", &[one.clone(), one.clone()]);
-    let body = PbesExpression::and(
-        &apply(&data, "guard", &[one.clone(), n.clone().into()]).into(),
-        &instantiation("X", &[apply(&data, "next", &[two, n.clone().into()])]),
-    );
-    let formula = PbesExpression::or(
-        &apply(&data, "is_three", &[s.clone().into()]).into(),
-        &PbesExpression::exists(&[n], &body),
-    );
-    let pbes = complete_pbes(
-        data,
-        Vec::new(),
-        vec![PbesEquation::new(
-            FixpointSymbol::Mu,
-            PropositionalVariable::new("X", &[s]),
-            formula,
-        )],
-        PropositionalVariableInstantiation::new("X", &[one]),
+    let pbes = pbes(
+        "
+        map guard: Nat # Nat -> Bool;
+            next: Nat # Nat -> Nat;
+            is_three: Nat -> Bool;
+            one: Nat;
+        var s, n: Nat;
+        eqn guard(s, n) = s == 1 && 0 < n && n < 3;
+            next(s, n) = s + n;
+            is_three(s) = s == 3;
+            one = 1;
+        pbes mu X(s: Nat) = val(is_three(s)) || exists n: Nat . val(guard(one, n)) && X(next(next(one, one), n));
+        init X(one);
+        ",
     );
 
     let transformed = TransformedPbes::new(&pbes, &rewriter(&pbes), EXPLICIT_PBES_PREPROCESSING).unwrap();
@@ -356,29 +206,12 @@ fn test_constants_are_replaced_and_put_back() {
     }
 }
 
-/// `glob g: Bool; nu X(b: Bool) = val(b == g) && X(!true)` with `init X(g)`: the transformations are
-/// recorded in the order in which they are applied, with the value of `g`, and replacing the
-/// constants must come last.
+/// The transformations are recorded in the order in which they are applied, with the value of `g`,
+/// and replacing the constant `!true` must come last.
 #[test]
 #[cfg_attr(miri, ignore)] // Rewriting is too slow under miri
 fn test_transformations_are_recorded() {
-    let boolean = SortExpression::bool();
-    let [g, b] = ["g", "b"].map(|name| DataVariable::with_sort(name, boolean.copy()));
-    let constant = DataExpression::negation(&DataExpression::bool_literal(true));
-    let formula = PbesExpression::and(
-        &DataExpression::equal(&boolean, &b.clone().into(), &g.clone().into()).into(),
-        &instantiation("X", &[constant]),
-    );
-    let pbes = complete_pbes(
-        Mcrl2DataSpecification::default(),
-        vec![g.clone()],
-        vec![PbesEquation::new(
-            FixpointSymbol::Nu,
-            PropositionalVariable::new("X", &[b]),
-            formula,
-        )],
-        PropositionalVariableInstantiation::new("X", &[g.clone().into()]),
-    );
+    let pbes = pbes("glob g: Bool; pbes nu X(b: Bool) = val(b == g) && X(!true); init X(g);");
 
     let mut list = vec![
         PbesTransformation::InstantiateGlobalVariables,
@@ -395,7 +228,7 @@ fn test_transformations_are_recorded() {
     let AppliedPbesTransformation::InstantiateGlobalVariables { assignments } = &applied[0] else {
         panic!("the global variables are instantiated first");
     };
-    assert_eq!(assignments.variables(), [g]);
+    assert_eq!(assignments.variables(), pbes.global_variables);
     assert!(!transformed.sigma().is_empty());
 
     list.push(PbesTransformation::Simplify);
@@ -416,58 +249,29 @@ fn test_transformations_are_recorded() {
 #[test]
 #[cfg_attr(miri, ignore)] // Rewriting is too slow under miri
 fn test_sort_alias_is_normalised() {
-    let alias: SortExpression = BasicSort::new("E").into();
-    let list: SortExpression = SortCons::new(ContainerSortKind::List, SortExpression::bool()).into();
-    let none = DataFunctionSymbol::with_sort("none", alias.copy());
-    let is_empty = DataFunctionSymbol::with_sort(
-        "is_empty",
-        SortExpression::from(SortArrow::new(std::slice::from_ref(&alias), &SortExpression::bool())).copy(),
+    // Type checking replaces an alias by its definition, so `E` is declared here without one.
+    let mut pbes = pbes(
+        "sort E;
+         map none, nil: E;
+             is_empty: E -> Bool;
+         var v: E;
+         eqn none = nil;
+             is_empty(v) = v == nil;
+         pbes nu X(e: E) = exists g: E . val(g == e) && Y(g);
+              nu Y(l: E) = val(is_empty(l));
+         init X(none);",
     );
-    let empty = DataFunctionSymbol::with_sort("[]", list.copy());
-    let variable = DataVariable::with_sort("v", alias.copy());
-    let data = Mcrl2DataSpecification::new(
+    let list: SortExpression = SortCons::new(ContainerSortKind::List, SortExpression::bool()).into();
+    let declared = pbes.data_specification.user_defined();
+    pbes.data_specification = Mcrl2DataSpecification::new(
         Vec::new(),
         vec![SortAlias::new(BasicSort::new("E"), list.clone())],
         Vec::new(),
-        vec![none.clone(), is_empty.clone()],
-        vec![
-            DataEquation::new(&[], None, none.clone().into(), empty.clone().into()),
-            DataEquation::new(
-                std::slice::from_ref(&variable),
-                None,
-                DataApplication::with_args(&is_empty, &[DataExpression::from(variable.clone())]).into(),
-                DataExpression::equal(&alias, &variable.clone().into(), &empty.into()),
-            ),
-        ],
+        declared.mappings().to_vec(),
+        declared.equations().to_vec(),
     );
-
-    let [e, g] = ["e", "g"].map(|name| DataVariable::with_sort(name, alias.copy()));
     let l = DataVariable::with_sort("l", list.copy());
-    let body = PbesExpression::and(
-        &DataExpression::equal(&alias, &g.clone().into(), &e.clone().into()).into(),
-        &instantiation("Y", &[g.clone().into()]),
-    );
-    let pbes = Pbes::new(
-        data,
-        Vec::new(),
-        vec![
-            PbesEquation::new(
-                FixpointSymbol::Nu,
-                PropositionalVariable::new("X", &[e]),
-                PbesExpression::exists(&[g], &body),
-            ),
-            PbesEquation::new(
-                FixpointSymbol::Nu,
-                PropositionalVariable::new("Y", std::slice::from_ref(&l)),
-                DataExpression::from(DataApplication::with_args(
-                    &is_empty,
-                    &[DataExpression::from(l.clone())],
-                ))
-                .into(),
-            ),
-        ],
-        PropositionalVariableInstantiation::new("X", &[none.into()]),
-    );
+    pbes.equations[1].variable = PropositionalVariable::new("Y", &[l]);
     pbes.check_well_typed()
         .expect_err("the argument of Y has sort E as a term");
 
@@ -500,33 +304,12 @@ fn test_sort_alias_is_normalised() {
     );
 }
 
-/// `mu X(b: Bool) = exists b: Bool . b && Y(b)` with `nu Y(b: Bool) = b` and `init X(false)`: the
-/// quantifier shadows the parameter, which is well typed, so the PBES can be written to a file, read
-/// back and explored.
+/// The quantifier shadows the parameter, which is well typed, so the PBES can be written to a file,
+/// read back and explored.
 #[test]
 #[cfg_attr(miri, ignore)] // Rewriting is too slow under miri
 fn test_shadowing_pbes_is_read_and_explored() {
-    let b = DataVariable::with_sort("b", SortExpression::bool().copy());
-    let value = DataExpression::from(b.clone());
-    let body = PbesExpression::and(&value.clone().into(), &instantiation("Y", std::slice::from_ref(&value)));
-    let variables = [b];
-    let pbes = complete_pbes(
-        Mcrl2DataSpecification::default(),
-        Vec::new(),
-        vec![
-            PbesEquation::new(
-                FixpointSymbol::Mu,
-                PropositionalVariable::new("X", &variables),
-                PbesExpression::exists(&variables, &body),
-            ),
-            PbesEquation::new(
-                FixpointSymbol::Nu,
-                PropositionalVariable::new("Y", &variables),
-                value.into(),
-            ),
-        ],
-        PropositionalVariableInstantiation::new("X", &[DataExpression::bool_literal(false)]),
-    );
+    let pbes = pbes("pbes mu X(b: Bool) = exists b: Bool . val(b) && Y(b); nu Y(b: Bool) = val(b); init X(false);");
     pbes.check_no_shadowing()
         .expect_err("the quantifier shadows the parameter");
 
@@ -538,59 +321,29 @@ fn test_shadowing_pbes_is_read_and_explored() {
     }
 }
 
-/// `nu X = exists x: D, b: Bool . Y(x, b)` and `nu Y(x: D, b: Bool) = true`, where `D` has three
-/// elements: the order in which the quantifier lists its variables does not influence the order in
-/// which they are enumerated, and so neither the order of the vertices.
+/// The order in which the quantifier lists its variables does not influence the order in which they
+/// are enumerated, and so neither the order of the vertices.
 #[test]
 #[cfg_attr(miri, ignore)] // Rewriting is too slow under miri
 fn test_order_of_quantified_variables_does_not_matter() {
-    let basic = BasicSort::new("D");
-    let sort: SortExpression = basic.clone().into();
-    let data = Mcrl2DataSpecification::new(
-        vec![basic],
-        Vec::new(),
-        ["d1", "d2", "d3"]
-            .map(|name| DataFunctionSymbol::with_sort(name, sort.copy()))
-            .to_vec(),
-        Vec::new(),
-        Vec::new(),
-    );
-    let parameters = [
-        DataVariable::with_sort("x", sort.copy()),
-        DataVariable::with_sort("b", SortExpression::bool().copy()),
-    ];
-    let [x, b] = parameters.clone();
-
-    let labels = |variables: [DataVariable; 2]| {
-        let body = instantiation("Y", &parameters.clone().map(DataExpression::from));
-        let pbes = complete_pbes(
-            data.clone(),
-            Vec::new(),
-            vec![
-                PbesEquation::new(
-                    FixpointSymbol::Nu,
-                    PropositionalVariable::new("X", &[]),
-                    PbesExpression::exists(&variables, &body),
-                ),
-                PbesEquation::new(
-                    FixpointSymbol::Nu,
-                    PropositionalVariable::new("Y", &parameters),
-                    DataExpression::bool_literal(true).into(),
-                ),
-            ],
-            PropositionalVariableInstantiation::new("X", &[]),
-        );
+    let labels = |variables: &str| {
+        let pbes = pbes(&format!(
+            "
+            sort D;
+            cons d1, d2, d3: D;
+            pbes nu X = exists {variables} . Y(x, b);
+                 nu Y(x: D, b: Bool) = true;
+            init X;
+            "
+        ));
         explore_with(&pbes, true).unwrap().vertex_labels().to_vec()
     };
 
-    let listed = labels([x.clone(), b.clone()]);
+    let listed = labels("x: D, b: Bool");
     assert!(listed.len() > 6, "X, and Y for three elements and two Booleans");
-    assert_eq!(listed, labels([b, x]));
+    assert_eq!(listed, labels("b: Bool, x: D"));
 }
 
-/// `mu X = exists n, m: Nat . equal(n, m) && Y(m)` and the dual
-/// `mu X = forall n, m: Nat . !equal(n, m) || Y(m)`, with `nu Y(m: Nat) = is_two(m) && Y(m)`.
-///
 /// The guard fixes one of the variables to the other, so the value of the variable that the
 /// one-point rule eliminates mentions the one that is enumerated. Which one is eliminated depends
 /// on the order of the equation, and must not influence the result: `Y(m)` is instantiated for 0, 1
@@ -598,89 +351,46 @@ fn test_order_of_quantified_variables_does_not_matter() {
 #[test]
 #[cfg_attr(miri, ignore)] // Rewriting is too slow under miri
 fn test_one_point_rule_with_dependent_value() {
-    let explore_equation = |equation: &str, quantifier: Quantifier| {
-        let data = data_specification(&format!(
+    let explore_equation = |equation: &str, formula: &str| {
+        let pbes = pbes(&format!(
             "
             map equal: Nat # Nat -> Bool;
-                is_two: Nat -> Bool;
             var n, m: Nat;
             eqn equal(n, m) = {equation};
-                is_two(m) = m == 2;
-        "
+            pbes mu X = {formula};
+                 nu Y(m: Nat) = val(m == 2) && Y(m);
+            init X;
+            "
         ));
-        let (n, m) = (nat("n"), nat("m"));
-        let y = instantiation("Y", &[m.clone().into()]);
-        let guard = apply(&data, "equal", &[n.clone().into(), m.clone().into()]);
-        let variables = [n, m.clone()];
-        let x = match quantifier {
-            Quantifier::Exists => PbesExpression::exists(&variables, &PbesExpression::and(&guard.into(), &y)),
-            Quantifier::Forall => PbesExpression::forall(
-                &variables,
-                &PbesExpression::or(&DataExpression::negation(&guard).into(), &y),
-            ),
-        };
-        let is_two = apply(&data, "is_two", &[m.clone().into()]);
-        let pbes = complete_pbes(
-            data,
-            Vec::new(),
-            vec![
-                PbesEquation::new(FixpointSymbol::Mu, PropositionalVariable::new("X", &[]), x),
-                PbesEquation::new(
-                    FixpointSymbol::Nu,
-                    PropositionalVariable::new("Y", &[m]),
-                    PbesExpression::and(&is_two.into(), &y),
-                ),
-            ],
-            PropositionalVariableInstantiation::new("X", &[]),
-        );
-        explore(&pbes).unwrap_or_else(|error| panic!("for {equation} and {quantifier:?}: {error}"))
+        explore(&pbes).unwrap_or_else(|error| panic!("for {equation} and {formula}: {error}"))
     };
 
-    for (quantifier, expected) in [(Quantifier::Exists, Player::Even), (Quantifier::Forall, Player::Odd)] {
-        let left = explore_equation("n == m && m < 3", quantifier);
-        let right = explore_equation("m == n && n < 3", quantifier);
-        assert_eq!(solve(&left), expected, "for {quantifier:?}");
-        assert_eq!(solve(&right), expected, "for {quantifier:?}");
+    for (formula, expected) in [
+        ("exists n, m: Nat . val(equal(n, m)) && Y(m)", Player::Even),
+        ("forall n, m: Nat . val(!equal(n, m)) || Y(m)", Player::Odd),
+    ] {
+        let left = explore_equation("n == m && m < 3", formula);
+        let right = explore_equation("m == n && n < 3", formula);
+        assert_eq!(solve(&left), expected, "for {formula}");
+        assert_eq!(solve(&right), expected, "for {formula}");
         assert_eq!(instantiations(&left).len(), 4, "X, and Y for 0, 1 and 2");
-        assert_eq!(instantiations(&left), instantiations(&right), "for {quantifier:?}");
+        assert_eq!(instantiations(&left), instantiations(&right), "for {formula}");
     }
 }
 
-/// `mu X = exists n: Nat . exists m: Nat . bounded(n, m) && Y(n, m)`, with `bounded(n, m) = n + m < 3`:
-/// only the combination of both variables is bounded, so the quantifiers have to be merged to
-/// enumerate them. `Y(n, m) = is_two(n)` holds for `n = 2` and `m = 0`.
+/// Only the combination of both variables is bounded, so the quantifiers have to be merged to
+/// enumerate them. `Y(n, m)` holds for `n = 2` and `m = 0`.
 #[test]
 #[cfg_attr(miri, ignore)] // Rewriting is too slow under miri
 fn test_nested_quantifiers_are_enumerated_together() {
-    let data = data_specification(
+    let game = explore(&pbes(
         "
-        map bounded: Nat # Nat -> Bool;
-            is_two: Nat -> Bool;
-        var n, m: Nat;
-        eqn bounded(n, m) = n + m < 3;
-            is_two(n) = n == 2;
-    ",
-    );
-    let variables = [nat("n"), nat("m")];
-    let values = variables.clone().map(DataExpression::from);
-    let body = PbesExpression::and(&apply(&data, "bounded", &values).into(), &instantiation("Y", &values));
-    let x = PbesExpression::exists(&variables[..1], &PbesExpression::exists(&variables[1..], &body));
-    let is_two = apply(&data, "is_two", &values[..1]);
-    let pbes = complete_pbes(
-        data,
-        Vec::new(),
-        vec![
-            PbesEquation::new(FixpointSymbol::Mu, PropositionalVariable::new("X", &[]), x),
-            PbesEquation::new(
-                FixpointSymbol::Nu,
-                PropositionalVariable::new("Y", &variables),
-                is_two.into(),
-            ),
-        ],
-        PropositionalVariableInstantiation::new("X", &[]),
-    );
-
-    let game = explore(&pbes).unwrap();
+        pbes mu X = exists n: Nat . exists m: Nat . val(n + m < 3) && Y(n, m);
+             nu Y(n, m: Nat) = val(n == 2);
+        init X;
+        ",
+    ))
+    .unwrap();
     assert_eq!(solve(&game), Player::Even);
     assert_eq!(
         instantiations(&game).len(),
@@ -689,49 +399,20 @@ fn test_nested_quantifiers_are_enumerated_together() {
     );
 }
 
-/// The explorer rejects a PBES with global variables, with equations and instantiations that do
-/// not match, or with an instantiation that occurs negated.
+/// The explorer rejects a PBES with global variables, with an instantiation that has no equation, or
+/// with one that occurs negated.
 #[test]
 #[cfg_attr(miri, ignore)] // Building the rewriter is too slow under miri
 fn test_unsupported_pbes_is_rejected() {
-    let x = instantiation("X", &[]);
-    let value = DataExpression::bool_literal(true);
-    let data: PbesExpression = value.clone().into();
-    let equation = |formula: &PbesExpression| {
-        PbesEquation::new(
-            FixpointSymbol::Nu,
-            PropositionalVariable::new("X", &[]),
-            formula.clone(),
-        )
-    };
-    let pbes = |global_variables: Vec<DataVariable>, equations: Vec<PbesEquation>| {
-        complete_pbes(
-            Mcrl2DataSpecification::default(),
-            global_variables,
-            equations,
-            PropositionalVariableInstantiation::new("X", &[]),
-        )
-    };
+    // The type checker rejects an instantiation without an equation, so the equation is removed.
+    let mut without_equation = pbes("pbes nu X = Y; nu Y = Y; init X;");
+    without_equation.equations.pop();
 
     for (pbes, expected) in [
-        (pbes(vec![nat("g")], vec![equation(&x)]), "global variable"),
-        (pbes(Vec::new(), vec![equation(&x), equation(&x)]), "two equations"),
-        (
-            pbes(Vec::new(), vec![equation(&instantiation("Y", &[]))]),
-            "no equation",
-        ),
-        (
-            pbes(Vec::new(), vec![equation(&instantiation("X", &[value]))]),
-            "0 parameters",
-        ),
-        (
-            pbes(Vec::new(), vec![equation(&PbesExpression::not(&x))]),
-            "not normalised",
-        ),
-        (
-            pbes(Vec::new(), vec![equation(&PbesExpression::imp(&x, &data))]),
-            "not normalised",
-        ),
+        (pbes("glob g: Nat; pbes nu X = X; init X;"), "global variable"),
+        (without_equation, "no equation"),
+        (pbes("pbes nu X = !X; init X;"), "not normalised"),
+        (pbes("pbes nu X = X => val(true); init X;"), "not normalised"),
     ] {
         let error = explore_with(&pbes, false)
             .err()
@@ -740,6 +421,6 @@ fn test_unsupported_pbes_is_rejected() {
         assert!(error.contains(expected), "{error:?} for {pbes}");
     }
 
-    let allowed = equation(&PbesExpression::imp(&PbesExpression::not(&data), &x));
-    explore(&pbes(Vec::new(), vec![allowed])).expect("an instantiation on the right of an implication is allowed");
+    let allowed = pbes("pbes nu X = !val(true) => X; init X;");
+    explore(&allowed).expect("an instantiation on the right of an implication is allowed");
 }

@@ -1,5 +1,3 @@
-use std::fmt::Write;
-
 use merc_aterm::Term;
 use merc_data::DataExpression;
 use merc_data::Mcrl2DataSpecification;
@@ -14,10 +12,20 @@ use merc_sabre::InnerRewriter;
 use merc_sabre::InnermostRewriter;
 use merc_sabre::JittyRewriter;
 use merc_sabre::RewriteSpecification;
+use merc_sabre::SabreRewriter;
 use merc_sabre::test_utility::assert_contexts_are_independent;
+use merc_syntax::DataExpr;
+use merc_syntax::DataExprBinaryOp;
+use merc_syntax::DataExprKind;
+use merc_syntax::DataExprUnaryOp;
+use merc_syntax::IdDecl;
+use merc_syntax::Quantifier;
+use merc_syntax::Sort;
+use merc_syntax::SortExpressionKind;
 use merc_syntax::UntypedDataSpecification;
 use merc_typecheck::DataSpecification;
 use merc_unsafety::NoCloneArc;
+use merc_utilities::Span;
 use merc_utilities::random_test;
 use rand::RngExt;
 use rand::rngs::StdRng;
@@ -274,53 +282,86 @@ fn test_an_exhausted_search_with_undecided_leaves_eliminates_the_quantifier() {
 }
 
 /// Returns a random formula over the variables in `scope`, with quantifiers nested `depth` deep.
-fn random_formula(rng: &mut StdRng, depth: usize, scope: &mut Vec<(String, &'static str)>) -> String {
+fn random_formula(rng: &mut StdRng, depth: usize, scope: &mut Vec<IdDecl>) -> DataExpr {
     if depth > 0 && rng.random_bool(0.7) {
-        let quantifier = if rng.random_bool(0.5) { "exists" } else { "forall" };
-        let sort = ["Bool", "Nat", "Pos", "Real"][rng.random_range(0..4)];
-        let variable = format!("x{}", scope.len());
+        let op = if rng.random_bool(0.5) {
+            Quantifier::Exists
+        } else {
+            Quantifier::Forall
+        };
+        let sort = [Sort::Bool, Sort::Nat, Sort::Pos, Sort::Real][rng.random_range(0..4)];
+        let variable = variable(&format!("x{}", scope.len()), sort);
 
-        scope.push((variable.clone(), sort));
-        let body = random_formula(rng, depth - 1, scope);
+        scope.push(variable.clone());
+        let body = Box::new(random_formula(rng, depth - 1, scope));
         scope.pop();
-        return format!("({quantifier} {variable}: {sort}. {body})");
+        return DataExprKind::Quantifier {
+            op,
+            variables: vec![variable],
+            body,
+        }
+        .into();
     }
 
     match rng.random_range(0..5) {
-        0 if depth > 0 => format!("!{}", random_formula(rng, depth - 1, scope)),
+        0 if depth > 0 => DataExpr::unary(DataExprUnaryOp::Negation, random_formula(rng, depth - 1, scope)),
         1..=2 if depth > 0 => {
-            let operator = ["&&", "||", "=>"][rng.random_range(0..3)];
+            let operators = [
+                DataExprBinaryOp::Conj,
+                DataExprBinaryOp::Disj,
+                DataExprBinaryOp::Implies,
+            ];
+            let operator = operators[rng.random_range(0..3)].clone();
             let left = random_formula(rng, depth - 1, scope);
-            let right = random_formula(rng, depth - 1, scope);
-            format!("({left} {operator} {right})")
+            DataExpr::binary(operator, left, random_formula(rng, depth - 1, scope))
         }
         _ => {
-            let (name, sort) = &scope[rng.random_range(0..scope.len())];
-            let (other, other_sort) = &scope[rng.random_range(0..scope.len())];
-            match (*sort, *other_sort) {
-                ("Bool", "Bool") => format!("({name} == {other})"),
-                ("Bool", _) => name.clone(),
-                (_, "Bool") => format!("({name} < {})", rng.random_range(1..4)),
-                _ => format!("({name} {} {other} + 1)", ["==", "<"][rng.random_range(0..2)]),
+            let is_boolean = |variable: &IdDecl| variable.sort.node == SortExpressionKind::Simple(Sort::Bool);
+            let variable = &scope[rng.random_range(0..scope.len())];
+            let other = &scope[rng.random_range(0..scope.len())];
+            let (name, other_name) = [variable, other].map(|v| DataExpr::id(v.identifier.as_str())).into();
+            match (is_boolean(variable), is_boolean(other)) {
+                (true, true) => DataExpr::binary(DataExprBinaryOp::Equal, name, other_name),
+                (true, false) => name,
+                (false, true) => DataExpr::binary(
+                    DataExprBinaryOp::LessThan,
+                    name,
+                    DataExpr::number(rng.random_range(1..4)),
+                ),
+                (false, false) => {
+                    let operator =
+                        [DataExprBinaryOp::Equal, DataExprBinaryOp::LessThan][rng.random_range(0..2)].clone();
+                    let successor = DataExpr::binary(DataExprBinaryOp::Add, other_name, DataExpr::number(1));
+                    DataExpr::binary(operator, name, successor)
+                }
             }
         }
     }
 }
 
+/// The declaration of a variable with a basic sort.
+fn variable(name: &str, sort: Sort) -> IdDecl {
+    IdDecl::new(
+        name.to_string(),
+        SortExpressionKind::Simple(sort).into(),
+        Span::default(),
+    )
+}
+
 /// Returns a specification of `count` random formulas over `p: Bool` and `k: Nat`, and the formulas.
 /// One specification holds all of them, since building a rewriter takes the most time.
 fn random_formulas(rng: &mut StdRng, count: usize) -> (Mcrl2DataSpecification, Vec<DataExpression>) {
-    let mut source = String::new();
+    let mut untyped = UntypedDataSpecification::default();
     for index in 0..count {
-        let mut scope = vec![("p".to_string(), "Bool"), ("k".to_string(), "Nat")];
+        let mut scope = vec![variable("p", Sort::Bool), variable("k", Sort::Nat)];
         let formula = random_formula(rng, 4, &mut scope);
-        writeln!(
-            source,
-            "map b{index}: Bool # Nat -> Bool; var p: Bool; k: Nat; eqn b{index}(p, k) = {formula};"
-        )
-        .unwrap();
+        untyped.define(
+            &format!("b{index}"),
+            scope,
+            SortExpressionKind::Simple(Sort::Bool).into(),
+            formula,
+        );
     }
-    let untyped = UntypedDataSpecification::parse(&source).unwrap();
     let data_spec = lower_data_specification(&DataSpecification::from_untyped(untyped).unwrap());
 
     let formulas: Vec<DataExpression> = data_spec
@@ -360,6 +401,8 @@ fn test_random_search_leaves_no_fresh_variable_free() {
         let mut innermost_context = innermost.create_context();
         let jitty = JittyRewriter::with_enumerator(&spec, limited_enumerator(&mut plans));
         let mut jitty_context = jitty.create_context();
+        let sabre = SabreRewriter::with_enumerator(&spec, limited_enumerator(&mut plans));
+        let mut sabre_context = sabre.create_context();
 
         let mut undecided = 0;
         for formula in &formulas {
@@ -367,6 +410,7 @@ fn test_random_search_leaves_no_fresh_variable_free() {
             for result in [
                 innermost.rewrite(&mut innermost_context, formula),
                 jitty.rewrite(&mut jitty_context, formula),
+                sabre.rewrite(&mut sabre_context, formula),
             ] {
                 for variable in free_variables(&result) {
                     assert!(
@@ -395,5 +439,7 @@ fn test_random_contexts_with_an_enumerator_are_independent() {
         assert_contexts_are_independent(&innermost, &formulas, 4);
         let jitty = JittyRewriter::with_enumerator(&spec, limited_enumerator(&mut plans));
         assert_contexts_are_independent(&jitty, &formulas, 4);
+        let sabre = SabreRewriter::with_enumerator(&spec, limited_enumerator(&mut plans));
+        assert_contexts_are_independent(&sabre, &formulas, 4);
     });
 }

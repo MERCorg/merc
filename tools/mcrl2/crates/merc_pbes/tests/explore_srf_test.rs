@@ -185,15 +185,13 @@ fn compare_mcrl2_spec_with_pbessolve_caching(
     );
 }
 
-/// Builds the parity game from `pbes_path` both sequentially and with the
+/// Builds the parity game of `pbes`, which is in `pbes_path`, both sequentially and with the
 /// parallel BFS on several threads, and asserts they solve to the same winner
 /// for the initial vertex (vertex 0 is the initial state in both, even though
 /// the remaining numbering differs).
-fn assert_parallel_matches_sequential_pbes(pbes_path: &Path) {
-    let pbes = Pbes::from_file(pbes_path.to_str().unwrap()).expect("Failed to read PBES");
-
+fn assert_parallel_matches_sequential_pbes(pbes: &Pbes, pbes_path: &Path) {
     let builder = ParityGameBuilder::new(VertexIndex::new(0));
-    let input_spec = unified_srf(&pbes);
+    let input_spec = unified_srf(pbes);
     let rewriter = DataRewriter::new(&input_spec.data_specification(), RewriteStrategy::default())
         .expect("the rewriter should be built");
     let sequential = explore_srf_pbes(
@@ -211,7 +209,7 @@ fn assert_parallel_matches_sequential_pbes(pbes_path: &Path) {
     // The parallel explorer must agree with the sequential one regardless of
     // the caching strategy in effect, so check both.
     for caching in [CachingStrategy::None, CachingStrategy::Local] {
-        assert_parallel_caching_matches_sequential(pbes_path, &pbes, &sequential_solution, caching);
+        assert_parallel_caching_matches_sequential(pbes_path, pbes, &sequential_solution, caching);
     }
 }
 
@@ -244,30 +242,12 @@ fn assert_parallel_caching_matches_sequential(
     );
 }
 
-/// Converts a text PBES with `txt2pbes` and asserts parallel and sequential
-/// parity-game construction agree.
+/// Asserts that parallel and sequential parity-game construction agree for a text PBES.
 fn compare_parallel_text_pbes(text_pbes_relative_path: &str) {
-    let Ok(mcrl2_path) = std::env::var("MCRL2_PATH") else {
-        println!("Skipping test: MCRL2_PATH not set");
-        return;
-    };
-
-    let txt2pbes = Path::new(&mcrl2_path).join("txt2pbes");
-    let text_pbes_path = Path::new(env!("CARGO_MANIFEST_DIR")).join(text_pbes_relative_path);
-    assert!(
-        text_pbes_path.exists(),
-        "Text PBES file not found: {}",
-        text_pbes_path.display()
-    );
-
-    let temp = temp_dir("test_explore_srf_parallel").unwrap();
-    let pbes_path = temp.path().join("spec.pbes");
-
-    let status = traced_command(Command::new(&txt2pbes).arg(&text_pbes_path).arg(&pbes_path))
-        .expect("Failed to execute txt2pbes");
-    assert!(status.success(), "txt2pbes failed with status: {status}");
-
-    assert_parallel_matches_sequential_pbes(&pbes_path);
+    let path = Path::new(env!("CARGO_MANIFEST_DIR")).join(text_pbes_relative_path);
+    let text = std::fs::read_to_string(&path).expect("the example exists");
+    let pbes = Pbes::from_text(&text).expect("the example is a valid PBES");
+    assert_parallel_matches_sequential_pbes(&pbes, &path);
 }
 
 #[test]

@@ -17,6 +17,8 @@ this file only adds what differs here. Run cargo from this directory.
   separate from the root ones. `oxidd` is patched to a fork.
 - Many `merc_*` dependencies are path dependencies on `../../crates`. After changing those crates,
   build this workspace as well.
+- The tests also use the `merc_lps` of the root workspace, so name the one of this workspace with its
+  version: `cargo test -p merc_lps@1.0.0`.
 - Tests read their inputs from the root `examples/` directory.
 - Tests that compare with upstream mCRL2 tools pass silently when `MCRL2_PATH` is unset; see the
   check skill. Miri does not run on this workspace (FFI); the address and thread

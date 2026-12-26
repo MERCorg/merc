@@ -298,11 +298,11 @@ mod tests {
     /// in the inputs, and `q(x, h(x))` is non-linear.
     fn fallback_spec() -> RewriteSpecification {
         RewriteSpecification::new(vec![
-            Rule::new(term("f(a, b)", &[]), term("c1", &[])),
-            Rule::new(term("f(x, b)", &["x"]), term("c2", &[])),
-            Rule::new(term("p(a)", &[]), term("pb", &[])),
-            Rule::new(term("q(x, h(x))", &["x"]), term("r", &[])),
-            Rule::new(term("c", &[]), term("a", &[])),
+            Rule::from_string("f(a, b)", "c1", &[]).unwrap(),
+            Rule::from_string("f(x, b)", "c2", &["x"]).unwrap(),
+            Rule::from_string("p(a)", "pb", &[]).unwrap(),
+            Rule::from_string("q(x, h(x))", "r", &["x"]).unwrap(),
+            Rule::from_string("c", "a", &[]).unwrap(),
         ])
     }
 }

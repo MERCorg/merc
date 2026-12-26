@@ -290,14 +290,11 @@ impl fmt::Display for ModalEquationSystem {
 
 #[cfg(test)]
 mod tests {
+    use crate::test_utility::check;
+    use merc_syntax::Traverse;
     use std::ops::ControlFlow;
 
     use merc_syntax::StateFrmKind;
-    use merc_syntax::Traverse;
-    use merc_syntax::UntypedStateFrmSpec;
-
-    use crate::FormulaType;
-    use crate::ModalSpecification;
 
     #[test]
     #[cfg_attr(miri, ignore)] // pest calls into psm, which miri does not support.
@@ -369,11 +366,5 @@ mod tests {
 
         assert_eq!(system.equation(0).body().to_string(), "X(1, true)");
         assert_eq!(system.equation(1).body().to_string(), "(val(b) || X(n, b))");
-    }
-
-    /// Type checks `text` as a boolean modal formula.
-    fn check(text: &str) -> ModalSpecification {
-        let spec = UntypedStateFrmSpec::parse(text).expect("the formula should parse");
-        ModalSpecification::from_untyped(spec, FormulaType::Bool).expect("the formula should type check")
     }
 }

@@ -1,69 +1,142 @@
 use std::borrow::Cow;
 
 use ahash::AHashSet;
-use merc_aterm::ATermString;
-use merc_aterm::Symbol;
+use merc_aterm::Term;
 use merc_data::BinderType;
 use merc_data::DataAbstraction;
 use merc_data::DataExpression;
+use merc_data::DataExpressionKind;
 use merc_data::DataExpressionRef;
 use merc_data::DataVariable;
 use merc_data::DataVariableRef;
+use merc_data::DataWhereClause;
+use merc_data::DataWhrDecl;
+use merc_data::collect_variables;
+use merc_data::free_variables;
+use merc_data::is_closed;
 
 use crate::Rewriter;
 use crate::utilities::RewriteSubstitution;
+use crate::utilities::apply_substitution;
 
 /// A rewriter that can rewrite the body of a binder and decide the quantifiers among them.
-pub(crate) trait BinderRewriter: Rewriter {
+pub trait BinderRewriter: Rewriter {
     /// Returns a term equivalent to `binder variables . body`, where `body` is in normal form,
-    /// or `None` to keep the quantifier as it is. See [crate::Enumerator::decide].
+    /// or `None` to keep the quantifier as it is, which is the default. See
+    /// [crate::Enumerator::decide].
     fn decide(
         &mut self,
-        binder: BinderType,
-        variables: &[DataVariable],
-        body: &DataExpression,
-    ) -> Option<DataExpression>;
-
-    /// Returns a variable of the sort of `variable` whose name occurs in no term, see
-    /// [BinderState::fresh_variable].
-    fn fresh_variable(&mut self, variable: &DataVariable) -> DataVariable;
+        _binder: BinderType,
+        _variables: &[DataVariable],
+        _body: &DataExpression,
+    ) -> Option<DataExpression> {
+        None
+    }
 }
 
 /// The state a rewriter keeps for the binders it rewrites.
 pub(crate) struct BinderState<F> {
     /// One search frame per quantifier nesting depth, reused between searches.
     pub frames: Vec<F>,
-    /// The index of the next fresh variable.
-    next_fresh: usize,
 }
 
 impl<F> Default for BinderState<F> {
     fn default() -> Self {
-        BinderState {
-            frames: Vec::new(),
-            next_fresh: 0,
-        }
+        BinderState { frames: Vec::new() }
     }
 }
 
-impl<F> BinderState<F> {
-    /// Returns a variable of the sort of `variable`, named `<name>@<index>`, whose name occurs
-    /// in no term that is alive.
-    ///
-    /// A variable's name is a symbol, which every live term that uses it keeps in the symbol
-    /// pool, so a name that the pool creates anew occurs in no term: not in a body or an image,
-    /// where a binder would capture it, nor in a term from another rewriter or read from a file.
-    /// No term has to be traversed. The `@` cannot occur in a parsed identifier, so the first
-    /// candidate is nearly always new.
-    pub fn fresh_variable(&mut self, variable: &DataVariable) -> DataVariable {
-        loop {
-            let index = self.next_fresh;
-            self.next_fresh += 1;
+/// Returns the variable of the sort of `variable` that is named `<name>@<k>` for the smallest `k`
+/// for which `is_used` does not hold, where `<name>` is the name of `variable` without such a
+/// suffix.
+///
+/// It only depends on its arguments, so rewriting a term twice gives the same term. The `@` cannot
+/// occur there in a parsed identifier.
+fn fresh_variable<F: Fn(&DataVariable) -> bool>(variable: &DataVariable, is_used: F) -> DataVariable {
+    let name = variable.name();
+    let name = match name.rsplit_once('@') {
+        Some((prefix, index)) if !prefix.is_empty() && index.parse::<usize>().is_ok() => prefix,
+        _ => name,
+    };
 
-            if let Some(name) = Symbol::new_unused_fmt(format_args!("{}@{index}", variable.name()), 0) {
-                return DataVariable::with_sort(ATermString::with_symbol(&name), variable.sort());
-            }
+    (0..)
+        .map(|index: usize| DataVariable::with_sort(format!("{name}@{index}").as_str(), variable.sort()))
+        .find(|candidate| !is_used(candidate))
+        .expect("finitely many variables are used")
+}
+
+/// Rewrites `term`, a binder or a where clause, under `sigma`, and returns its normal form.
+///
+/// `range` must be `sigma.range()`, see [rewrite_binder].
+pub(crate) fn rewrite_scope<R: BinderRewriter, S: RewriteSubstitution>(
+    rewriter: &mut R,
+    term: &DataExpression,
+    sigma: &S,
+    range: &AHashSet<DataVariable>,
+) -> DataExpression {
+    match term.kind() {
+        DataExpressionKind::Abstraction(binder) => rewrite_binder(rewriter, &binder.protect(), sigma, range),
+        DataExpressionKind::WhereClause(clause) => rewrite_where_clause(rewriter, &clause.protect(), sigma, range),
+        _ => unreachable!("only binders and where clauses have a scope: {term}"),
+    }
+}
+
+/// Rewrites `body whr x1 = e1, .., xn = en end` under `sigma`, to the normal form of `body` in which
+/// `xi` stands for the normal form of `ei` and any other variable for its image under `sigma`. The
+/// `xi` are not bound in the result, so nothing has to be renamed for them.
+fn rewrite_where_clause<R: BinderRewriter, S: RewriteSubstitution>(
+    rewriter: &mut R,
+    clause: &DataWhereClause,
+    sigma: &S,
+    range: &AHashSet<DataVariable>,
+) -> DataExpression {
+    let mut bound = Vec::new();
+    let mut images = Vec::new();
+    for declaration in clause.declarations().iter() {
+        bound.push(declaration.variable().protect());
+        images.push(rewriter.rewrite_with(&declaration.expression().protect(), sigma));
+    }
+
+    let mut range = Cow::Borrowed(range);
+    for image in &images {
+        if !is_closed(image) {
+            collect_variables(image, range.to_mut());
         }
+    }
+    let scope = Scope {
+        bound,
+        images,
+        outer: sigma,
+        range,
+    };
+    rewriter.rewrite_with(&clause.body().protect(), &scope)
+}
+
+/// Replaces the free variables of `term`, a binder or a where clause, by their images under `outer`,
+/// without capturing the variables of these images. The result is not rewritten.
+pub(crate) fn substitute_scope(term: &DataExpression, outer: &dyn RewriteSubstitution) -> DataExpression {
+    let range = outer.range();
+    match term.kind() {
+        DataExpressionKind::Abstraction(binder) => {
+            let scope = Scope::new(binder.variables().to_vec(), term, outer, &range);
+            let body = apply_substitution(&binder.body().protect(), &scope);
+            DataAbstraction::new(binder.binder_type(), &scope.renamed(), body).into()
+        }
+        DataExpressionKind::WhereClause(clause) => {
+            let declarations = clause.declarations();
+            let bound = declarations.iter().map(|x| x.variable().protect()).collect();
+            let scope = Scope::new(bound, term, outer, &range);
+            let body = apply_substitution(&clause.body().protect(), &scope);
+            let declarations: Vec<DataWhrDecl> = declarations
+                .iter()
+                .zip(scope.renamed())
+                .map(|(declaration, variable)| {
+                    DataWhrDecl::new(variable, apply_substitution(&declaration.expression().protect(), outer))
+                })
+                .collect();
+            DataWhereClause::new(body, &declarations).into()
+        }
+        _ => unreachable!("only binders and where clauses have a scope: {term}"),
     }
 }
 
@@ -72,13 +145,15 @@ impl<F> BinderState<F> {
 ///
 /// The body is rewritten under the [Scope] of the binder, which applies `sigma` without
 /// capturing its images, after which an `exists`/`forall` is handed to
-/// [BinderRewriter::decide]. Lambdas and comprehensions are rebuilt over their rewritten body,
-/// since their reduction is not implemented.
+/// [BinderRewriter::decide]. Lambdas and comprehensions are rebuilt over their rewritten body. A
+/// lambda is applied elsewhere, once it is a normal form.
+///
+/// The result only depends on the binder, the images of its free variables and the rewrite rules.
 ///
 /// `range` must be `sigma.range()`. It is passed in so that a caller that rewrites several
 /// binders under the same `sigma`, such as the siblings in `f(exists x . g(x), exists y . h(y))`,
 /// computes it only once.
-pub(crate) fn rewrite_binder<R: BinderRewriter, S: RewriteSubstitution>(
+fn rewrite_binder<R: BinderRewriter, S: RewriteSubstitution>(
     rewriter: &mut R,
     abstraction: &DataAbstraction,
     sigma: &S,
@@ -87,9 +162,9 @@ pub(crate) fn rewrite_binder<R: BinderRewriter, S: RewriteSubstitution>(
     let binder = abstraction.binder_type();
     let body = abstraction.body().protect();
 
-    let scope = Scope::new(rewriter, abstraction, sigma, range);
+    let scope = Scope::new(abstraction.variables().to_vec(), abstraction, sigma, range);
     let body = rewriter.rewrite_with(&body, &scope);
-    let renamed: Vec<DataVariable> = scope.renamed.into_iter().map(DataVariable::from).collect();
+    let renamed = scope.renamed();
 
     if matches!(binder, BinderType::Exists | BinderType::Forall)
         && let Some(result) = rewriter.decide(binder, &renamed, &body)
@@ -103,11 +178,12 @@ pub(crate) fn rewrite_binder<R: BinderRewriter, S: RewriteSubstitution>(
 /// The substitution under which the body of a binder `Q x1, .., xn . body` is rewritten. It
 /// is a new substitution that wraps the enclosing one, `outer`, which is left unchanged:
 ///
-/// - a bound variable `xi` is mapped to `renamed[i]`, and `outer` is never asked for it;
+/// - a bound variable `xi` is mapped to `images[i]`, and `outer` is never asked for it;
 /// - any other variable is mapped as by `outer`.
 ///
-/// Each `renamed[i]` is `xi` itself, unless `xi` occurs in an image of `outer`. Then a bound
-/// `xi` would capture that occurrence, so it is renamed to a fresh `xi@k`.
+/// For a where clause, `images[i]` is the value of `xi`. For a binder, each `images[i]` is `xi` itself, unless `xi` occurs free in the image under `outer` of a free
+/// variable of the binder. Then a bound `xi` would capture that occurrence, so it is renamed to an
+/// `xi@k` that occurs in none of these images, nor in the binder.
 /// For example, `exists y . f(x, y)` under `outer = {x := y}` is
 /// rewritten as `exists y@0 . f(y, y@0)`: `x` gets its image `y` from `outer`, and the bound `y`
 /// is mapped to `y@0`. Mapping an unrenamed `xi` to itself is what keeps `outer` from replacing
@@ -119,55 +195,77 @@ pub(crate) fn rewrite_binder<R: BinderRewriter, S: RewriteSubstitution>(
 struct Scope<'a> {
     /// The bound variables `x1, .., xn`.
     bound: Vec<DataVariable>,
-    /// The variable each bound variable is mapped to in the body, and bound by in the result.
-    renamed: Vec<DataExpression>,
+    /// What each bound variable is mapped to in the body. For a binder this is the variable that is
+    /// bound in the result.
+    images: Vec<DataExpression>,
     outer: &'a dyn RewriteSubstitution,
     range: Cow<'a, AHashSet<DataVariable>>,
 }
 
 impl<'a> Scope<'a> {
-    /// Returns the scope of `abstraction` inside `outer`, renaming the bound variables that
-    /// occur in `range`, which must be `outer.range()`.
-    fn new<R: BinderRewriter>(
-        rewriter: &mut R,
-        abstraction: &DataAbstraction,
+    /// Returns the scope in which `term` binds the variables `bound`, inside `outer`, where `range`
+    /// must be `outer.range()`.
+    fn new<'b, 'c, T: Term<'b, 'c>>(
+        bound: Vec<DataVariable>,
+        term: &'c T,
         outer: &'a dyn RewriteSubstitution,
         range: &'a AHashSet<DataVariable>,
     ) -> Self {
-        let bound: Vec<DataVariable> = abstraction.variables().into_iter().collect();
         let mut range = Cow::Borrowed(range);
+        let mut renamed: Vec<DataVariable> = bound.clone();
 
-        let mut renamed = Vec::with_capacity(bound.len());
-        for variable in &bound {
-            if !range.contains(variable) {
-                renamed.push(variable.clone().into());
-                continue;
+        // The range contains every variable that is introduced, so the binder is only traversed when
+        // it may capture one.
+        if bound.iter().any(|variable| range.contains(variable)) {
+            let mut introduced: AHashSet<DataVariable> = AHashSet::new();
+            for variable in free_variables(term) {
+                match outer.get(&variable.copy()) {
+                    Some(image) => introduced.extend(free_variables(&image)),
+                    None => {
+                        introduced.insert(variable);
+                    }
+                }
             }
 
-            let fresh = rewriter.fresh_variable(variable);
-            range.to_mut().insert(fresh.clone());
-            renamed.push(fresh.into());
+            for index in 0..renamed.len() {
+                if introduced.contains(&bound[index]) {
+                    let fresh = fresh_variable(&bound[index], |candidate| {
+                        introduced.contains(candidate) || bound.contains(candidate) || renamed.contains(candidate)
+                    });
+                    range.to_mut().insert(fresh.clone());
+                    renamed[index] = fresh;
+                }
+            }
         }
 
         Scope {
             bound,
-            renamed,
+            images: renamed.into_iter().map(DataExpression::from).collect(),
             outer,
             range,
         }
+    }
+
+    /// Returns the variables that the bound variables are renamed to, for a scope from
+    /// [Scope::new].
+    fn renamed(&self) -> Vec<DataVariable> {
+        self.images
+            .iter()
+            .map(|image| DataVariable::from(image.clone()))
+            .collect()
     }
 }
 
 impl RewriteSubstitution for Scope<'_> {
     fn get<'a>(&'a self, variable: &DataVariableRef<'_>) -> Option<DataExpressionRef<'a>> {
         match self.bound.iter().position(|bound| bound.copy() == *variable) {
-            Some(index) => Some(self.renamed[index].copy()),
+            Some(index) => Some(self.images[index].copy()),
             None => self.outer.get(variable),
         }
     }
 
     fn for_each_binding(&self, f: &mut dyn FnMut(&DataVariableRef<'_>, &DataExpressionRef<'_>)) {
-        for (variable, image) in self.bound.iter().zip(&self.renamed) {
+        for (variable, image) in self.bound.iter().zip(&self.images) {
             f(&variable.copy(), &image.copy());
         }
         self.outer.for_each_binding(f);

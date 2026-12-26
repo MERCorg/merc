@@ -1,3 +1,8 @@
+use merc_syntax::FinitePbesConfig;
+use merc_syntax::random_finite_data_specification;
+use merc_syntax::random_finite_pbes;
+use merc_syntax::random_pbes;
+use merc_utilities::random_test;
 use std::path::Path;
 use std::process::Command;
 
@@ -464,63 +469,65 @@ fn test_shared_subformula_is_one_vertex() {
 }
 
 #[test]
-fn test_parallel_random_pbes_seeds() {
-    use merc_syntax::random_pbes;
-    use rand::SeedableRng;
-
-    for seed in 0u64..50 {
-        let mut rng = rand::rngs::SmallRng::seed_from_u64(seed);
-        let pbes_ast = random_pbes(&mut rng, 0, 0, 3, 2, 3, false, false);
+fn test_parallel_random_pbes() {
+    random_test(50, |rng| {
+        let pbes_ast = random_pbes(rng, 0, 0, 3, 2, 3, false, false);
         let pbes = Pbes::from_text(&pbes_ast.to_string()).expect("parse failed");
         assert_parallel_matches_sequential(&pbes);
-    }
+    });
 }
 
 #[test]
-fn test_cached_random_pbes_seeds() {
-    use merc_syntax::random_pbes;
-    use rand::SeedableRng;
-
-    for seed in 0u64..50 {
-        let mut rng = rand::rngs::SmallRng::seed_from_u64(seed);
-        let pbes_ast = random_pbes(&mut rng, 0, 0, 3, 2, 3, false, false);
+fn test_cached_random_pbes() {
+    random_test(50, |rng| {
+        let pbes_ast = random_pbes(rng, 0, 0, 3, 2, 3, false, false);
         let pbes = Pbes::from_text(&pbes_ast.to_string()).expect("parse failed");
         assert_cached_matches_uncached(&pbes);
-    }
+    });
 }
 
 #[test]
-fn test_random_pbes_seeds() {
-    use merc_syntax::random_pbes;
-    use rand::SeedableRng;
-
-    for seed in 0u64..50 {
-        let mut rng = rand::rngs::SmallRng::seed_from_u64(seed);
-        // propositional only (no quantifiers, no integers) — stable state spaces
-        let pbes_ast = random_pbes(&mut rng, 0, 0, 3, 2, 3, false, false);
-        let text = pbes_ast.to_string();
-        assert_general_matches_srf_from_text(&text);
-    }
+fn test_random_pbes() {
+    random_test(50, |rng| {
+        let data = random_finite_data_specification(rng);
+        let config = FinitePbesConfig {
+            variables: &["a", "b", "c", "d"],
+            equations: &["X0", "X1", "X2"],
+            depth: 3,
+            normalised: false,
+        };
+        assert_general_matches_srf_from_text(&random_finite_pbes(rng, &data, &config).to_string());
+    });
 }
 
-fn convert_text_pbes_and_compare(text_pbes_path: &str) {
-    let Ok(mcrl2_path) = std::env::var("MCRL2_PATH") else {
-        println!("Skipping test: MCRL2_PATH not set");
-        return;
+/// The arguments of the initial state are rewritten, so that the vertices are the same for equal
+/// arguments. Otherwise the game can be infinite, since the arguments of later vertices contain them.
+#[test]
+fn test_initial_arguments_are_rewritten() {
+    let vertices = |argument: &str| {
+        let text =
+            format!("pbes mu X(c: Bool, b: Bool) = X(c, c != true) && X(b != false, b); init X(true, {argument});");
+        let srf = unified_srf(&Pbes::from_text(&text).expect("Failed to parse PBES"));
+        let rewriter = DataRewriter::new(&srf.data_specification(), RewriteStrategy::default())
+            .expect("the rewriter should be built");
+        explore_srf_pbes(
+            srf,
+            rewriter,
+            ExplorationStrategy::Bfs,
+            CachingStrategy::None,
+            false,
+            &Timing::new(),
+            ParityGameBuilder::new(VertexIndex::new(0)),
+        )
+        .expect("SRF exploration failed")
+        .num_of_vertices()
     };
+    assert_eq!(vertices("(true && false) => true"), vertices("true"));
+}
 
-    let txt2pbes = Path::new(&mcrl2_path).join("txt2pbes");
+fn compare_text_pbes(text_pbes_path: &str) {
     let path = Path::new(env!("CARGO_MANIFEST_DIR")).join(text_pbes_path);
-    assert!(path.exists(), "file not found: {}", path.display());
-
-    let temp = temp_dir("test_explore_pbes").unwrap();
-    let pbes_path = temp.path().join("spec.pbes");
-
-    let status = traced_command(Command::new(&txt2pbes).arg(&path).arg(&pbes_path)).expect("txt2pbes failed");
-    assert!(status.success());
-
-    let pbes = Pbes::from_file(pbes_path.to_str().unwrap()).expect("Failed to read PBES");
-    assert_general_matches_srf(&pbes);
+    assert_general_matches_srf_from_text(&std::fs::read_to_string(path).expect("the example exists"));
 }
 
 fn convert_mcrl2_and_compare(spec: &str, formula: &str) {
@@ -561,19 +568,19 @@ fn convert_mcrl2_and_compare(spec: &str, formula: &str) {
 #[test]
 #[cfg_attr(miri, ignore)]
 fn test_file_a_text_pbes() {
-    convert_text_pbes_and_compare("../../../../examples/pbes/a.text.pbes");
+    compare_text_pbes("../../../../examples/pbes/a.text.pbes");
 }
 
 #[test]
 #[cfg_attr(miri, ignore)]
 fn test_file_b_text_pbes() {
-    convert_text_pbes_and_compare("../../../../examples/pbes/b.text.pbes");
+    compare_text_pbes("../../../../examples/pbes/b.text.pbes");
 }
 
 #[test]
 #[cfg_attr(miri, ignore)]
 fn test_file_c_text_pbes() {
-    convert_text_pbes_and_compare("../../../../examples/pbes/c.text.pbes");
+    compare_text_pbes("../../../../examples/pbes/c.text.pbes");
 }
 
 #[test]

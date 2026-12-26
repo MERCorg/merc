@@ -247,7 +247,7 @@ fn nullary_struct_constructor_recognizer_is_printed() {
 #[cfg_attr(miri, ignore)] // Test is too slow under miri
 fn random_lps_print_parse_fixpoint() {
     random_test(100, |rng| {
-        let spec = random_lps(rng, 4, 3, 0.6);
+        let spec = random_lps(rng, &["p", "q", "r"], 5);
         let printed = format!("{spec}");
         let reparsed = UntypedProcessSpecification::parse(&printed)
             .unwrap_or_else(|e| panic!("failed to reparse generated LPS:\n{printed}\nerror: {e}"));

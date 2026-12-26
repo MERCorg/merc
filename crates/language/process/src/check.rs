@@ -16,15 +16,17 @@ use merc_syntax::VarId;
 
 use merc_typecheck::DataSpecification;
 use merc_typecheck::ResolvedName;
+use merc_typecheck::TypedExpression;
 use merc_typecheck::TypingInfo;
 use merc_typecheck::internal::ResolvedSortId;
 use merc_typecheck::internal::SortReference;
 use merc_typecheck::internal::bool_sort;
 use merc_typecheck::internal::checking::Scope;
-use merc_typecheck::internal::checking::check_expression_against;
+use merc_typecheck::internal::checking::TypedExpressions;
 use merc_typecheck::internal::checking::collect_binder_sorts;
 use merc_typecheck::internal::checking::declare_variables;
 use merc_typecheck::internal::checking::resolve_single_candidate;
+use merc_typecheck::internal::checking::typecheck_expression_against;
 use merc_typecheck::internal::collect_sort_name_references;
 use merc_typecheck::internal::declared_span;
 use merc_typecheck::internal::display_sort;
@@ -34,19 +36,24 @@ use merc_typecheck::internal::push_resolved_name;
 use merc_typecheck::internal::push_sort_references;
 use merc_typecheck::internal::real_sort;
 
+use crate::ActionId;
+use crate::ActionTyping;
+use crate::Declaration;
 use crate::ProcessError;
+use crate::ProcessId;
+use crate::ProcessTyping;
 use crate::SortMismatch;
 use crate::process_specification::DeclarationTables;
 use crate::process_specification::ProcessDeclaration;
 use crate::process_specification::resolve_declared_sort;
 
 /// Checks a process specification against the declared sorts, returning the
-/// merged typing information.
+/// merged typing information and what the check resolved.
 pub(super) fn check_process_specification(
     data: &mut DataSpecification,
     tables: &DeclarationTables,
     spec: &UntypedProcessSpecification,
-) -> Result<TypingInfo, ProcessError> {
+) -> Result<(TypingInfo, ProcessTyping), ProcessError> {
     let mut typing = TypingInfo::default();
     let mut sort_references = Vec::new();
 
@@ -75,6 +82,12 @@ pub(super) fn check_process_specification(
         tables.global_sorts.iter().copied(),
     );
 
+    let mut process_typing = ProcessTyping {
+        actions: action_typings(tables),
+        variable_sorts: globals.iter().copied().collect(),
+        declarations: HashMap::new(),
+        expressions: TypedExpressions::default(),
+    };
     for process in &tables.processes {
         let declaration = process.declaration;
 
@@ -84,18 +97,48 @@ pub(super) fn check_process_specification(
         declare_variables(data, &mut scope, &mut typing, &declaration.params, sorts);
 
         collect_scope(data, &declaration.body, &mut scope, &mut sort_references, &mut typing)?;
-        check_process_expr(data, tables, Some(process), &scope, &declaration.body, &mut typing)?;
+        check_process_expr(
+            data,
+            tables,
+            Some(process),
+            &scope,
+            &declaration.body,
+            &mut typing,
+            &mut process_typing,
+        )?;
+        process_typing.variable_sorts.extend(scope);
     }
 
     if let Some(init) = &spec.init {
         let mut scope = globals.clone();
         collect_scope(data, init, &mut scope, &mut sort_references, &mut typing)?;
 
-        check_process_expr(data, tables, None, &scope, init, &mut typing)?;
+        check_process_expr(data, tables, None, &scope, init, &mut typing, &mut process_typing)?;
+        process_typing.variable_sorts.extend(scope);
     }
 
     push_sort_references(data, &sort_references, &mut typing);
-    Ok(typing)
+
+    Ok((typing, process_typing))
+}
+
+/// The action labels of `tables`, indexed as the `action_domains` of its action table.
+fn action_typings(tables: &DeclarationTables) -> Vec<ActionTyping> {
+    let mut names = vec![None; tables.actions.action_domains.len()];
+    for (name, indices) in &tables.actions.actions_by_name {
+        for &index in indices {
+            names[index] = Some(name.clone());
+        }
+    }
+
+    names
+        .into_iter()
+        .zip(&tables.actions.action_domains)
+        .map(|(name, domain)| ActionTyping {
+            name: name.expect("every action label is reachable by its name"),
+            domain: domain.clone(),
+        })
+        .collect()
 }
 
 /// Collects the scope for a process expression, resolving the declared sorts of
@@ -121,6 +164,8 @@ fn collect_scope(
 /// names and their sort compatibility.
 ///
 /// `caller` is the process whose body `expr` is, or `None` for `init`.
+///
+/// Records the declaration of every instance and every checked data expression in `process_typing`.
 fn check_process_expr(
     data: &mut DataSpecification,
     tables: &DeclarationTables,
@@ -128,6 +173,7 @@ fn check_process_expr(
     scope: &Scope,
     expr: &ProcessExpr,
     typing: &mut TypingInfo,
+    process_typing: &mut ProcessTyping,
 ) -> Result<(), ProcessError> {
     expr.try_visit(|expr| {
         match &expr.node {
@@ -137,27 +183,35 @@ fn check_process_expr(
             | ProcessExprKind::Binary { .. } => {}
 
             ProcessExprKind::Action(name, args) => {
-                check_action_or_process(data, tables, scope, name, args, &expr.span, typing)?;
+                let (declaration, arguments) =
+                    check_action_or_process(data, tables, scope, name, args, &expr.span, typing)?;
+                record_instance(process_typing, expr, declaration, args.iter().zip(arguments));
             }
             ProcessExprKind::Id(name, assignments) => {
-                check_instantiation(data, tables, caller, scope, name, assignments, &expr.span, typing)?;
+                let (declaration, values) =
+                    check_instantiation(data, tables, caller, scope, name, assignments, &expr.span, typing)?;
+                let sources = assignments.iter().map(|assignment| &assignment.expr);
+                record_instance(process_typing, expr, declaration, sources.zip(values));
             }
 
             // Checked against `Real`: `dist`'s weight is the distribution's density over its own
             // bound variables, already part of `scope` (collected up front by `collect_scope`).
             ProcessExprKind::Dist { expr: weight, .. } => {
                 let real_sort = real_sort(data);
-                check_expression_against::<ProcessError>(data, scope, weight, real_sort, typing)?;
+                let checked = check_against(data, scope, weight, real_sort, typing)?;
+                process_typing.expressions.insert(weight, checked);
             }
 
             ProcessExprKind::Condition { condition, .. } => {
                 let bool_sort = bool_sort(data);
-                check_expression_against::<ProcessError>(data, scope, condition, bool_sort, typing)?;
+                let checked = check_against(data, scope, condition, bool_sort, typing)?;
+                process_typing.expressions.insert(condition, checked);
             }
 
             ProcessExprKind::At { operand: time, .. } => {
                 let real_sort = real_sort(data);
-                check_expression_against::<ProcessError>(data, scope, time, real_sort, typing)?;
+                let checked = check_against(data, scope, time, real_sort, typing)?;
+                process_typing.expressions.insert(time, checked);
             }
 
             ProcessExprKind::Hide { actions, .. } | ProcessExprKind::Block { actions, .. } => {
@@ -189,12 +243,32 @@ fn check_process_expr(
     .map(|_: Option<Infallible>| ())
 }
 
-/// Which declaration table an [`check_action_or_process`] candidate came from, kept alongside its
-/// resolved argument domain so the winning candidate's own declaration span can be recovered once
-/// exactly one succeeds.
-enum Candidate {
-    Action(usize),
-    Process(usize),
+/// Records that `instance` resolved to `declaration`, with every data expression in it and its
+/// checked form in `expressions`.
+fn record_instance<'a>(
+    process_typing: &mut ProcessTyping,
+    instance: &ProcessExpr,
+    declaration: Declaration,
+    expressions: impl Iterator<Item = (&'a DataExpr, TypedExpression)>,
+) {
+    let id = instance
+        .node_id
+        .expect("variable resolution assigned every instance a NodeId");
+    process_typing.declarations.insert(id, declaration);
+    for (source, checked) in expressions {
+        process_typing.expressions.insert(source, checked);
+    }
+}
+
+/// Checks `expr` against `expected`, returning the checked expression.
+fn check_against(
+    data: &mut DataSpecification,
+    scope: &Scope,
+    expr: &DataExpr,
+    expected: ResolvedSortId,
+    typing: &mut TypingInfo,
+) -> Result<TypedExpression, ProcessError> {
+    typecheck_expression_against(data, scope, expr, expected, typing)
 }
 
 /// Resolves `name(args)` (an action instance or a positional process instantiation against both declaration tables, trying every
@@ -204,7 +278,7 @@ enum Candidate {
 /// the single successful candidate is known — a failed or ultimately-ambiguous candidate's typing
 /// must never reach `typing`, since it would otherwise misreport a sort for the wrong overload at
 /// the same span. On success, also pushes a [`ResolvedName::Action`]/[`ResolvedName::Process`] at
-/// `name`'s own span.
+/// `name`'s own span, and returns the declaration and the checked arguments, parallel to `args`.
 fn check_action_or_process(
     data: &mut DataSpecification,
     tables: &DeclarationTables,
@@ -213,14 +287,19 @@ fn check_action_or_process(
     args: &[DataExpr],
     span: &Span,
     typing: &mut TypingInfo,
-) -> Result<(), ProcessError> {
-    let candidates: Vec<(Candidate, Vec<ResolvedSortId>)> = tables
+) -> Result<(Declaration, Vec<TypedExpression>), ProcessError> {
+    let candidates: Vec<(Declaration, Vec<ResolvedSortId>)> = tables
         .actions
         .actions_by_name
         .get(name.as_str())
         .into_iter()
         .flatten()
-        .map(|&index| (Candidate::Action(index), tables.actions.action_domains[index].clone()))
+        .map(|&index| {
+            (
+                Declaration::Action(ActionId::new(index)),
+                tables.actions.action_domains[index].clone(),
+            )
+        })
         .chain(
             tables
                 .processes_by_name
@@ -229,7 +308,7 @@ fn check_action_or_process(
                 .flatten()
                 .map(|&index| {
                     (
-                        Candidate::Process(index),
+                        Declaration::Process(ProcessId::new(index)),
                         tables.processes[index].parameter_sorts.clone(),
                     )
                 }),
@@ -252,9 +331,14 @@ fn check_action_or_process(
         });
     }
 
-    let ((candidate, _), mut matched_typing) = resolve_single_candidate(
+    // The checked arguments of the last candidate that succeeded, which is the only one.
+    let mut arguments = Vec::new();
+    let ((declaration, _), mut matched_typing) = resolve_single_candidate(
         &candidates,
-        |(_, expected), candidate_typing| check_arguments(data, scope, args, expected, candidate_typing),
+        |(_, expected), candidate_typing| {
+            arguments = check_arguments(data, scope, args, expected, candidate_typing)?;
+            Ok(())
+        },
         |cause| ProcessError::NoMatchingOverload {
             name: name.node.clone(),
             span: span.clone(),
@@ -267,32 +351,34 @@ fn check_action_or_process(
         },
     )?;
 
-    let resolved = match candidate {
-        Candidate::Action(index) => ResolvedName::Action {
+    let resolved = match declaration {
+        Declaration::Action(index) => ResolvedName::Action {
             name: name.node.clone(),
             declaration: declared_span(&tables.actions.action_decl_spans[*index]),
         },
-        Candidate::Process(index) => ResolvedName::Process {
+        Declaration::Process(index) => ResolvedName::Process {
             name: name.node.clone(),
             declaration: declared_span(&tables.processes[*index].declaration.identifier.span),
         },
     };
     push_resolved_name(&mut matched_typing, name.span.clone(), resolved);
     typing.merge(matched_typing);
-    Ok(())
+
+    Ok((*declaration, arguments))
 }
 
+/// Checks every one of `args` against its sort in `expected`, returning the checked arguments.
 fn check_arguments(
     data: &mut DataSpecification,
     scope: &Scope,
     args: &[DataExpr],
     expected: &[ResolvedSortId],
     typing: &mut TypingInfo,
-) -> Result<(), ProcessError> {
-    for (arg, &sort) in args.iter().zip(expected) {
-        check_expression_against::<ProcessError>(data, scope, arg, sort, typing)?;
-    }
-    Ok(())
+) -> Result<Vec<TypedExpression>, ProcessError> {
+    args.iter()
+        .zip(expected)
+        .map(|(arg, &sort)| check_against(data, scope, arg, sort, typing))
+        .collect()
 }
 
 /// Resolves `P(x = e, ...)` (the assignment form of process instantiation) against every
@@ -301,7 +387,8 @@ fn check_arguments(
 /// assignment list may legally leave some parameters unassigned.
 ///
 /// Merges only the single successful candidate's `TypingInfo` into `typing`, plus a
-/// [`ResolvedName::Process`] at `name`'s own span.
+/// [`ResolvedName::Process`] at `name`'s own span. Returns the declaration and the checked values,
+/// parallel to `assignments`.
 ///
 /// A parameter that `assignments` leaves out keeps the value of the parameter of `caller` with
 /// the same name, so `caller` must have a parameter with that name and sort, as in mCRL2; `init`
@@ -319,7 +406,7 @@ fn check_instantiation(
     assignments: &[Assignment],
     span: &Span,
     typing: &mut TypingInfo,
-) -> Result<(), ProcessError> {
+) -> Result<(Declaration, Vec<TypedExpression>), ProcessError> {
     let indices: &[usize] = tables.processes_by_name.get(name.as_str()).map_or(&[], Vec::as_slice);
     if indices.is_empty() {
         return Err(ProcessError::UndeclaredActionOrProcess {
@@ -336,17 +423,20 @@ fn check_instantiation(
         });
     }
 
+    // As in [check_action_or_process].
+    let mut values = Vec::new();
     let (&index, mut matched_typing) = resolve_single_candidate(
         indices,
         |&index, candidate_typing| {
-            check_one_instantiation(
+            values = check_one_instantiation(
                 data,
                 scope,
                 &tables.processes[index],
                 assignments,
                 &name.node,
                 candidate_typing,
-            )
+            )?;
+            Ok(())
         },
         |cause| ProcessError::NoMatchingOverload {
             name: name.node.clone(),
@@ -383,9 +473,10 @@ fn check_instantiation(
             });
         }
     }
-    Ok(())
+    Ok((Declaration::Process(ProcessId::new(index)), values))
 }
 
+/// Checks the instantiation of one candidate, returning the checked values of `assignments`.
 fn check_one_instantiation(
     data: &mut DataSpecification,
     scope: &Scope,
@@ -393,7 +484,8 @@ fn check_one_instantiation(
     assignments: &[Assignment],
     process: &str,
     typing: &mut TypingInfo,
-) -> Result<(), ProcessError> {
+) -> Result<Vec<TypedExpression>, ProcessError> {
+    let mut values = Vec::with_capacity(assignments.len());
     let mut assigned: Vec<&str> = Vec::with_capacity(assignments.len());
     for assignment in assignments {
         let Some(sort) = process_declaration.parameter_sort(&assignment.identifier) else {
@@ -411,9 +503,9 @@ fn check_one_instantiation(
             });
         }
         assigned.push(&assignment.identifier);
-        check_expression_against::<ProcessError>(data, scope, &assignment.expr, sort, typing)?;
+        values.push(check_against(data, scope, &assignment.expr, sort, typing)?);
     }
-    Ok(())
+    Ok(values)
 }
 
 /// Checks that every `names` entry is a declared action, reporting the offending name's own

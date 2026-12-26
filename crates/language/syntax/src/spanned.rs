@@ -6,6 +6,8 @@ use std::ops::DerefMut;
 
 use merc_utilities::Span;
 
+use crate::NodeId;
+
 /// Lets a value detach its own same-type recursive children, one level at a time, in place of
 /// letting the compiler's default field-by-field drop glue reach them by native recursion.
 pub trait TakeRecursiveChildren: Sized {
@@ -21,8 +23,8 @@ impl TakeRecursiveChildren for String {}
 
 /// A value of type `T` paired with the source [Span] it originates from.
 ///
-/// Equality, ordering and hashing deliberately ignore the [Span] and consider
-/// only `node`, so two structurally identical values at different source
+/// Equality, ordering and hashing deliberately ignore the [Span] and the [NodeId] and
+/// consider only `node`, so two structurally identical values at different source
 /// locations compare and hash equal. Many passes rely on this structural
 /// equality (hash maps, deduplication, `assert_eq!` in tests).
 #[derive(Clone, Debug, Default)]
@@ -31,6 +33,11 @@ pub struct Spanned<T: TakeRecursiveChildren> {
     pub node: T,
     /// The source location the value originates from.
     pub span: Span,
+    /// Identifies this node in the results of type checking. Variable resolution assigns it to the
+    /// nodes that have such results: the data expressions embedded in a process or in the formula of
+    /// an equation system, and the instances of actions and processes. It is `None` for every other
+    /// node, and before variable resolution. A clone keeps it, and so has the same results.
+    pub node_id: Option<NodeId>,
 }
 
 impl<T: TakeRecursiveChildren + Default> Spanned<T> {
@@ -44,7 +51,8 @@ impl<T: TakeRecursiveChildren + Default> Spanned<T> {
         self.into_parts().0
     }
 
-    /// Transforms the wrapped value while preserving the span.
+    /// Transforms the wrapped value while preserving the span. The result is a different
+    /// node, so it has no [NodeId].
     pub fn map<U: TakeRecursiveChildren + Default>(self, function: impl FnOnce(T) -> U) -> Spanned<U> {
         let (node, span) = self.into_parts();
         respan(span, function(node))
@@ -60,7 +68,11 @@ impl<T: TakeRecursiveChildren> From<T> for Spanned<T> {
 
 /// Wraps `node` together with its source `span`.
 pub fn respan<T: TakeRecursiveChildren>(span: Span, node: T) -> Spanned<T> {
-    Spanned { node, span }
+    Spanned {
+        node,
+        span,
+        node_id: None,
+    }
 }
 
 impl<T: TakeRecursiveChildren> Deref for Spanned<T> {

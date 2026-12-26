@@ -229,6 +229,15 @@ impl Hoister {
     }
 }
 
+/// A sort that was declared as a structured sort, `sort name = struct c_1 | ... | c_n;`.
+#[derive(Clone, Debug)]
+pub struct StructuredSort {
+    /// The name of the sort. It starts with `@` for an anonymous structured sort.
+    pub name: String,
+    /// The constructors, whose sorts are resolved but can still name an alias.
+    pub constructors: Vec<ConstructorDecl>,
+}
+
 /// Desugars every named structured-sort declaration into an abstract sort plus
 /// the constructors, recognisers and projections it introduces.
 ///
@@ -241,13 +250,14 @@ impl Hoister {
 ///      p: D -> A;          % only for named projections (deduplicated)
 /// ```
 ///
-/// Returns the constructor list of every desugared structured sort, from which
+/// Returns every desugared structured sort, from whose constructors
 /// `structured_sort_equations` generates the defining equations (Appendix
-/// B.10) for the system-defined specification.
+/// B.10) for the system-defined specification. The new declarations come after those that `spec`
+/// has already.
 ///
 /// Runs after name resolution, so the generated sorts are already resolved and
 /// flattened, and the structured sort keeps its `SortId`.
-pub(crate) fn desugar_structured_sorts(spec: &mut UntypedDataSpecification) -> Vec<Vec<ConstructorDecl>> {
+pub(crate) fn desugar_structured_sorts(spec: &mut UntypedDataSpecification) -> Vec<StructuredSort> {
     let mut constructors: Vec<IdDecl<ConstructorId>> = Vec::new();
     let mut mappings: Vec<IdDecl<MapId>> = Vec::new();
     let mut structs = Vec::new();
@@ -303,7 +313,10 @@ pub(crate) fn desugar_structured_sorts(spec: &mut UntypedDataSpecification) -> V
             }
         }
 
-        structs.push(inner);
+        structs.push(StructuredSort {
+            name: declaration.identifier.clone(),
+            constructors: inner,
+        });
     }
 
     spec.constructor_declarations.append(&mut constructors);
@@ -341,6 +354,7 @@ fn push_unique(mappings: &mut Vec<IdDecl<MapId>>, mapping: IdDecl<MapId>) {
 
 #[cfg(test)]
 mod tests {
+    use crate::test_utility::typed;
     use merc_syntax::UntypedDataSpecification;
 
     use crate::DataSpecification;
@@ -538,10 +552,6 @@ mod tests {
         // A base constructor, or abstract argument sorts that are assumed non-empty.
         typed("sort Tree = struct leaf | node(Tree, Tree);");
         typed("sort A;\n     B;\nsort S = struct c(A) | d(B);");
-    }
-
-    fn typed(text: &str) -> DataSpecification {
-        DataSpecification::from_untyped(UntypedDataSpecification::parse(text).unwrap()).unwrap()
     }
 
     /// The system-defined equations of `text` that a specification without user declarations does

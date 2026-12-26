@@ -9,6 +9,8 @@ mod ir;
 mod number_encoding;
 mod resolution;
 mod signature;
+#[cfg(test)]
+mod test_utility;
 mod typing_info;
 
 // The internal passes are flattened to the crate root for convenience; their
@@ -26,6 +28,7 @@ pub use data_specification::DataSpecification;
 pub use data_specification::TypedDataSpecification;
 pub use data_specification::TypedExpression;
 pub use inference::InferenceError;
+pub use ir::StructuredSort;
 pub use number_encoding::NumberEncoding;
 pub use signature::WellTypedError;
 pub use typing_info::ResolvedName;
@@ -64,6 +67,7 @@ pub mod internal {
     pub use crate::resolution::NameStack;
     pub use crate::resolution::Scope as VariableScope;
     pub use crate::resolution::resolve_in_data_expr;
+    pub use crate::resolution::resolve_in_embedded_expr;
     pub use crate::resolution::resolve_in_prop_var_inst;
     pub use crate::typing_info::SortReference;
     pub use crate::typing_info::collect_sort_name_references;
@@ -93,6 +97,22 @@ pub mod internal {
     /// The inferred typing of `expr`.
     pub fn expression_typing(expr: &crate::TypedExpression) -> &EquationTyping {
         expr.typing()
+    }
+
+    /// The sort that `expr` was checked against, of which its own sort is a subsort, if any.
+    pub fn expected_sort(expr: &crate::TypedExpression) -> Option<ResolvedSortId> {
+        expr.expected
+    }
+
+    /// Makes the lowering of `data` include the system-defined operations of the sorts of
+    /// `variables`, of the sorts that `expressions` use, and of the sorts these need.
+    /// `expressions` were checked against `data`.
+    pub fn add_context_sorts<'a>(
+        data: &mut DataSpecification,
+        variables: impl IntoIterator<Item = ResolvedSortId>,
+        expressions: impl IntoIterator<Item = &'a crate::TypedExpression>,
+    ) -> Result<(), crate::InferenceError> {
+        data.add_context_sorts(variables, expressions)
     }
 
     /// Records that the occurrence at `span` resolves to `name`.
@@ -125,10 +145,12 @@ pub mod internal {
     pub mod checking {
         pub use crate::checking::ActionTable;
         pub use crate::checking::Scope;
+        pub use crate::checking::TypedExpressions;
         pub use crate::checking::check_expression_against;
         pub use crate::checking::collect_binder_sorts;
         pub use crate::checking::declare_variables;
         pub use crate::checking::resolve_declared_sort;
         pub use crate::checking::resolve_single_candidate;
+        pub use crate::checking::typecheck_expression_against;
     }
 }

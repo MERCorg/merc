@@ -196,35 +196,30 @@ mod tests {
     use std::convert::Infallible;
     use std::ops::ControlFlow;
 
-    use merc_data::DataVariable;
-    use merc_data::SortExpression;
     use merc_utilities::Step;
     use merc_utilities::TermTraverse;
 
+    use crate::Pbes;
     use crate::PbesExpression;
     use crate::PbesExpressionRef;
     use crate::PbesFold;
     use crate::PbesKind;
-    use crate::PropositionalVariableInstantiation;
     use crate::fold_pbes_expr;
     use crate::fold_pbes_expr_in_context;
 
-    fn instantiation(name: &str) -> PbesExpression {
-        PropositionalVariableInstantiation::new(name, &[]).into()
+    /// The formula that `text` describes, over the propositional variables `X`, `Y` and `Z`.
+    fn formula(text: &str) -> PbesExpression {
+        let pbes = Pbes::from_text(&format!("pbes mu A = {text}; mu X = X; mu Y = Y; mu Z = Z; init A;")).unwrap();
+        pbes.equations[0].formula.clone()
     }
 
-    /// `(X && Y) || !Z`
-    fn example() -> PbesExpression {
-        PbesExpression::or(
-            &PbesExpression::and(&instantiation("X"), &instantiation("Y")),
-            &PbesExpression::not(&instantiation("Z")),
-        )
-    }
+    const EXAMPLE: &str = "(X && Y) || !Z";
 
     #[test]
+    #[cfg_attr(miri, ignore)] // Parsing and type checking are too slow under miri.
     fn test_visit_order_is_left_to_right() {
         let mut names = Vec::new();
-        let result: Option<Infallible> = example().copy().visit(|_expr, kind| {
+        let result: Option<Infallible> = formula(EXAMPLE).copy().visit(|_expr, kind| {
             if let PbesKind::Instantiation(instantiation) = kind {
                 names.push(instantiation.name().value().to_string());
             }
@@ -236,9 +231,10 @@ mod tests {
     }
 
     #[test]
+    #[cfg_attr(miri, ignore)] // Parsing and type checking are too slow under miri.
     fn test_visit_breaks_early() {
         let mut visited = 0;
-        let found = example().copy().visit_with((), |expr, _kind, context| {
+        let found = formula(EXAMPLE).copy().visit_with((), |expr, _kind, context| {
             visited += 1;
             if format!("{expr}") == "Y" {
                 ControlFlow::Break(())
@@ -252,11 +248,12 @@ mod tests {
     }
 
     #[test]
+    #[cfg_attr(miri, ignore)] // Parsing and type checking are too slow under miri.
     fn test_visit_prunes_and_threads_context() {
         // The context is the depth of the node; everything below the `&&` is skipped.
         let mut depths = Vec::new();
         let result: Option<Infallible> =
-            example()
+            formula(EXAMPLE)
                 .copy()
                 .visit_with(0, |expr: &PbesExpressionRef<'_>, _kind, depth| {
                     depths.push((format!("{expr}"), depth));
@@ -282,9 +279,10 @@ mod tests {
     /// Every distinct subexpression is folded once, operands before the node that contains them,
     /// and the cache is reused by later folds.
     #[test]
+    #[cfg_attr(miri, ignore)] // Parsing and type checking are too slow under miri.
     fn test_fold_is_bottom_up_and_memoised() {
-        let shared = PbesExpression::and(&instantiation("X"), &instantiation("Y"));
-        let expr = PbesExpression::or(&shared, &PbesExpression::not(&shared));
+        let shared = formula("X && Y");
+        let expr = formula("(X && Y) || !(X && Y)");
 
         let mut folded = Vec::new();
         let mut cache = HashMap::new();
@@ -311,11 +309,9 @@ mod tests {
     /// A subexpression is folded once for every context it occurs in, with the context that
     /// `enter` gives below its ancestors.
     #[test]
+    #[cfg_attr(miri, ignore)] // Parsing and type checking are too slow under miri.
     fn test_fold_in_context_is_memoised_per_context() {
-        let d = DataVariable::with_sort("d", SortExpression::bool().copy());
-        let shared = instantiation("X");
-        let quantified = PbesExpression::exists(std::slice::from_ref(&d), &shared);
-        let expr = PbesExpression::and(&PbesExpression::and(&shared, &quantified), &quantified);
+        let expr = formula("(X && (exists d: Bool . X)) && (exists d: Bool . X)");
 
         // The context is the number of quantifiers around a subexpression.
         let mut folded = Vec::new();
@@ -333,8 +329,8 @@ mod tests {
             [
                 ("X".to_string(), 0),
                 ("X".to_string(), 1),
-                (format!("{quantified}"), 0),
-                (PbesExpression::and(&shared, &quantified).to_string(), 0),
+                (formula("exists d: Bool . X").to_string(), 0),
+                (formula("X && (exists d: Bool . X)").to_string(), 0),
                 (format!("{expr}"), 0),
             ]
         );

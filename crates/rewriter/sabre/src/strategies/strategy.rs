@@ -21,7 +21,7 @@ pub type ArgumentSet = BitVec;
 
 /// One step of a [Strategy].
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub(crate) enum StrategyStep {
+pub enum StrategyStep {
     /// Rewrite the argument with this index to normal form.
     Rewrite(usize),
     /// Try these rules, given as indices into the rules the strategy was generated from.
@@ -34,7 +34,7 @@ pub(crate) enum StrategyStep {
 /// After the last step the arguments that are not rewritten yet are rewritten, so that
 /// executing a strategy always yields a normal form.
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub(crate) struct Strategy {
+pub struct Strategy {
     pub arity: usize,
     pub steps: Vec<StrategyStep>,
 }
@@ -43,7 +43,7 @@ impl Strategy {
     /// Generates the default strategy for the rules of a symbol of the given arity, all of
     /// whose left-hand sides apply that symbol to `arity` arguments.
     ///
-    /// A rule is tried as soon as all its needed arguments (see [needed_arguments]) are
+    /// A rule is tried as soon as all its needed arguments (see `needed_arguments`) are
     /// rewritten, and otherwise the argument needed by the most of the remaining rules is
     /// rewritten next. Ties go to the lowest index, since the rewriting machine rewrites the
     /// arguments of an eager symbol from left to right as well.
@@ -258,12 +258,11 @@ mod tests {
     use super::Strategy;
     use super::StrategyStep;
     use crate::Rule;
-    use crate::test_utility::create_rewrite_rule;
 
     fn rules(rules: &[(&str, &str)], variables: &[&str]) -> Vec<Rule> {
         rules
             .iter()
-            .map(|(lhs, rhs)| create_rewrite_rule(lhs, rhs, variables).unwrap())
+            .map(|(lhs, rhs)| Rule::from_string(lhs, rhs, variables).unwrap())
             .collect()
     }
 
