@@ -143,6 +143,7 @@ fn test_random_compiling_rewriter_agrees_with_innermost() {
 /// Every kind can be built from rules only. This includes Sabre, for which building the set automaton
 /// of the system defined equations takes too long.
 #[test]
+#[cfg_attr(miri, ignore)] // Building the strategies uses bitvec, which violates Stacked Borrows.
 fn test_rewriters_from_rules() {
     let spec = RewriteSpecification::new(vec![
         create_rewrite_rule("plus(x, zero)", "x", &["x"]).unwrap(),

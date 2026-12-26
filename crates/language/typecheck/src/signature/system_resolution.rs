@@ -138,6 +138,7 @@ pub(crate) fn polymorphic_operator_names() -> impl Iterator<Item = &'static str>
 
 #[cfg(test)]
 mod tests {
+    use crate::test_utility::typed;
     use std::collections::HashMap;
 
     use merc_syntax::ComplexSort;
@@ -300,18 +301,13 @@ mod tests {
         assert_eq!(ctx.sort_name(spec.data_specification(), *def), Some("@NatPair"));
     }
 
-    /// Type checks `text` through the full pipeline.
-    fn resolve_full(text: &str) -> DataSpecification {
-        DataSpecification::from_untyped(UntypedDataSpecification::parse(text).unwrap()).unwrap()
-    }
-
     #[test]
     #[cfg_attr(miri, ignore)] // Test is too slow under miri
     fn test_full_signature_covers_containers() {
         // `in`/`@setfset` resolve as schemes in the one pooled signature, the
         // same way for every instantiation — there is no more per-group
         // signature to check instead.
-        let spec = resolve_full("map f: Set(Nat);");
+        let spec = typed("map f: Set(Nat);");
         let ctx = spec.context();
         let signature = ctx.signature.as_ref().unwrap();
         assert!(
@@ -341,7 +337,7 @@ mod tests {
     fn test_struct_desugared_symbols_resolve_in_the_pooled_signature() {
         // `c1`/`is_c1` are declared on the user spec by struct desugaring, not on `system`, yet
         // must still resolve — in the one pooled `ctx.signature`, same as any other declaration.
-        let spec = resolve_full("sort D = struct c1(pr1: Nat)?is_c1; map f: Set(D);");
+        let spec = typed("sort D = struct c1(pr1: Nat)?is_c1; map f: Set(D);");
         let ctx = spec.context();
         assert!(
             ctx.signature.as_ref().unwrap().mappings.contains_key("is_c1"),

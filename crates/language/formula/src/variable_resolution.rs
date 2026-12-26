@@ -219,6 +219,7 @@ fn resolve_in_act_frm(formula: &mut ActFrm, scope: &mut Scope, ids: &mut VarIdAl
 
 #[cfg(test)]
 mod tests {
+    use crate::test_utility::check;
     use merc_syntax::ActFrmKind;
     use merc_syntax::DataExprKind;
     use merc_syntax::RegFrmKind;
@@ -416,11 +417,5 @@ mod tests {
                 panic!("{text}: {error}");
             }
         }
-    }
-
-    /// Type checks `text` as a boolean modal formula, which resolves its variables.
-    fn check(text: &str) -> ModalSpecification {
-        let spec = UntypedStateFrmSpec::parse(text).expect("the formula should parse");
-        ModalSpecification::from_untyped(spec, FormulaType::Bool).expect("the formula should type check")
     }
 }

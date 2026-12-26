@@ -258,6 +258,7 @@ pub(crate) fn is_supported_binder_sort(sort: &SortExpression) -> bool {
 
 #[cfg(test)]
 mod tests {
+    use crate::test_utility::typecheck_err;
     use merc_syntax::UntypedDataSpecification;
 
     use crate::DataSpecification;
@@ -362,13 +363,6 @@ mod tests {
         ] {
             DataSpecification::from_untyped(UntypedDataSpecification::parse(text).unwrap())
                 .unwrap_or_else(|err| panic!("expected {text} to typecheck, got {err}"));
-        }
-    }
-
-    fn typecheck_err(text: &str) -> WellTypedError {
-        match DataSpecification::from_untyped(UntypedDataSpecification::parse(text).unwrap()) {
-            Err(err) => err,
-            Ok(_) => panic!("expected {text} to be rejected"),
         }
     }
 }

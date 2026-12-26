@@ -4,6 +4,8 @@ mod check;
 mod error;
 mod modal_equation_system;
 mod modal_specification;
+#[cfg(test)]
+mod test_utility;
 mod variable_resolution;
 
 pub use error::ModalError;

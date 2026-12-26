@@ -154,24 +154,18 @@ pub(crate) fn query_sort_of_def(
 
 #[cfg(test)]
 mod tests {
+    use crate::test_utility::typed;
     use merc_syntax::ComplexSort;
     use merc_syntax::ConstructorId;
     use merc_syntax::MapId;
     use merc_syntax::Sort;
     use merc_syntax::SortId;
-    use merc_syntax::UntypedDataSpecification;
 
     use crate::DataSpecification;
     use crate::ResolvedSort;
     use crate::ResolvedSortId;
     use crate::TypeCheckContext;
     use crate::query_sort_of_def;
-
-    /// Type checks `text`; the returned specification carries the resolved
-    /// declaration sorts and the context that interned them.
-    fn typecheck(text: &str) -> DataSpecification {
-        DataSpecification::from_untyped(UntypedDataSpecification::parse(text).unwrap()).unwrap()
-    }
 
     /// The resolved sort of the `index`-th map declaration.
     fn mapping(spec: &DataSpecification, index: usize) -> ResolvedSortId {
@@ -181,7 +175,7 @@ mod tests {
     #[test]
     #[cfg_attr(miri, ignore)] // Test is too slow under miri
     fn test_resolve_basic_sort() {
-        let spec = typecheck("map f: Nat;");
+        let spec = typed("map f: Nat;");
         assert_eq!(mapping(&spec, 0), spec.context().sorts.primitive(Sort::Nat));
     }
 
@@ -189,7 +183,7 @@ mod tests {
     #[cfg_attr(miri, ignore)] // Test is too slow under miri
     fn test_resolve_alias_inside_container() {
         // `D = Nat` is inlined by normalization, so `List(D)` resolves to `List(Nat)`.
-        let spec = typecheck("sort D = Nat; map f: List(D);");
+        let spec = typed("sort D = Nat; map f: List(D);");
         let sorts = &spec.context().sorts;
         let ResolvedSort::Container { op, subsort } = sorts.get(mapping(&spec, 0)) else {
             panic!("expected a container sort");
@@ -201,7 +195,7 @@ mod tests {
     #[test]
     #[cfg_attr(miri, ignore)] // Test is too slow under miri
     fn test_resolve_function_sort() {
-        let spec = typecheck("map f: Nat # Bool -> Real;");
+        let spec = typed("map f: Nat # Bool -> Real;");
         let sorts = &spec.context().sorts;
         let ResolvedSort::Function { domain, range } = sorts.get(mapping(&spec, 0)) else {
             panic!("expected a function sort");
@@ -216,7 +210,7 @@ mod tests {
         // Flattening does not recurse into the substituted sort, so the inner
         // `Nat -> Bool` is still an un-flattened `Function`; both forms must
         // resolve to the same interned function sort.
-        let spec = typecheck("map f: (Nat -> Bool) -> Bool; g: Nat -> Bool;");
+        let spec = typed("map f: (Nat -> Bool) -> Bool; g: Nat -> Bool;");
         let sorts = &spec.context().sorts;
         let ResolvedSort::Function { domain, range } = sorts.get(mapping(&spec, 0)) else {
             panic!("expected a function sort");
@@ -230,7 +224,7 @@ mod tests {
     fn test_resolve_struct_sort_is_nominal() {
         // A structured sort resolves to the nominal sort of its declaration,
         // and its desugared constructors target that same sort.
-        let spec = typecheck("sort D = struct a | b; map f: D;");
+        let spec = typed("sort D = struct a | b; map f: D;");
         let def = SortId::new(*spec.sorts().index("D").expect("D should be declared"));
         assert_eq!(*spec.context().sorts.get(mapping(&spec, 0)), ResolvedSort::Def(def));
         assert_eq!(spec.sort_of_constructor(ConstructorId::new(0)), mapping(&spec, 0));
@@ -239,14 +233,14 @@ mod tests {
     #[test]
     #[cfg_attr(miri, ignore)] // Test is too slow under miri
     fn test_interned_sorts_are_shared() {
-        let spec = typecheck("map f: List(Nat); g: List(Nat);");
+        let spec = typed("map f: List(Nat); g: List(Nat);");
         assert_eq!(mapping(&spec, 0), mapping(&spec, 1));
     }
 
     #[test]
     #[cfg_attr(miri, ignore)] // Test is too slow under miri
     fn test_resolve_equation_variables() {
-        let spec = typecheck("map f: Nat -> Bool; var n: Nat; eqn f(n) = true;");
+        let spec = typed("map f: Nat -> Bool; var n: Nat; eqn f(n) = true;");
         let var_id = spec.data_specification().equation_declarations[0].variables[0]
             .var_id
             .expect("resolve_data_specification_variables ran");
@@ -261,7 +255,7 @@ mod tests {
     fn test_query_sort_of_def_expands_alias_and_memoizes() {
         // A directly-queried alias resolves to its expanded definition; the
         // second query is answered from the cache and yields the same id.
-        let spec = typecheck("sort D = List(Nat); map f: D;");
+        let spec = typed("sort D = List(Nat); map f: D;");
         let def = SortId::new(*spec.sorts().index("D").expect("D should be declared"));
 
         let mut ctx = TypeCheckContext::new();

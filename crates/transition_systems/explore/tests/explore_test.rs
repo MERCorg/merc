@@ -121,12 +121,6 @@ fn fixtures() -> Vec<MockLps> {
     ]
 }
 
-/// The naive baseline: a single-threaded depth-first exploration. Its reachable
-/// states and transitions are what the other drivers are compared against.
-fn baseline(lps: &MockLps) -> (BTreeSet<State>, BTreeSet<Edge>) {
-    run_sequential(lps, ExplorationStrategy::Dfs)
-}
-
 #[test]
 #[cfg_attr(miri, ignore)] // Test is too slow under miri
 fn test_breadth_first_matches_depth_first() {
@@ -134,7 +128,7 @@ fn test_breadth_first_matches_depth_first() {
     for lps in fixtures() {
         assert_eq!(
             run_sequential(&lps, ExplorationStrategy::Bfs),
-            baseline(&lps),
+            run_sequential(&lps, ExplorationStrategy::Dfs),
             "BFS disagreed with DFS"
         );
     }
@@ -146,7 +140,7 @@ fn test_parallel_matches_sequential() {
     for lps in fixtures() {
         assert_eq!(
             run_parallel(&lps),
-            baseline(&lps),
+            run_sequential(&lps, ExplorationStrategy::Dfs),
             "parallel driver disagreed with sequential"
         );
     }
@@ -157,7 +151,7 @@ fn test_parallel_matches_sequential() {
 fn test_cached_matches_sequential() {
     for strategy in [CachingStrategy::Local, CachingStrategy::None] {
         for lps in fixtures() {
-            let expected = baseline(&lps);
+            let expected = run_sequential(&lps, ExplorationStrategy::Dfs);
             let cached = CacheLPS::new(lps, strategy);
 
             assert_eq!(
@@ -231,7 +225,7 @@ fn test_permuted_matches_unpermuted() {
     // summands report it over. Every permutation of every fixture is checked, including the
     // identity, which the wrapper passes through untouched.
     for lps in fixtures() {
-        let expected = baseline(&lps);
+        let expected = run_sequential(&lps, ExplorationStrategy::Dfs);
         let num_positions = lps.initial_state().len();
 
         for order in (0..num_positions).permutations(num_positions) {
@@ -311,7 +305,7 @@ fn test_grid_state_and_transition_counts() {
     // Anchor the naive baseline to closed-form counts, so the driver everything
     // else is compared against cannot drift undetected.
     let lps = MockLps::grid(&[2, 3]);
-    let (states, edges) = baseline(&lps);
+    let (states, edges) = run_sequential(&lps, ExplorationStrategy::Dfs);
     // States: the full product grid (bound + 1 per axis).
     assert_eq!(states.len(), 3 * 4);
     // Transitions: along axis i, the source ranges over its bound values while
@@ -324,7 +318,7 @@ fn test_stepped_grid_state_and_transition_counts() {
     // A one-dimensional grid whose only summand fires at the initial state and
     // adds any value in `0..=2`, producing three successors (`0`, `1`, `2`).
     let lps = MockLps::grid_with_steps(&[1], &[2]);
-    let (states, edges) = baseline(&lps);
+    let (states, edges) = run_sequential(&lps, ExplorationStrategy::Dfs);
     // Reachable states: the initial `0` plus the two further targets `1` and `2`.
     assert_eq!(states, BTreeSet::from([vec![0], vec![1], vec![2]]));
     // Only state `0` satisfies the guard; it emits one edge per delta value.
