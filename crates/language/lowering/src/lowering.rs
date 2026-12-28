@@ -1051,41 +1051,47 @@ pub fn lower_data_specification(data: &DataSpecification) -> Mcrl2DataSpecificat
         })
         .collect();
 
-    let mut constructors: Vec<DataFunctionSymbol> = spec
-        .constructor_declarations
-        .iter()
-        .map(|decl| {
-            let id = decl.id.expect("assign_declaration_ids ran before lowering");
-            let sort_id = ctx
-                .sort_of_constructor
-                .get(&id)
-                .copied()
-                .expect("constructor sorts are all resolved during from_untyped");
-            DataFunctionSymbol::with_sort(decl.identifier.as_str(), lower_sort(ctx, spec, sort_id).copy())
-        })
-        .collect();
+    let mut constructors: Vec<DataFunctionSymbol> = Vec::new();
+    let mut system_constructors: Vec<DataFunctionSymbol> = Vec::new();
+    for decl in &spec.constructor_declarations {
+        let id = decl.id.expect("assign_declaration_ids ran before lowering");
+        let sort_id = ctx
+            .sort_of_constructor
+            .get(&id)
+            .copied()
+            .expect("constructor sorts are all resolved during from_untyped");
+        let symbol = DataFunctionSymbol::with_sort(decl.identifier.as_str(), lower_sort(ctx, spec, sort_id).copy());
+        if data.is_structured_constructor(id) {
+            system_constructors.push(symbol);
+        } else {
+            constructors.push(symbol);
+        }
+    }
     for decl in &system.constructor_declarations {
-        constructors.push(DataFunctionSymbol::with_sort(
+        system_constructors.push(DataFunctionSymbol::with_sort(
             decl.identifier.as_str(),
             lower_syntax_sort(&decl.sort).copy(),
         ));
     }
 
-    let mut mappings: Vec<DataFunctionSymbol> = spec
-        .map_declarations
-        .iter()
-        .map(|decl| {
-            let id = decl.id.expect("assign_declaration_ids ran before lowering");
-            let sort_id = ctx
-                .sort_of_map
-                .get(&id)
-                .copied()
-                .expect("map sorts are all resolved during from_untyped");
-            DataFunctionSymbol::with_sort(decl.identifier.as_str(), lower_sort(ctx, spec, sort_id).copy())
-        })
-        .collect();
+    let mut mappings: Vec<DataFunctionSymbol> = Vec::new();
+    let mut system_mappings: Vec<DataFunctionSymbol> = Vec::new();
+    for decl in &spec.map_declarations {
+        let id = decl.id.expect("assign_declaration_ids ran before lowering");
+        let sort_id = ctx
+            .sort_of_map
+            .get(&id)
+            .copied()
+            .expect("map sorts are all resolved during from_untyped");
+        let symbol = DataFunctionSymbol::with_sort(decl.identifier.as_str(), lower_sort(ctx, spec, sort_id).copy());
+        if data.is_structured_map(id) {
+            system_mappings.push(symbol);
+        } else {
+            mappings.push(symbol);
+        }
+    }
     for decl in &system.map_declarations {
-        mappings.push(DataFunctionSymbol::with_sort(
+        system_mappings.push(DataFunctionSymbol::with_sort(
             decl.identifier.as_str(),
             lower_syntax_sort(&decl.sort).copy(),
         ));
@@ -1112,8 +1118,8 @@ pub fn lower_data_specification(data: &DataSpecification) -> Mcrl2DataSpecificat
             equations.push(DataEquation::new(&vars, lowered.condition, lowered.lhs, lowered.rhs));
         }
     }
-    let user_equations = equations.len();
 
+    let mut system_equations: Vec<DataEquation> = Vec::new();
     for eqn_spec in &system.equation_declarations {
         let eqn_spec_id = eqn_spec
             .id
@@ -1133,7 +1139,7 @@ pub fn lower_data_specification(data: &DataSpecification) -> Mcrl2DataSpecificat
                 .expect("a well-typed specification has no system equation inference errors");
             let lowered = lower_equation(ctx, spec, typing, eqn.condition.as_ref(), &eqn.lhs, &eqn.rhs, encoding)
                 .unwrap_or_else(|| panic!("system equation '{eqn}' passed sort inference but failed lowering"));
-            equations.push(DataEquation::new(&vars, lowered.condition, lowered.lhs, lowered.rhs));
+            system_equations.push(DataEquation::new(&vars, lowered.condition, lowered.lhs, lowered.rhs));
         }
     }
 
@@ -1141,13 +1147,13 @@ pub fn lower_data_specification(data: &DataSpecification) -> Mcrl2DataSpecificat
     let (scratch_ctx, generated) = instantiate_used_templates(data);
 
     for decl in &generated.constructor_declarations {
-        constructors.push(DataFunctionSymbol::with_sort(
+        system_constructors.push(DataFunctionSymbol::with_sort(
             decl.identifier.as_str(),
             lower_syntax_sort(&decl.sort).copy(),
         ));
     }
     for decl in &generated.map_declarations {
-        mappings.push(DataFunctionSymbol::with_sort(
+        system_mappings.push(DataFunctionSymbol::with_sort(
             decl.identifier.as_str(),
             lower_syntax_sort(&decl.sort).copy(),
         ));
@@ -1182,13 +1188,10 @@ pub fn lower_data_specification(data: &DataSpecification) -> Mcrl2DataSpecificat
                 encoding,
             )
             .unwrap_or_else(|| panic!("generated equation '{eqn}' passed sort inference but failed lowering"));
-            equations.push(DataEquation::new(&vars, lowered.condition, lowered.lhs, lowered.rhs));
+            system_equations.push(DataEquation::new(&vars, lowered.condition, lowered.lhs, lowered.rhs));
         }
     }
 
-    let system_constructors = constructors.split_off(data.written_constructors().len());
-    let system_mappings = mappings.split_off(data.written_maps().len());
-    let system_equations = equations.split_off(user_equations);
     Mcrl2DataSpecification::new(sorts, aliases, constructors, mappings, equations).with_system_defined(
         system_constructors,
         system_mappings,

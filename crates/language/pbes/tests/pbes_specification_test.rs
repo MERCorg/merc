@@ -1,13 +1,14 @@
 use std::collections::HashMap;
 use std::fs::File;
 use std::ops::ControlFlow;
-use std::path::PathBuf;
 use std::process::Command;
 
 use merc_data::DataExpression;
 use merc_data::Mcrl2DataSpecification;
 use merc_data::RepresentativeGenerator;
+use merc_data::SortExpression;
 use merc_data::free_variables;
+use merc_io::mcrl2_path;
 use merc_io::temp_dir;
 use merc_io::traced_command;
 use merc_pbes::Pbes;
@@ -249,11 +250,19 @@ init X(true, 0);
     let mut arguments = Vec::new();
     pbes.equations[0].formula.copy().visit(|_, kind| {
         if let PbesKind::Instantiation(instantiation) = kind {
-            arguments.extend(instantiation.arguments().iter().map(|argument| argument.to_string()));
+            arguments.extend(
+                instantiation
+                    .arguments()
+                    .iter()
+                    .map(|argument| argument.try_data_sort()),
+            );
         }
         ControlFlow::<()>::Continue(())
     });
-    assert_eq!(arguments, ["@cNat(@c1)", "false", "n"]);
+    assert_eq!(
+        arguments,
+        [SortExpression::nat(), SortExpression::bool(), SortExpression::nat()].map(Some)
+    );
     assert!(pbes.check_well_typed().is_ok());
 }
 
@@ -506,11 +515,9 @@ fn txt2pbes(mcrl2: &std::path::Path, text: &str) -> Option<Pbes> {
 #[test]
 #[cfg_attr(miri, ignore)] // Runs the toolset.
 fn test_mcrl2_lowered_pbes_has_the_values_of_the_toolset_pbes() {
-    let Ok(mcrl2) = std::env::var("MCRL2_PATH") else {
-        println!("Skipping test: MCRL2_PATH not set");
+    let Some(mcrl2) = mcrl2_path() else {
         return;
     };
-    let mcrl2 = PathBuf::from(mcrl2);
     let mut compared = 0;
     random_test(50, |rng| {
         let untyped = if rng.random_bool(0.5) {

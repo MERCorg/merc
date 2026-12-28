@@ -238,6 +238,13 @@ pub struct StructuredSort {
     pub constructors: Vec<ConstructorDecl>,
 }
 
+impl StructuredSort {
+    /// The structured sort `name` with the given constructors.
+    pub fn new(name: String, constructors: Vec<ConstructorDecl>) -> Self {
+        Self { name, constructors }
+    }
+}
+
 /// Desugars every named structured-sort declaration into an abstract sort plus
 /// the constructors, recognisers and projections it introduces.
 ///
@@ -313,10 +320,7 @@ pub(crate) fn desugar_structured_sorts(spec: &mut UntypedDataSpecification) -> V
             }
         }
 
-        structs.push(StructuredSort {
-            name: declaration.identifier.clone(),
-            constructors: inner,
-        });
+        structs.push(StructuredSort::new(declaration.identifier.clone(), inner));
     }
 
     spec.constructor_declarations.append(&mut constructors);

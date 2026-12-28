@@ -3,12 +3,12 @@
 
 use std::collections::BTreeSet;
 use std::fs::File;
-use std::path::Path;
 use std::process::Command;
 
 use log::info;
 use merc_collections::BlockIndex;
 use merc_collections::IndexedPartition;
+use merc_io::mcrl2_path;
 use merc_lts::LTS;
 use merc_lts::LabelIndex;
 use merc_lts::LabelledTransitionSystem;
@@ -34,12 +34,11 @@ use rand::RngExt;
 
 /// Compares our reduction against mCRL2's `ltsconvert` on random inputs.
 fn test_mcrl2_sigref_vs_ltsconvert(name: &str, equivalence: Equivalence, argument: &str) {
-    let Ok(mcrl2_path) = std::env::var("MCRL2_PATH") else {
-        println!("Skipping test: MCRL2_PATH not set");
+    let Some(mcrl2_path) = mcrl2_path() else {
         return;
     };
 
-    let ltsconvert = Path::new(&mcrl2_path).join("ltsconvert");
+    let ltsconvert = mcrl2_path.join("ltsconvert");
 
     // Write the random LTS to a temp file for ltsconvert to process.
     let temp_dir = tempfile::tempdir().unwrap();

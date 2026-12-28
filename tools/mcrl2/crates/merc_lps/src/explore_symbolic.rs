@@ -197,6 +197,7 @@ mod tests {
     use mcrl2::SYMBOLIC_LPS_PREPROCESSING;
     use mcrl2::preprocess;
     use mcrl2::read_lps;
+    use merc_io::mcrl2_path;
     use merc_io::traced_command;
     use merc_symbolic::BDD_CACHE_CAPACITY;
     use merc_symbolic::BDD_NODE_CAPACITY;
@@ -321,12 +322,11 @@ mod tests {
     #[test]
     #[cfg_attr(miri, ignore)]
     fn test_mcrl2_explore_symbolic_abp() {
-        let Ok(mcrl2_path) = std::env::var("MCRL2_PATH") else {
-            println!("Skipping test: MCRL2_PATH not set");
+        let Some(mcrl2_path) = mcrl2_path() else {
             return;
         };
 
-        let mcrl22lps = Path::new(&mcrl2_path).join("mcrl22lps");
+        let mcrl22lps = mcrl2_path.join("mcrl22lps");
 
         let temp_dir = tempfile::tempdir().unwrap();
         let lps_path = temp_dir.path().join("abp.lps");
@@ -382,13 +382,12 @@ mod tests {
     #[test]
     #[cfg_attr(miri, ignore)]
     fn test_mcrl2_random_lps_lpsreach() {
-        let Ok(mcrl2_path) = std::env::var("MCRL2_PATH") else {
-            println!("Skipping test: MCRL2_PATH not set");
+        let Some(mcrl2_path) = mcrl2_path() else {
             return;
         };
 
-        let txt2lps = Path::new(&mcrl2_path).join("txt2lps");
-        let lpsreach = Path::new(&mcrl2_path).join("lpsreach");
+        let txt2lps = mcrl2_path.join("txt2lps");
+        let lpsreach = mcrl2_path.join("lpsreach");
 
         let temp_dir = tempfile::tempdir().unwrap();
         let spec_path = temp_dir.path().join("spec.mcrl2");

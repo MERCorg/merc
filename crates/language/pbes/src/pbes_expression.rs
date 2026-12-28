@@ -546,8 +546,7 @@ impl fmt::Display for PbesExpressionRef<'_> {
     ///
     /// # Panics
     ///
-    /// On the data expressions and sorts that cannot be raised, see
-    /// [merc_lowering::raise_data_expression] and [raise_sort].
+    /// When the sort of a quantified variable cannot be raised, see [raise_sort].
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         let operand = |f: &mut fmt::Formatter<'_>, expr: &PbesExpressionRef<'_>| match expr.kind() {
             PbesKind::True | PbesKind::False | PbesKind::Data(_) | PbesKind::Instantiation(_) | PbesKind::Not(_) => {

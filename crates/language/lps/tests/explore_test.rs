@@ -29,6 +29,7 @@ use merc_explore::CachingStrategy;
 use merc_explore::ExplorationStrategy;
 use merc_explore::LPS;
 use merc_explore::Summand;
+use merc_io::mcrl2_path;
 use merc_io::temp_dir;
 use merc_io::traced_command;
 use merc_lowering::lower_data_specification;
@@ -95,11 +96,7 @@ impl Mcrl2Example {
     /// Linearises `example`, a path relative to `examples/mCRL2`, or returns `None` when
     /// `MCRL2_PATH` is not set.
     fn linearise(example: &str) -> Option<Self> {
-        let Some(tools) = std::env::var_os("MCRL2_PATH") else {
-            println!("Skipping test: MCRL2_PATH not set");
-            return None;
-        };
-        let tools = PathBuf::from(tools);
+        let tools = mcrl2_path()?;
 
         let source = Path::new(env!("CARGO_MANIFEST_DIR"))
             .join("../../../examples/mCRL2")

@@ -13,6 +13,7 @@ use mcrl2::read_lps;
 use mcrl2::read_lps_text;
 use merc_explore::CachingStrategy;
 use merc_explore::ExplorationStrategy;
+use merc_io::mcrl2_path;
 use merc_io::temp_dir;
 use merc_io::traced_command;
 use merc_lts::AutStream;
@@ -68,13 +69,12 @@ fn compare_with_lps2lts(spec_relative_path: &str) {
 /// Like [`compare_with_lps2lts`] but explores the LPS with the given
 /// [`CachingStrategy`].
 fn compare_with_lps2lts_caching(spec_relative_path: &str, strategy: CachingStrategy) {
-    let Ok(mcrl2_path) = std::env::var("MCRL2_PATH") else {
-        println!("Skipping test: MCRL2_PATH not set");
+    let Some(mcrl2_path) = mcrl2_path() else {
         return;
     };
 
-    let mcrl22lps = Path::new(&mcrl2_path).join("mcrl22lps");
-    let lps2lts = Path::new(&mcrl2_path).join("lps2lts");
+    let mcrl22lps = mcrl2_path.join("mcrl22lps");
+    let lps2lts = mcrl2_path.join("lps2lts");
 
     let spec_path = Path::new(env!("CARGO_MANIFEST_DIR")).join(spec_relative_path);
     assert!(spec_path.exists(), "Spec file not found: {}", spec_path.display());
@@ -163,13 +163,12 @@ fn test_mcrl2_explore_abp() {
 #[test]
 #[cfg_attr(miri, ignore)]
 fn test_mcrl2_explore_abp_lts_format() {
-    let Ok(mcrl2_path) = std::env::var("MCRL2_PATH") else {
-        println!("Skipping test: MCRL2_PATH not set");
+    let Some(mcrl2_path) = mcrl2_path() else {
         return;
     };
 
-    let mcrl22lps = Path::new(&mcrl2_path).join("mcrl22lps");
-    let lps2lts = Path::new(&mcrl2_path).join("lps2lts");
+    let mcrl22lps = mcrl2_path.join("mcrl22lps");
+    let lps2lts = mcrl2_path.join("lps2lts");
 
     let spec_path = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../../../examples/mCRL2/academic/abp/abp.mcrl2");
     let temp_dir = temp_dir("test_explore_lps_lts_format").unwrap();
@@ -304,13 +303,12 @@ fn test_mcrl2_explore_dining3_local_cache() {
 /// Random specs are written to a temp file and converted with `txt2lps` (no
 /// linearisation step required for the FSM-shaped output of [`random_lps`]).
 fn compare_random_lps_with_lps2lts(strategy: CachingStrategy) {
-    let Ok(mcrl2_path) = std::env::var("MCRL2_PATH") else {
-        println!("Skipping test: MCRL2_PATH not set");
+    let Some(mcrl2_path) = mcrl2_path() else {
         return;
     };
 
-    let txt2lps = Path::new(&mcrl2_path).join("txt2lps");
-    let lps2lts = Path::new(&mcrl2_path).join("lps2lts");
+    let txt2lps = mcrl2_path.join("txt2lps");
+    let lps2lts = mcrl2_path.join("lps2lts");
 
     let temp_dir = temp_dir("test_explore_random_lps").unwrap();
     let spec_path = temp_dir.path().join("spec.mcrl2");
@@ -441,12 +439,11 @@ fn assert_parallel_matches_sequential(lps_path: &Path) {
 /// Runs `mcrl22lps` on a `.mcrl2` specification and asserts that parallel and
 /// sequential explicit exploration agree.
 fn compare_parallel_with_sequential(spec_relative_path: &str) {
-    let Ok(mcrl2_path) = std::env::var("MCRL2_PATH") else {
-        println!("Skipping test: MCRL2_PATH not set");
+    let Some(mcrl2_path) = mcrl2_path() else {
         return;
     };
 
-    let mcrl22lps = Path::new(&mcrl2_path).join("mcrl22lps");
+    let mcrl22lps = mcrl2_path.join("mcrl22lps");
     let spec_path = Path::new(env!("CARGO_MANIFEST_DIR")).join(spec_relative_path);
     assert!(spec_path.exists(), "Spec file not found: {}", spec_path.display());
 

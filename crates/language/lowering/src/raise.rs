@@ -6,7 +6,6 @@ use std::ops::ControlFlow;
 use std::rc::Rc;
 
 use merc_aterm::ATerm;
-use merc_aterm::ATermList;
 use merc_aterm::Symb;
 use merc_aterm::Term;
 use merc_data::BinderType;
@@ -19,12 +18,12 @@ use merc_data::Mcrl2DataSpecification;
 use merc_data::SortArrow;
 use merc_data::SortCons;
 use merc_data::SortExpression as DataSortExpression;
+use merc_data::StructuredSort;
 use merc_data::fold_data_expr;
 use merc_data::is_basic_sort;
 use merc_data::is_bool_literal;
 use merc_data::is_container_sort;
 use merc_data::is_function_sort;
-use merc_data::is_no_value;
 use merc_data::is_structured_sort;
 use merc_syntax::Assignment;
 use merc_syntax::BagElement;
@@ -201,8 +200,8 @@ impl RaiseContext {
         let structured = data
             .aliases()
             .iter()
-            .filter(|alias| is_structured_sort(&alias.reference()))
-            .flat_map(|alias| structured_sort_identifiers(&alias.reference().protect()));
+            .filter_map(|alias| alias.structured_sort())
+            .flat_map(|sort| sort.identifiers());
         RaiseContext::new(sorts.chain(aliases).chain(symbols).chain(structured))
     }
 
@@ -583,7 +582,7 @@ impl Raiser {
                         let [variable] =
                             <[IdDecl; 1]>::try_from(variables).expect("a comprehension binds one variable");
                         DataExprKind::SetBagComp {
-                            variable,
+                            variable: Box::new(variable),
                             predicate: body,
                         }
                     }
@@ -705,7 +704,7 @@ pub(crate) fn is_internal_sort(sort: &DataSortExpression) -> bool {
 pub fn raise_sort(sort: &DataSortExpression) -> SortExpression {
     assert!(!is_internal_sort(sort), "the internal sort {sort} cannot be raised");
     if is_structured_sort(sort) {
-        raise_structured_sort(sort)
+        raise_structured_sort(&StructuredSort::from(ATerm::from(sort.clone())))
     } else if is_function_sort(sort) {
         let arrow = SortArrow::from(ATerm::from(sort.clone()));
         SortExpressionKind::FlattenedFunction {
@@ -735,46 +734,22 @@ pub fn raise_sort(sort: &DataSortExpression) -> SortExpression {
     }
 }
 
-/// The name that an identifier `term` of a structured sort stores, or `None` for the marker of an
-/// absent name.
-fn structured_identifier(term: &ATerm) -> Option<String> {
-    let symbol = term.get_head_symbol();
-    (!symbol.name().is_empty() && !is_no_value(term)).then(|| symbol.name().to_string())
-}
-
-/// The names of the constructors, recognisers and projections of a structured sort.
-fn structured_sort_identifiers(sort: &DataSortExpression) -> Vec<String> {
-    let mut names = Vec::new();
-    for constructor in ATermList::<ATerm>::from(sort.arg(0).protect()).iter() {
-        names.extend(structured_identifier(&constructor.arg(0).protect()));
-        names.extend(structured_identifier(&constructor.arg(2).protect()));
-        for projection in ATermList::<ATerm>::from(constructor.arg(1).protect()).iter() {
-            names.extend(structured_identifier(&projection.arg(0).protect()));
-        }
-    }
-    names
-}
-
-/// Raises a `SortStruct([StructCons(name, [StructProj(projection, sort), …], recogniser), …])`.
-fn raise_structured_sort(sort: &DataSortExpression) -> SortExpression {
-    let identifier = |term: ATerm| structured_identifier(&term).map(Spanned::from);
-
-    let mut constructors = Vec::new();
-    for constructor in ATermList::<ATerm>::from(sort.arg(0).protect()).iter() {
-        let mut args = Vec::new();
-        for projection in ATermList::<ATerm>::from(constructor.arg(1).protect()).iter() {
-            let projection_sort = raise_sort(&DataSortExpression::from(projection.arg(1).protect()));
-            args.push((identifier(projection.arg(0).protect()), projection_sort));
-        }
-
-        constructors.push(ConstructorDecl {
-            name: identifier(constructor.arg(0).protect()).expect("a constructor has a name"),
-            args,
-            recogniser: identifier(constructor.arg(2).protect()),
-        });
-    }
-
-    SortExpressionKind::Struct { inner: constructors }.into()
+/// Raises a structured sort.
+fn raise_structured_sort(sort: &StructuredSort) -> SortExpression {
+    let inner = sort
+        .constructors()
+        .into_iter()
+        .map(|constructor| ConstructorDecl {
+            name: constructor.name.into(),
+            args: constructor
+                .arguments
+                .iter()
+                .map(|(projection, sort)| (projection.clone().map(Spanned::from), raise_sort(sort)))
+                .collect(),
+            recogniser: constructor.recogniser.map(Spanned::from),
+        })
+        .collect();
+    SortExpressionKind::Struct { inner }.into()
 }
 
 /// An arbitrarily large natural number, as little-endian digits in base `10⁹`, so that each digit

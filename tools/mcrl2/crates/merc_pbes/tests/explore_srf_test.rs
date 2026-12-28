@@ -5,6 +5,7 @@ use mcrl2::Pbes;
 use mcrl2::SrfPbes;
 use merc_explore::CachingStrategy;
 use merc_explore::ExplorationStrategy;
+use merc_io::mcrl2_path;
 use merc_io::temp_dir;
 use merc_io::traced_command;
 use merc_utilities::Timing;
@@ -61,13 +62,12 @@ fn compare_text_pbes_with_pbessolve(text_pbes_relative_path: &str) {
 /// Like [`compare_text_pbes_with_pbessolve`] but explores the PBES with the
 /// given [`CachingStrategy`].
 fn compare_text_pbes_with_pbessolve_caching(text_pbes_relative_path: &str, caching: CachingStrategy) {
-    let Ok(mcrl2_path) = std::env::var("MCRL2_PATH") else {
-        println!("Skipping test: MCRL2_PATH not set");
+    let Some(mcrl2_path) = mcrl2_path() else {
         return;
     };
 
-    let txt2pbes = Path::new(&mcrl2_path).join("txt2pbes");
-    let pbessolve = Path::new(&mcrl2_path).join("pbessolve");
+    let txt2pbes = mcrl2_path.join("txt2pbes");
+    let pbessolve = mcrl2_path.join("pbessolve");
 
     let text_pbes_path = Path::new(env!("CARGO_MANIFEST_DIR")).join(text_pbes_relative_path);
     assert!(
@@ -122,14 +122,13 @@ fn compare_mcrl2_spec_with_pbessolve_caching(
     formula_relative_path: &str,
     caching: CachingStrategy,
 ) {
-    let Ok(mcrl2_path) = std::env::var("MCRL2_PATH") else {
-        println!("Skipping test: MCRL2_PATH not set");
+    let Some(mcrl2_path) = mcrl2_path() else {
         return;
     };
 
-    let mcrl22lps = Path::new(&mcrl2_path).join("mcrl22lps");
-    let lps2pbes = Path::new(&mcrl2_path).join("lps2pbes");
-    let pbessolve = Path::new(&mcrl2_path).join("pbessolve");
+    let mcrl22lps = mcrl2_path.join("mcrl22lps");
+    let lps2pbes = mcrl2_path.join("lps2pbes");
+    let pbessolve = mcrl2_path.join("pbessolve");
 
     let spec_path = Path::new(env!("CARGO_MANIFEST_DIR")).join(spec_relative_path);
     let formula_path = Path::new(env!("CARGO_MANIFEST_DIR")).join(formula_relative_path);
@@ -247,12 +246,11 @@ fn assert_parallel_caching_matches_sequential(
 /// Converts a text PBES with `txt2pbes` and asserts parallel and sequential
 /// parity-game construction agree.
 fn compare_parallel_text_pbes(text_pbes_relative_path: &str) {
-    let Ok(mcrl2_path) = std::env::var("MCRL2_PATH") else {
-        println!("Skipping test: MCRL2_PATH not set");
+    let Some(mcrl2_path) = mcrl2_path() else {
         return;
     };
 
-    let txt2pbes = Path::new(&mcrl2_path).join("txt2pbes");
+    let txt2pbes = mcrl2_path.join("txt2pbes");
     let text_pbes_path = Path::new(env!("CARGO_MANIFEST_DIR")).join(text_pbes_relative_path);
     assert!(
         text_pbes_path.exists(),

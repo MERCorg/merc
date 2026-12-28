@@ -39,6 +39,7 @@ use merc_equations::instantiate_global_variables;
 use merc_equations::remove_unused_global_variables;
 use merc_equations::remove_unused_parameters;
 use merc_explore::ExplorationStrategy;
+use merc_io::mcrl2_path;
 use merc_io::temp_dir;
 use merc_io::traced_command;
 use merc_pbes::EXPLICIT_PBES_PREPROCESSING;
@@ -1285,11 +1286,9 @@ fn compare(mcrl2: &Path, input: &Path, work: &Path, constants: bool) {
 #[test_case("dining8" ; "dining8")]
 #[cfg_attr(miri, ignore)] // Runs the toolset.
 fn test_mcrl2_parameter_transformations_on_examples(name: &str) {
-    let Ok(mcrl2) = std::env::var("MCRL2_PATH") else {
-        println!("Skipping test: MCRL2_PATH not set");
+    let Some(mcrl2) = mcrl2_path() else {
         return;
     };
-    let mcrl2 = PathBuf::from(mcrl2);
     let work = temp_dir("test_pbes_parameters").expect("Failed to create a temporary directory");
     let input = work.path().join("input.pbes");
     run(
@@ -1308,11 +1307,9 @@ fn test_mcrl2_parameter_transformations_on_examples(name: &str) {
 #[test_case("read_then_eventually_send_if_fair" ; "read_then_eventually_send_if_fair")]
 #[cfg_attr(miri, ignore)] // Runs the toolset.
 fn test_mcrl2_parameter_transformations_on_abp(formula: &str) {
-    let Ok(mcrl2) = std::env::var("MCRL2_PATH") else {
-        println!("Skipping test: MCRL2_PATH not set");
+    let Some(mcrl2) = mcrl2_path() else {
         return;
     };
-    let mcrl2 = PathBuf::from(mcrl2);
     let work = temp_dir("test_pbes_parameters_abp").expect("Failed to create a temporary directory");
     let lps = work.path().join("abp.lps");
     let input = work.path().join("input.pbes");
@@ -1341,11 +1338,9 @@ fn test_mcrl2_parameter_transformations_on_abp(formula: &str) {
 #[test_case("dining/dining3" ; "dining3")]
 #[cfg_attr(miri, ignore)] // Runs the toolset.
 fn test_mcrl2_constant_elimination_on_pbes_with_constants(example: &str) {
-    let Ok(mcrl2) = std::env::var("MCRL2_PATH") else {
-        println!("Skipping test: MCRL2_PATH not set");
+    let Some(mcrl2) = mcrl2_path() else {
         return;
     };
-    let mcrl2 = PathBuf::from(mcrl2);
     let work = temp_dir("test_pbes_constants").expect("Failed to create a temporary directory");
     let lps = work.path().join("model.lps");
     let formula = work.path().join("nodeadlock.mcf");

@@ -5,9 +5,9 @@
 //! exercised by the dedicated mCRL2 CI job. Set `MERC_DUMP` to keep the generated `.pg` files for a
 //! failing seed.
 
-use std::path::Path;
 use std::process::Command;
 
+use merc_io::mcrl2_path;
 use merc_io::temp_dir;
 use merc_utilities::random_test;
 use merc_vpg::Player;
@@ -20,12 +20,11 @@ use merc_vpg::write_pg;
 #[test]
 #[cfg_attr(miri, ignore)]
 fn test_mcrl2_pbespgsolve_vs_zielonka() {
-    let Ok(mcrl2_path) = std::env::var("MCRL2_PATH") else {
-        println!("Skipping test: MCRL2_PATH not set");
+    let Some(mcrl2_path) = mcrl2_path() else {
         return;
     };
 
-    let pbespgsolve = Path::new(&mcrl2_path).join("pbespgsolve");
+    let pbespgsolve = mcrl2_path.join("pbespgsolve");
 
     random_test(100, |rng| {
         // A total game with a modest size and priority range keeps pbespgsolve fast while still
