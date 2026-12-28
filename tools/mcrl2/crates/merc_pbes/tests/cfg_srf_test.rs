@@ -5,6 +5,7 @@ use mcrl2::Pbes;
 use mcrl2::SrfPbes;
 use merc_explore::CachingStrategy;
 use merc_explore::ExplorationStrategy;
+use merc_io::mcrl2_path;
 use merc_io::temp_dir;
 use merc_io::traced_command;
 use merc_utilities::Timing;
@@ -87,13 +88,12 @@ fn assert_cfg_matches_srf(pbes: &Pbes) {
 /// asserts that control-flow and plain SRF exploration agree on the resulting
 /// PBES.
 fn compare_cfg_with_srf(spec_relative_path: &str, formula_relative_path: &str) {
-    let Ok(mcrl2_path) = std::env::var("MCRL2_PATH") else {
-        println!("Skipping test: MCRL2_PATH not set");
+    let Some(mcrl2_path) = mcrl2_path() else {
         return;
     };
 
-    let mcrl22lps = Path::new(&mcrl2_path).join("mcrl22lps");
-    let lps2pbes = Path::new(&mcrl2_path).join("lps2pbes");
+    let mcrl22lps = mcrl2_path.join("mcrl22lps");
+    let lps2pbes = mcrl2_path.join("lps2pbes");
 
     let spec_path = Path::new(env!("CARGO_MANIFEST_DIR")).join(spec_relative_path);
     let formula_path = Path::new(env!("CARGO_MANIFEST_DIR")).join(formula_relative_path);

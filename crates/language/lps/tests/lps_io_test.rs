@@ -4,7 +4,6 @@ use merc_data::DataVariable;
 use merc_data::Mcrl2DataSpecification;
 use merc_data::SortAlias;
 use merc_data::SortExpression;
-use merc_lps::ActionLabel;
 use merc_lps::LinearProcessSpecification;
 use merc_lps::NotLinearError;
 use merc_lps::read_lps;
@@ -26,8 +25,7 @@ fn example() -> LinearProcessSpecification {
 #[test]
 #[cfg_attr(miri, ignore)]
 fn test_lps_round_trip() {
-    let mut lps = example();
-    lps.deadlock_summands[0].time = Some(merc_data::undefined_real());
+    let lps = example();
     let mut bytes = Vec::new();
     write_lps(&lps, &mut bytes).unwrap();
     let reread = read_lps(&bytes[..]).unwrap();
@@ -36,13 +34,9 @@ fn test_lps_round_trip() {
     assert_eq!(lps.global_variables, reread.global_variables);
     assert_eq!(lps.process_parameters, reread.process_parameters);
     assert_eq!(lps.action_summands, reread.action_summands);
+    // The file stores the absent time as `@undefined_real`, which is read back as `None`.
+    assert_eq!(lps.deadlock_summands, reread.deadlock_summands);
     assert_eq!(lps.initial_state, reread.initial_state);
-    // The undefined real is how mCRL2 encodes "no time", so it is read back as `None`.
-    assert_eq!(reread.deadlock_summands[0].time, None);
-    assert_eq!(
-        lps.deadlock_summands[0].condition,
-        reread.deadlock_summands[0].condition
-    );
 }
 
 /// With `sort E = Bool`, every `E` in [example] is read back as `Bool`.
@@ -124,70 +118,86 @@ fn test_lps_display() {
     );
 }
 
-/// The text of the LPS that uses every part of the linear form is lowered to its parts, in written
-/// order, where the data expressions get the sort that their position requires.
+/// Lowering an LPS that uses every part of the linear form keeps its parts in written order, with
+/// the action summands before the deadlock summands. A `tau` in a multi-action is left out, and the
+/// assignments of the initial process are ordered as the parameters.
 #[test]
 #[cfg_attr(miri, ignore)] // The parser does not run under miri.
-fn test_every_part_of_a_linear_process_is_lowered() {
+fn test_lowered_lps_is_the_image_of_the_text() {
     let lps = LinearProcessSpecification::from_text(
         "sort D = struct d1 | d2;
-         act a: Nat; b: D # Bool; a: D; c;
+         act a: Nat; b: D # Bool; c;
          glob g: D;
          proc P(n: Nat, d: D) =
              sum e: D, m: Nat . (m < 2) -> a(1) | tau | b(e, true) @ 3 . P(n + m, e)
            + delta
            + tau . P(d = d1)
            + sum n: Nat . (n == 0) -> delta @ n
-           + a(d) . P();
+           + c . P();
          init P(d = g, n = 0);",
     )
     .unwrap();
 
-    let labels: Vec<String> = lps.action_labels.iter().map(ActionLabel::to_string).collect();
-    assert_eq!(labels, ["a: Nat", "b: D # Bool", "a: D", "c"]);
-    let names = |variables: &[DataVariable]| variables.iter().map(|v| v.name().to_string()).collect::<Vec<_>>();
-    assert_eq!(names(&lps.global_variables), ["g"]);
-    assert_eq!(names(&lps.process_parameters), ["n", "d"]);
-
-    let [first, second, third] = lps.action_summands.as_slice() else {
-        panic!("there are three action summands in\n{lps}");
-    };
-    assert_eq!(names(&first.summation_variables), ["e", "m"]);
-    let names: Vec<_> = first
-        .action
-        .actions
-        .iter()
-        .map(|action| action.label.to_string())
-        .collect();
-    assert_eq!(names, ["a: Nat", "b: D # Bool"], "a tau is left out");
     assert_eq!(
-        first.action.actions[0].arguments[0].try_data_sort(),
-        Some(SortExpression::nat()),
-        "the positive number 1 is widened"
+        lps.to_string(),
+        "sort
+    D = struct d1 | d2;
+
+act a: Nat; b: D # Bool; c;
+glob g: D;
+proc P(n: Nat, d: D) =
+    sum e: D, m: Nat. (m < 2) -> a(1) | b(e, true) @ 3 . P(n = n + m, d = e)
+  + tau . P(d = d1)
+  + c . P()
+  + delta
+  + sum n: Nat. (n == 0) -> delta @ n;
+init P(0, g);
+"
     );
-    let time = first.action.time.as_ref().expect("the action has a time");
+    lps.check_well_typed().unwrap();
+}
+
+/// Printing leaves out the sorts of the data expressions: a number is widened to the sort that its
+/// position requires, and an overloaded action is the one for the sorts of its arguments.
+#[test]
+#[cfg_attr(miri, ignore)] // The parser does not run under miri.
+fn test_lowered_action_has_the_sorts_of_its_declaration() {
+    let lps = LinearProcessSpecification::from_text(
+        "act a: Nat; a: Bool;
+         proc P = a(1) @ 3 . P + a(true) . P;
+         init P;",
+    )
+    .unwrap();
+
+    let [number, boolean] = lps.action_summands.as_slice() else {
+        panic!("there are two action summands in\n{lps}");
+    };
+    let time = number.action.time.as_ref().expect("the action has a time");
     assert_eq!(time.try_data_sort(), Some(SortExpression::real()));
-    assert!(first.next_state.iter().all(Option::is_some));
+    for (summand, sort) in [(number, SortExpression::nat()), (boolean, SortExpression::bool())] {
+        let [action] = summand.action.actions.as_slice() else {
+            panic!("the multi-action of a summand has one action in\n{lps}");
+        };
+        assert_eq!(action.arguments[0].try_data_sort().as_ref(), Some(&sort));
+        assert_eq!(action.label.sorts, [sort]);
+    }
+}
 
-    assert!(second.action.actions.is_empty() && second.action.time.is_none());
-    assert_eq!(second.condition, DataExpression::bool_literal(true));
-    assert_eq!(second.next_state[0], None, "n is not assigned");
-    assert!(second.next_state[1].is_some());
+/// A parameter that the process instance does not assign is distinguished from one that is assigned
+/// its own value.
+#[test]
+#[cfg_attr(miri, ignore)] // The parser does not run under miri.
+fn test_unassigned_parameter_has_no_next_state() {
+    let lps = LinearProcessSpecification::from_text(
+        "act a;
+         proc P(b, c: Bool) = a . P(b = b) + a . P();
+         init P(true, false);",
+    )
+    .unwrap();
 
-    assert_eq!(third.action.actions[0].label.to_string(), "a: D", "the overload for D");
-    assert_eq!(third.next_state, [None, None]);
-
-    let [plain, timed] = lps.deadlock_summands.as_slice() else {
-        panic!("there are two deadlock summands in\n{lps}");
-    };
-    assert_eq!((plain.time.as_ref(), plain.summation_variables.len()), (None, 0));
-    assert!(timed.time.is_some());
-
-    assert_eq!(
-        lps.initial_state[1],
-        lps.global_variables[0].clone().into(),
-        "the assignments of the initial process are ordered as the parameters"
-    );
+    let next_states: Vec<_> = lps.action_summands.iter().map(|summand| &summand.next_state).collect();
+    let b = DataExpression::from(lps.process_parameters[0].clone());
+    assert_eq!(next_states, [&vec![Some(b), None], &vec![None, None]]);
 }
 
 /// Every specification that is not in linear form is rejected, at the first part that is not linear.

@@ -25,12 +25,13 @@ use crate::DATA_SYMBOLS;
 use crate::is_basic_sort;
 use crate::is_container_sort;
 use crate::is_function_sort;
+use crate::is_no_value;
 use crate::is_sort_alias;
 use crate::is_sort_expression;
 use crate::is_structured_sort;
 
 /// A constructor `name(p: S, ...)?recogniser` of a [StructuredSort].
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, Eq, PartialEq)]
 pub struct StructuredConstructor {
     pub name: String,
     /// The arguments: the name of the projection, if any, and the sort.
@@ -288,6 +289,40 @@ mod inner {
                 term: ATerm::with_args(ds.structured_sort_symbol.deref(), &[list(constructors)]).protect(),
             })
         }
+
+        /// Returns the constructors, in declaration order. It is the inverse of [StructuredSort::new], and also
+        /// reads a sort in which `@no_value@` marks a projection or recogniser that has no name.
+        pub fn constructors(&self) -> Vec<StructuredConstructor> {
+            let name = |term: ATermRef<'_>| -> Option<String> {
+                let symbol = term.get_head_symbol();
+                (!symbol.name().is_empty() && !is_no_value(&term)).then(|| symbol.name().to_string())
+            };
+
+            ATermList::<ATerm>::from(self.term.arg(0).protect())
+                .iter()
+                .map(|constructor| StructuredConstructor {
+                    name: name(constructor.arg(0)).expect("a constructor has a name"),
+                    arguments: ATermList::<ATerm>::from(constructor.arg(1).protect())
+                        .iter()
+                        .map(|projection| (name(projection.arg(0)), projection.arg(1).protect().into()))
+                        .collect(),
+                    recogniser: name(constructor.arg(2)),
+                })
+                .collect()
+        }
+
+        /// Returns the names that the sort declares: its constructors, projections and recognisers.
+        pub fn identifiers(&self) -> Vec<String> {
+            self.constructors()
+                .into_iter()
+                .flat_map(|constructor| {
+                    let projections = constructor.arguments.into_iter().filter_map(|(name, _)| name);
+                    std::iter::once(constructor.name)
+                        .chain(projections)
+                        .chain(constructor.recogniser)
+                })
+                .collect()
+        }
     }
 
     /// A sort alias `name = reference` (mCRL2's `SortRef`), e.g. `sort D = List(Nat);`.
@@ -316,6 +351,12 @@ mod inner {
         /// Returns the sort the name refers to.
         pub fn reference(&self) -> SortExpressionRef<'_> {
             self.term.arg(1).into()
+        }
+
+        /// Returns the structured sort the name refers to, or `None` when it refers to another sort.
+        pub fn structured_sort(&self) -> Option<StructuredSort> {
+            let reference = self.term.arg(1);
+            is_structured_sort(&reference).then(|| reference.protect().into())
         }
     }
 
@@ -375,6 +416,8 @@ mod tests {
     use super::SortArrow;
     use super::SortCons;
     use super::SortExpression;
+    use super::StructuredConstructor;
+    use super::StructuredSort;
     use super::is_container_sort;
     use super::is_function_sort;
     use super::is_sort_expression;
@@ -443,5 +486,29 @@ mod tests {
         assert_eq!(alias.name().protect(), BasicSort::new("D"));
         assert_eq!(alias.reference().protect(), basic("Nat"));
         assert_eq!(format!("{alias}"), "D = Nat");
+        assert_eq!(alias.structured_sort(), None);
+    }
+
+    /// `struct c(p: Nat, Bool)?is_c | d`, in which some of the names are absent.
+    #[test]
+    fn test_structured_sort_has_the_constructors_it_was_built_from() {
+        let constructors = [
+            StructuredConstructor {
+                name: "c".to_string(),
+                arguments: vec![(Some("p".to_string()), basic("Nat")), (None, basic("Bool"))],
+                recogniser: Some("is_c".to_string()),
+            },
+            StructuredConstructor {
+                name: "d".to_string(),
+                arguments: Vec::new(),
+                recogniser: None,
+            },
+        ];
+        let sort = StructuredSort::new(&constructors);
+
+        assert_eq!(sort.constructors(), constructors);
+        assert_eq!(sort.identifiers(), ["c", "p", "is_c", "d"]);
+        let alias = SortAlias::new(BasicSort::new("D"), sort.clone().into());
+        assert_eq!(alias.structured_sort(), Some(sort));
     }
 }

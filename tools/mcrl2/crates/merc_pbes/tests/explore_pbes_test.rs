@@ -6,6 +6,7 @@ use mcrl2::PbesTransformation;
 use mcrl2::SrfPbes;
 use merc_explore::CachingStrategy;
 use merc_explore::ExplorationStrategy;
+use merc_io::mcrl2_path;
 use merc_io::temp_dir;
 use merc_io::traced_command;
 use merc_utilities::Timing;
@@ -504,12 +505,11 @@ fn test_random_pbes_seeds() {
 }
 
 fn convert_text_pbes_and_compare(text_pbes_path: &str) {
-    let Ok(mcrl2_path) = std::env::var("MCRL2_PATH") else {
-        println!("Skipping test: MCRL2_PATH not set");
+    let Some(mcrl2_path) = mcrl2_path() else {
         return;
     };
 
-    let txt2pbes = Path::new(&mcrl2_path).join("txt2pbes");
+    let txt2pbes = mcrl2_path.join("txt2pbes");
     let path = Path::new(env!("CARGO_MANIFEST_DIR")).join(text_pbes_path);
     assert!(path.exists(), "file not found: {}", path.display());
 
@@ -524,13 +524,12 @@ fn convert_text_pbes_and_compare(text_pbes_path: &str) {
 }
 
 fn convert_mcrl2_and_compare(spec: &str, formula: &str) {
-    let Ok(mcrl2_path) = std::env::var("MCRL2_PATH") else {
-        println!("Skipping test: MCRL2_PATH not set");
+    let Some(mcrl2_path) = mcrl2_path() else {
         return;
     };
 
-    let mcrl22lps = Path::new(&mcrl2_path).join("mcrl22lps");
-    let lps2pbes = Path::new(&mcrl2_path).join("lps2pbes");
+    let mcrl22lps = mcrl2_path.join("mcrl22lps");
+    let lps2pbes = mcrl2_path.join("lps2pbes");
 
     let spec_path = Path::new(env!("CARGO_MANIFEST_DIR")).join(spec);
     let formula_path = Path::new(env!("CARGO_MANIFEST_DIR")).join(formula);

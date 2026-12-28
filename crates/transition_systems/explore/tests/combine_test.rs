@@ -3,12 +3,12 @@ use std::collections::HashMap;
 use std::collections::VecDeque;
 use std::fs::File;
 use std::io::Write;
-use std::path::Path;
 use std::process::Command;
 
 use itertools::Itertools;
 use log::info;
 use merc_collections::VecBag;
+use merc_io::mcrl2_path;
 use merc_io::temp_dir;
 use merc_io::traced_command;
 use merc_lts::LTS;
@@ -277,14 +277,13 @@ fn test_combine_communication_allow_and_hide() {
 
 #[test]
 fn test_mcrl2_ltscombine() {
-    let Ok(mcrl2_path) = std::env::var("MCRL2_PATH") else {
-        println!("Skipping test: MCRL2_PATH not set");
+    let Some(mcrl2_path) = mcrl2_path() else {
         return;
     };
 
-    let mcrl2_ltscombine = Path::new(&mcrl2_path).join("ltscombine");
-    let mcrl2_mcrl22lps = Path::new(&mcrl2_path).join("mcrl22lps");
-    let mcrl2_ltsconvert = Path::new(&mcrl2_path).join("ltsconvert");
+    let mcrl2_ltscombine = mcrl2_path.join("ltscombine");
+    let mcrl2_mcrl22lps = mcrl2_path.join("mcrl22lps");
+    let mcrl2_ltsconvert = mcrl2_path.join("ltsconvert");
 
     // Write the random LTS to a temp file for ltsconvert to process.
     let temp_dir = temp_dir("test_mcrl2_ltscombine").unwrap();

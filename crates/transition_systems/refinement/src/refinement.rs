@@ -250,10 +250,10 @@ pub fn refines<L: LTS>(
 #[cfg(test)]
 mod tests {
     use std::fs::File;
-    use std::path::Path;
     use std::process::Command;
 
     use merc_io::DumpFiles;
+    use merc_io::mcrl2_path;
     use merc_lts::mutate_lts;
     use merc_lts::random_lts;
     use merc_lts::write_mcrl2_aut;
@@ -312,12 +312,11 @@ mod tests {
 
     /// Compares our approach to the one implemented in mCRL2's `ltscompare`
     fn test_mcrl2_ltscompare_refinement(name: &str, refinement: RefinementType, argument: &str) {
-        let Ok(mcrl2_path) = std::env::var("MCRL2_PATH") else {
-            println!("Skipping test: MCRL2_PATH not set");
+        let Some(mcrl2_path) = mcrl2_path() else {
             return;
         };
 
-        let ltscompare = Path::new(&mcrl2_path).join("ltscompare");
+        let ltscompare = mcrl2_path.join("ltscompare");
 
         // Write the random LTS to a temp file for ltscompare to process.
         let temp_dir = tempfile::tempdir().unwrap();

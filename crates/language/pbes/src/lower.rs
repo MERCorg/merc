@@ -116,11 +116,11 @@ impl Pbes {
 
 /// Lowers `formula`, lowering each of its data expressions with `value`, and a declared variable
 /// with `variable`.
-fn lower_formula(
-    formula: &PbesExpr,
-    variable: &impl Fn(&IdDecl) -> DataVariable,
-    value: &impl Fn(&DataExpr) -> DataExpression,
-) -> PbesExpression {
+fn lower_formula<V, E>(formula: &PbesExpr, variable: &V, value: &E) -> PbesExpression
+where
+    V: Fn(&IdDecl) -> DataVariable,
+    E: Fn(&DataExpr) -> DataExpression,
+{
     // The lowered subformulas whose parent is not done yet. A node is lowered once its subtree is
     // done, so its operands are on top, the rightmost last.
     let mut done: Vec<PbesExpression> = Vec::new();

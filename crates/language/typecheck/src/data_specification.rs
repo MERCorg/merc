@@ -1,3 +1,4 @@
+use std::collections::HashSet;
 use std::convert::Infallible;
 use std::fmt;
 
@@ -8,7 +9,6 @@ use merc_syntax::ConstructorId;
 use merc_syntax::DataExpr;
 use merc_syntax::EqnSpecId;
 use merc_syntax::EquationId;
-use merc_syntax::IdDecl;
 use merc_syntax::MapId;
 use merc_syntax::SortExpression;
 use merc_syntax::SortExpressionKind;
@@ -93,10 +93,10 @@ pub struct DataSpecification {
 
     /// The structured sorts, which are declared in `spec` as sorts with constructors and mappings.
     structured_sorts: Vec<StructuredSort>,
-    /// The number of constructors and mappings in `spec` that do not come from a structured sort.
-    /// They come first.
-    written_constructors: usize,
-    written_maps: usize,
+    /// The constructors, and the recognisers and projections, that `spec` declares because of a
+    /// structured sort.
+    structured_constructors: HashSet<ConstructorId>,
+    structured_maps: HashSet<MapId>,
 }
 
 impl DataSpecification {
@@ -237,6 +237,17 @@ impl DataSpecification {
         // Assign ids to desugared declarations.
         assign_declaration_ids(&mut spec);
 
+        // Desugaring appends its declarations. Their ids are kept, so that this does not depend on
+        // the order of the declarations from here on.
+        let structured_constructors = spec.constructor_declarations[written_constructors..]
+            .iter()
+            .map(|decl| decl.id.expect("assign_declaration_ids ran above"))
+            .collect();
+        let structured_maps = spec.map_declarations[written_maps..]
+            .iter()
+            .map(|decl| decl.id.expect("assign_declaration_ids ran above"))
+            .collect();
+
         // Compute the (S, C, M) signature and run the signature-layer checks of
         // definition 15.1.7. This runs before alias expansion so the errors refer to sorts
         // as the user wrote them.
@@ -353,8 +364,8 @@ impl DataSpecification {
             sort_references,
             declaration_index,
             structured_sorts: structs,
-            written_constructors,
-            written_maps,
+            structured_constructors,
+            structured_maps,
         })
     }
 
@@ -382,11 +393,11 @@ impl DataSpecification {
         not(feature = "internal"),
         expect(dead_code, reason = "only the `internal` API uses it")
     )]
-    pub(crate) fn add_context_sorts<'a>(
-        &mut self,
-        variables: impl IntoIterator<Item = ResolvedSortId>,
-        expressions: impl IntoIterator<Item = &'a TypedExpression>,
-    ) -> Result<(), InferenceError> {
+    pub(crate) fn add_context_sorts<'a, V, E>(&mut self, variables: V, expressions: E) -> Result<(), InferenceError>
+    where
+        V: IntoIterator<Item = ResolvedSortId>,
+        E: IntoIterator<Item = &'a TypedExpression>,
+    {
         let mut sorts = expression_sorts(&self.context, &self.spec, expressions);
         sorts.extend(
             variables
@@ -416,16 +427,16 @@ impl DataSpecification {
         &self.structured_sorts
     }
 
-    /// The constructors of [`Self::data_specification`] that were declared as such, and not by a
-    /// structured sort. They are the first ones.
-    pub fn written_constructors(&self) -> &[IdDecl<ConstructorId>] {
-        &self.spec.constructor_declarations[..self.written_constructors]
+    /// Whether the constructor `id` of [`Self::data_specification`] is declared by a structured
+    /// sort, and not in a `cons` section.
+    pub fn is_structured_constructor(&self, id: ConstructorId) -> bool {
+        self.structured_constructors.contains(&id)
     }
 
-    /// The mappings of [`Self::data_specification`] that were declared as such, and are not a
-    /// recogniser or projection of a structured sort. They are the first ones.
-    pub fn written_maps(&self) -> &[IdDecl<MapId>] {
-        &self.spec.map_declarations[..self.written_maps]
+    /// Whether the mapping `id` of [`Self::data_specification`] is a recogniser or projection of a
+    /// structured sort, and not declared in a `map` section.
+    pub fn is_structured_map(&self, id: MapId) -> bool {
+        self.structured_maps.contains(&id)
     }
 
     /// Maps each declared sort name to the [`SortId`] assigned during name

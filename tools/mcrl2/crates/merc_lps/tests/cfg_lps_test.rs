@@ -8,6 +8,7 @@ use mcrl2::preprocess;
 use mcrl2::read_lps;
 use merc_explore::CachingStrategy;
 use merc_explore::ExplorationStrategy;
+use merc_io::mcrl2_path;
 use merc_io::temp_dir;
 use merc_io::traced_command;
 use merc_lts::LTS;
@@ -97,12 +98,11 @@ fn assert_cfg_matches_explicit(lps_path: &Path) {
 /// Runs `mcrl22lps` on a `.mcrl2` specification and asserts that control-flow
 /// and plain explicit exploration agree.
 fn compare_cfg_with_explicit(spec_relative_path: &str) {
-    let Ok(mcrl2_path) = std::env::var("MCRL2_PATH") else {
-        println!("Skipping test: MCRL2_PATH not set");
+    let Some(mcrl2_path) = mcrl2_path() else {
         return;
     };
 
-    let mcrl22lps = Path::new(&mcrl2_path).join("mcrl22lps");
+    let mcrl22lps = mcrl2_path.join("mcrl22lps");
     let spec_path = Path::new(env!("CARGO_MANIFEST_DIR")).join(spec_relative_path);
     assert!(spec_path.exists(), "Spec file not found: {}", spec_path.display());
 
@@ -166,12 +166,11 @@ fn test_cfg_user_defined_equality() {
 #[test]
 #[cfg_attr(miri, ignore)]
 fn test_cfg_random_lps() {
-    let Ok(mcrl2_path) = std::env::var("MCRL2_PATH") else {
-        println!("Skipping test: MCRL2_PATH not set");
+    let Some(mcrl2_path) = mcrl2_path() else {
         return;
     };
 
-    let txt2lps = Path::new(&mcrl2_path).join("txt2lps");
+    let txt2lps = mcrl2_path.join("txt2lps");
 
     let temp_dir = temp_dir("test_cfg_random_lps").unwrap();
     let spec_path = temp_dir.path().join("spec.mcrl2");

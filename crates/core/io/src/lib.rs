@@ -6,6 +6,7 @@ mod bitstream;
 mod dumpfiles;
 mod format;
 mod line_iterator;
+mod mcrl2_path;
 mod progress;
 mod traced_command;
 
@@ -20,5 +21,6 @@ pub use dumpfiles::temp_dir;
 pub use format::BytesFormatter;
 pub use format::LargeFormatter;
 pub use line_iterator::LineIterator;
+pub use mcrl2_path::mcrl2_path;
 pub use progress::TimeProgress;
 pub use traced_command::traced_command;

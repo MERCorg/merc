@@ -4,6 +4,7 @@ use std::collections::HashMap;
 use std::collections::HashSet;
 
 use merc_aterm::ATerm;
+use merc_data::DataFunctionSymbol;
 use merc_data::Mcrl2DataSpecification;
 use merc_data::SortArrow;
 use merc_data::SortCons;
@@ -432,4 +433,41 @@ fn test_random_used_sorts_have_if_equations() {
         };
         check_used_sorts_have_if_equations(&lower_data_specification(&spec), &text);
     });
+}
+
+/// The user defined part has exactly the constructors and mappings that the text declares with
+/// `cons` and `map`, in written order. Those of a structured sort, also of one nested in it, are
+/// system defined.
+#[test]
+#[cfg_attr(miri, ignore)] // pest calls into psm, which miri does not support.
+fn test_declarations_of_structured_sorts_are_system_defined() {
+    let spec = DataSpecification::from_untyped(
+        UntypedDataSpecification::parse(
+            "map f: D -> Bool;
+             sort D = struct d1(p: E)?is_d1 | d2(q: struct s1?is_s1 | s2);
+             cons e1: E;
+             sort E;
+             map g: E;
+             cons e2: Nat -> E;",
+        )
+        .unwrap(),
+    )
+    .unwrap();
+    let data = lower_data_specification(&spec);
+    let user = data.user_defined();
+    let names = |symbols: &[DataFunctionSymbol]| -> Vec<String> {
+        symbols.iter().map(|symbol| symbol.name().value().to_string()).collect()
+    };
+
+    assert_eq!(names(user.constructors()), ["e1", "e2"]);
+    assert_eq!(names(user.mappings()), ["f", "g"]);
+    for (declared, structured) in [
+        (names(data.constructors()), ["d1", "d2", "s1", "s2"].as_slice()),
+        (names(data.mappings()), ["is_d1", "p", "q", "is_s1"].as_slice()),
+    ] {
+        for name in structured {
+            let count = declared.iter().filter(|declared| declared == name).count();
+            assert_eq!(count, 1, "{name} is declared once");
+        }
+    }
 }

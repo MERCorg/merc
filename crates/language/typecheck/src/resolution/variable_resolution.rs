@@ -176,7 +176,7 @@ pub fn resolve_in_data_expr(expr: &mut DataExpr, scope: &mut Scope, ids: &mut Va
             }
         }
         DataExprKind::SetBagComp { variable, predicate } => {
-            let pushed = scope.push_declarations(std::slice::from_mut(variable), ids);
+            let pushed = scope.push_declarations(std::slice::from_mut(&mut **variable), ids);
             resolve_in_data_expr(predicate, scope, ids);
             scope.pop(pushed);
         }

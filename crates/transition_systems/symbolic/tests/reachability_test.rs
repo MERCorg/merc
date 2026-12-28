@@ -6,12 +6,12 @@
 //! unconditionally.
 
 use std::collections::BTreeSet;
-use std::path::Path;
 use std::process::Command;
 
 use rand::Rng;
 use rand::RngExt;
 
+use merc_io::mcrl2_path;
 use merc_io::temp_dir;
 use merc_io::traced_command;
 use merc_symbolic::BDD_CACHE_CAPACITY;
@@ -88,13 +88,12 @@ fn test_abp_ldd_bdd_agree() {
 #[test]
 #[cfg_attr(miri, ignore)]
 fn test_lpsreach_random_reachability() {
-    let Ok(mcrl2_path) = std::env::var("MCRL2_PATH") else {
-        println!("Skipping test: MCRL2_PATH not set");
+    let Some(mcrl2_path) = mcrl2_path() else {
         return;
     };
 
-    let txt2lps = Path::new(&mcrl2_path).join("txt2lps");
-    let lpsreach = Path::new(&mcrl2_path).join("lpsreach");
+    let txt2lps = mcrl2_path.join("txt2lps");
+    let lpsreach = mcrl2_path.join("lpsreach");
 
     let temp = temp_dir("test_sym_lpsreach").expect("Failed to create temp dir");
     let spec_path = temp.path().join("spec.mcrl2");

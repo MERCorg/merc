@@ -245,12 +245,14 @@ fn check_process_expr(
 
 /// Records that `instance` resolved to `declaration`, with every data expression in it and its
 /// checked form in `expressions`.
-fn record_instance<'a>(
+fn record_instance<'a, I>(
     process_typing: &mut ProcessTyping,
     instance: &ProcessExpr,
     declaration: Declaration,
-    expressions: impl Iterator<Item = (&'a DataExpr, TypedExpression)>,
-) {
+    expressions: I,
+) where
+    I: Iterator<Item = (&'a DataExpr, TypedExpression)>,
+{
     let id = instance
         .node_id
         .expect("variable resolution assigned every instance a NodeId");
