@@ -526,11 +526,7 @@ fn standard_symbol(name: &str, encoding: NumberEncoding) -> DataFunctionSymbol {
 fn test_raising_a_variable_of_an_internal_sort_panics() {
     let digit = standard_symbol("@most_significant_digit_pos", NumberEncoding::MachineWord);
     let sort = digit.sort().protect();
-    let word = SortArrow::from(merc_aterm::ATerm::from(sort))
-        .domain()
-        .iter()
-        .next()
-        .expect("one argument");
+    let word = SortArrow::from(sort).domain().iter().next().expect("one argument");
     let variable: DataExpression = DataVariable::with_sort("w", word.copy()).into();
     raise_data_expression(
         &DataApplication::with_args(&digit, &[variable]).into(),

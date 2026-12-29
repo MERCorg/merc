@@ -143,8 +143,6 @@ struct Walk<'a, V> {
     system: &'a IndexedPbes,
     visitor: &'a mut V,
     frames: Scopes<Frame>,
-    /// The scope of every frame in `frames`, by its parent.
-    frame_index: HashMap<(Option<ScopeIndex>, Frame), ScopeIndex>,
     /// The subformulas visited, with their frame.
     visited: HashSet<(PbesExpression, Option<ScopeIndex>)>,
 }
@@ -160,13 +158,7 @@ impl<V> Walk<'_, V> {
         if guard.is_none() && bound.is_empty() {
             return parent;
         }
-        let frame = Frame { guard, bound };
-        let frames = &mut self.frames;
-        let index = self
-            .frame_index
-            .entry((parent, frame.clone()))
-            .or_insert_with(|| frames.push(parent, frame));
-        Some(*index)
+        Some(self.frames.enter(parent, Frame { guard, bound }))
     }
 
     /// Continues into the operands with the frame `push` gives.
@@ -281,7 +273,6 @@ impl ParameterisedSystem for IndexedPbes {
             system: self,
             visitor,
             frames: Scopes::new(),
-            frame_index: HashMap::new(),
             visited: HashSet::new(),
         };
         let formula = &self.pbes.equations[equation.value()].formula;

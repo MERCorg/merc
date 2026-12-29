@@ -189,29 +189,21 @@ pub(crate) fn translate_regular_formulas(formula: StateFrm, identifier_generator
             return Ok(None);
         }
 
-        let modality = |formula: &RegFrm, expr: StateFrm| -> StateFrm {
-            StateFrmKind::Modality {
-                operator: *operator,
-                formula: formula.clone(),
-                expr: Box::new(expr),
-            }
-            .into()
-        };
-
         let unfolded = match &formula.node {
             RegFrmKind::Action(_) => unreachable!("An action formula is a single step"),
             RegFrmKind::Iteration(inner) => {
                 convert_regular_iteration(*operator, inner, identifier_generator.generate("I"), expr)
             }
             RegFrmKind::Plus(inner) => modality(
+                *operator,
                 inner,
                 convert_regular_iteration(*operator, inner, identifier_generator.generate("I"), expr),
             ),
-            RegFrmKind::Sequence { lhs, rhs } => modality(lhs, modality(rhs, *expr.clone())),
+            RegFrmKind::Sequence { lhs, rhs } => modality(*operator, lhs, modality(*operator, rhs, *expr.clone())),
             RegFrmKind::Choice { lhs, rhs } => StateFrmKind::Binary {
                 op: modality_connective(*operator),
-                lhs: Box::new(modality(lhs, *expr.clone())),
-                rhs: Box::new(modality(rhs, *expr.clone())),
+                lhs: Box::new(modality(*operator, lhs, *expr.clone())),
+                rhs: Box::new(modality(*operator, rhs, *expr.clone())),
             }
             .into(),
         };
@@ -235,6 +227,16 @@ fn is_single_step(formula: &RegFrm) -> bool {
             RegFrmKind::Sequence { .. } | RegFrmKind::Iteration(_) | RegFrmKind::Plus(_) => ControlFlow::Break(()),
         })
         .is_none()
+}
+
+/// The modality `[formula] expr` or `<formula> expr`, depending on `operator`.
+fn modality(operator: ModalityOperator, formula: &RegFrm, expr: StateFrm) -> StateFrm {
+    StateFrmKind::Modality {
+        operator,
+        formula: formula.clone(),
+        expr: Box::new(expr),
+    }
+    .into()
 }
 
 /// Returns the connective that combines the alternatives of a modality: a box must hold for all of them, a diamond

@@ -172,13 +172,13 @@ pub fn free_variables_data_expression(expr: &DataExpressionRef<'_>) -> Vec<DataV
             }
             DataExpressionKind::Abstraction(binder) => {
                 for variable in binder.variables() {
-                    scope = Some(scopes.push(scope, variable));
+                    scope = Some(scopes.enter(scope, variable));
                 }
             }
             // The traversal passes this scope only to the body, the values stay outside it.
             DataExpressionKind::WhereClause(clause) => {
                 for (variable, _) in where_declarations(**clause) {
-                    scope = Some(scopes.push(scope, variable.protect().into()));
+                    scope = Some(scopes.enter(scope, variable.protect().into()));
                 }
             }
             _ => {}

@@ -11,8 +11,6 @@ use merc_symbolic::VariableOrder;
 use merc_symbolic::reachability_with_options;
 use merc_utilities::MercError;
 use merc_utilities::Timing;
-use merc_vpg::Player;
-use merc_vpg::Priority;
 use merc_vpg::SymbolicParityGame;
 
 use crate::explore_srf::SrfExplorer;
@@ -64,23 +62,14 @@ pub fn explore_pbes_symbolic_game<B: LddBackend>(
     // The order of the variables determines the level that stores the equation.
     let level = symbolic.lps().position_of(0);
     let info = symbolic.lps().inner().equation_info();
-    let blocks: Vec<(u32, Player, Priority)> = symbolic
-        .interning()
-        .values(level)
-        .into_iter()
-        .zip(0..)
-        .map(|(equation, value)| {
-            let (player, priority) = info[equation];
-            (value, player, priority)
-        })
-        .collect();
+    let equations = symbolic.interning().values(level);
 
     let game = SymbolicParityGame::from_block_index(
         storage,
         &result.groups,
         result.states.clone(),
         level,
-        &blocks,
+        |value| info[equations[value as usize]],
         compute_strategy,
     )?;
 

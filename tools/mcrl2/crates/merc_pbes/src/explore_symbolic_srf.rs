@@ -7,13 +7,10 @@ use merc_symbolic::ReachabilityOptions;
 use merc_symbolic::SymbolicLPS;
 use merc_symbolic::SymbolicLps;
 use merc_symbolic::SymbolicLpsOptions;
-use merc_symbolic::Value;
 use merc_symbolic::VariableOrder;
 use merc_symbolic::reachability_with_options;
 use merc_utilities::MercError;
 use merc_utilities::Timing;
-use merc_vpg::Player;
-use merc_vpg::Priority;
 use merc_vpg::SymbolicParityGame;
 
 use crate::explore_srf::PbesSrfLps;
@@ -87,20 +84,17 @@ pub fn explore_pbes_symbolic_game<B: LddBackend>(
         .expect("detect_deadlocks was requested, so deadlocks must be Some");
 
     let info = symbolic.lps().inner().equation_info();
-    let blocks: Vec<(Value, Player, Priority)> = symbolic
-        .interning()
-        .values(level)
-        .into_iter()
-        .enumerate()
-        .map(|(value, equation)| (value as Value, info[equation].player, info[equation].priority))
-        .collect();
+    let equations = symbolic.interning().values(level);
 
     let game = SymbolicParityGame::from_block_index(
         storage,
         &result.groups,
         result.states.clone(),
         level,
-        &blocks,
+        |value| {
+            let equation = &info[equations[value as usize]];
+            (equation.player, equation.priority)
+        },
         compute_strategy,
     )?;
 

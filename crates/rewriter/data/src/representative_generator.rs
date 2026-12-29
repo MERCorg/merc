@@ -1,7 +1,6 @@
 use std::collections::HashMap;
 use std::collections::HashSet;
 
-use merc_aterm::ATerm;
 use merc_aterm::Term;
 
 use crate::DataApplication;
@@ -76,7 +75,7 @@ impl<'a> RepresentativeGenerator<'a> {
                 continue;
             }
 
-            let arrow = SortArrow::from(ATerm::from(symbol_sort));
+            let arrow = SortArrow::from(symbol_sort);
             if arrow.codomain().protect() != *sort {
                 continue;
             }

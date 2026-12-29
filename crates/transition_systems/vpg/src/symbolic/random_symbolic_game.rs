@@ -216,17 +216,22 @@ pub fn random_local_parity_game<B: LddBackend, R: Rng>(
         add_group(vec![i, i + 1], vec![i + 1], pairs)?;
     }
 
-    let blocks: Vec<(u32, Player, crate::Priority)> = (0..domain)
-        .map(|value| {
+    let blocks: Vec<(Player, crate::Priority)> = (0..domain)
+        .map(|_| {
             (
-                value,
                 Player::from_index(rng.random_range(0..2)),
                 crate::Priority::new(rng.random_range(0..num_priorities)),
             )
         })
         .collect();
-    let game =
-        SymbolicParityGame::from_block_index(manager, &groups, all_vertices.clone(), 0, &blocks, compute_strategy)?;
+    let game = SymbolicParityGame::from_block_index(
+        manager,
+        &groups,
+        all_vertices.clone(),
+        0,
+        |value| blocks[value as usize],
+        compute_strategy,
+    )?;
     Ok((game, all_vertices))
 }
 

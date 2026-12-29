@@ -28,7 +28,7 @@ use merc_utilities::TermTraverse;
 
 use crate::lower_data_specification;
 use crate::number_encoding;
-use crate::raise::raise_any_sort;
+use crate::raise::raise_sort_unchecked;
 
 /// Returns the user defined part of `data` extended with the system defined sorts, constructors, mappings and equations,
 /// from which a rewriter can be built. `expressions` are the data expressions of the specification
@@ -89,7 +89,7 @@ where
         if is_structured_sort(&definition) {
             declarations.sort_declarations.push(SortDecl::new(
                 alias.name().name().to_string(),
-                Some(raise_any_sort(&definition)),
+                Some(raise_sort_unchecked(&definition)),
                 Span::default(),
             ));
         }
@@ -108,7 +108,7 @@ where
     all_expressions.extend(expressions);
     let context_sorts = collect_context_sorts(&all_expressions, sorts)
         .iter()
-        .map(raise_any_sort)
+        .map(raise_sort_unchecked)
         .filter(|sort| !mentions_system_internal_sort(sort, &declared))
         .collect();
     let encoding = number_encoding(all_expressions);
@@ -170,7 +170,7 @@ pub fn add_expression_sorts(
 
     let sorts = collect_context_sorts(expressions, std::iter::empty())
         .iter()
-        .map(raise_any_sort)
+        .map(raise_sort_unchecked)
         .filter(|sort| !mentions_system_internal_sort(sort, &declared))
         .collect();
     data.add_context_sorts(sorts)

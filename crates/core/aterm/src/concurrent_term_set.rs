@@ -1,9 +1,6 @@
 #![forbid(unsafe_code)]
 
-use std::sync::Arc;
-
 use merc_unsafety::ConcurrentIndexedSet;
-use rustc_hash::FxHashMap;
 
 use crate::ProtectedReadGuard;
 use crate::ProtectedSend;
@@ -13,11 +10,10 @@ use crate::aterm::ATermRef;
 /// An append-only set of terms that several threads fill at the same time, and that gives every
 /// distinct term a dense and stable index.
 ///
-/// The set protects all its terms with a single root, instead of a protection per term. Cloning it
-/// gives another reference to the same set.
-#[derive(Clone, Default)]
+/// The set protects all its terms with a single root, instead of a protection per term.
+#[derive(Default)]
 pub struct ConcurrentTermSet {
-    terms: Arc<ProtectedSend<ConcurrentIndexedSet<ATermRef<'static>>>>,
+    terms: ProtectedSend<ConcurrentIndexedSet<ATermRef<'static>>>,
 }
 
 impl ConcurrentTermSet {
@@ -32,38 +28,9 @@ impl ConcurrentTermSet {
         self.terms.read()
     }
 
-    /// Returns a writer for the current thread.
-    pub fn writer(&self) -> ConcurrentTermSetWriter {
-        ConcurrentTermSetWriter {
-            set: self.clone(),
-            indices: FxHashMap::default(),
-        }
-    }
-}
-
-/// Inserts terms into a [ConcurrentTermSet], and remembers the indices of the terms that it has seen
-/// so that the threads do not contend for the shared set.
-pub struct ConcurrentTermSetWriter {
-    set: ConcurrentTermSet,
-
-    /// The index of a term by its address. The set keeps its terms alive and never removes one, so
-    /// the address of a term in the set is never reused, and the term needs no protection here.
-    indices: FxHashMap<usize, usize>,
-}
-
-impl ConcurrentTermSetWriter {
-    /// The set that this writer inserts into.
-    pub fn set(&self) -> &ConcurrentTermSet {
-        &self.set
-    }
-
     /// Inserts `term` if the set does not contain it yet, and returns its index.
-    pub fn insert<'a, 'b, T: Term<'a, 'b>>(&mut self, term: &'b T) -> usize {
-        let address = term.shared().erased().as_ptr() as usize;
-        *self
-            .indices
-            .entry(address)
-            .or_insert_with(|| self.set.read().insert(term.copy()).0)
+    pub fn insert<'a, 'b, T: Term<'a, 'b>>(&self, term: &'b T) -> usize {
+        self.read().insert(term.copy()).0
     }
 }
 
@@ -96,7 +63,6 @@ mod tests {
                 .map(|values| {
                     let set = &set;
                     scope.spawn(move || {
-                        let mut writer = set.writer();
                         values
                             .iter()
                             .enumerate()
@@ -105,7 +71,7 @@ mod tests {
                                     THREAD_TERM_POOL.with(|tp| tp.force_collect_garbage());
                                 }
                                 // Only the set protects the term after this.
-                                writer.insert(&term(value))
+                                set.insert(&term(value))
                             })
                             .collect()
                     })

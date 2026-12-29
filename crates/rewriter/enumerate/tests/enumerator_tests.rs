@@ -99,7 +99,7 @@ fn test_enumerate_finds_every_bounded_solution() {
         &mut BoundRewriter::new(&rewriter, &mut context),
         &vars,
         &body,
-        |_rewriter, _context, solution| -> ControlFlow<()> {
+        |_context, solution| -> ControlFlow<()> {
             results.push(solution.values()[0].clone());
             ControlFlow::Continue(())
         },
@@ -145,7 +145,7 @@ fn test_enumerate_never_truncates_past_the_default_limits() {
         &mut BoundRewriter::new(&rewriter, &mut context),
         &vars,
         &body,
-        |_rewriter, _context, _solution| -> ControlFlow<()> {
+        |_context, _solution| -> ControlFlow<()> {
             count += 1;
             ControlFlow::Continue(())
         },
@@ -197,7 +197,7 @@ fn test_enumerate_is_fair_across_two_infinite_variables() {
         &mut BoundRewriter::new(&rewriter, &mut context),
         &vars,
         &body,
-        |_rewriter, _context, solution| -> ControlFlow<()> {
+        |_context, solution| -> ControlFlow<()> {
             let values = solution.values();
             results.insert((values[0].clone(), values[1].clone()));
             ControlFlow::Continue(())
@@ -251,7 +251,7 @@ fn test_simplify_one_point_then_enumerate_normalized_matches_direct_enumeration(
         &mut rewriter,
         &remaining_vars,
         condition,
-        |_rewriter, _context, solution| -> ControlFlow<()> {
+        |_context, solution| -> ControlFlow<()> {
             results.push(solution.values()[0].clone());
             ControlFlow::Continue(())
         },
@@ -477,7 +477,7 @@ fn solutions(spec: &Mcrl2DataSpecification, name: &str, max: usize) -> (Outcome,
         &mut BoundRewriter::new(&rewriter, &mut context),
         &vars,
         &body,
-        |_rewriter, _context, solution| {
+        |_context, solution| {
             results.push(solution.values().to_vec());
             if results.len() >= max {
                 ControlFlow::Break(())

@@ -97,8 +97,8 @@ impl InnerDataRewriter {
     }
 
     /// Enumerates the values of `vars` for which `body` rewrites to `true`, see
-    /// [Enumerator::enumerate]. `consume` gets this rewriter and `context`, with which it can start
-    /// a nested enumeration.
+    /// [Enumerator::enumerate]. `consume` gets `context`, with which it can use this rewriter,
+    /// also for a nested enumeration.
     ///
     /// # Preconditions
     ///
@@ -111,7 +111,7 @@ impl InnerDataRewriter {
         consume: F,
     ) -> Outcome<B>
     where
-        F: FnMut(&InnerDataRewriter, &mut DataRewriterContext, &Solution<'_>) -> ControlFlow<B>,
+        F: FnMut(&mut DataRewriterContext, &Solution<'_>) -> ControlFlow<B>,
     {
         let body = self.rewrite(context, body);
         self.enumerate_normalized(context, vars, body, consume)
@@ -126,7 +126,7 @@ impl InnerDataRewriter {
         consume: F,
     ) -> Outcome<B>
     where
-        F: FnMut(&InnerDataRewriter, &mut DataRewriterContext, &Solution<'_>) -> ControlFlow<B>,
+        F: FnMut(&mut DataRewriterContext, &Solution<'_>) -> ControlFlow<B>,
     {
         let enumerator = context.enumerator.clone();
         let mut frame = context.frames.pop().unwrap_or_default();
@@ -181,12 +181,16 @@ impl DataRewriter {
     }
 
     /// Enumerates the values of `vars` for which `body` rewrites to `true`, see
-    /// [InnerDataRewriter::enumerate].
-    pub fn enumerate<F, B>(&mut self, vars: &[DataVariable], body: &DataExpression, consume: F) -> Outcome<B>
+    /// [InnerDataRewriter::enumerate]. `consume` also gets the inner rewriter, since this one is
+    /// borrowed by the enumeration.
+    pub fn enumerate<F, B>(&mut self, vars: &[DataVariable], body: &DataExpression, mut consume: F) -> Outcome<B>
     where
         F: FnMut(&InnerDataRewriter, &mut DataRewriterContext, &Solution<'_>) -> ControlFlow<B>,
     {
-        self.rewriter.enumerate(&mut self.context, vars, body, consume)
+        let rewriter = &self.rewriter;
+        rewriter.enumerate(&mut self.context, vars, body, |context, solution| {
+            consume(rewriter, context, solution)
+        })
     }
 
     /// Returns the metrics of the last rewrite, for the engines that gather them.

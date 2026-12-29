@@ -100,13 +100,13 @@ pub fn free_variables<'a, 'b, T: Term<'a, 'b>>(term: &'b T) -> Vec<DataVariable>
             }
             DataExpressionKind::Abstraction(binder) => {
                 for variable in binder.variables().iter() {
-                    scope = Some(scopes.push(scope, variable));
+                    scope = Some(scopes.enter(scope, variable));
                 }
             }
             // The traversal passes this scope only to the body, the values stay outside it.
             DataExpressionKind::WhereClause(clause) => {
                 for declaration in clause.declarations().iter() {
-                    scope = Some(scopes.push(scope, declaration.variable().protect()));
+                    scope = Some(scopes.enter(scope, declaration.variable().protect()));
                 }
             }
             DataExpressionKind::FunctionSymbol(_)

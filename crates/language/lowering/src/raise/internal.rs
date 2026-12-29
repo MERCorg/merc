@@ -1110,7 +1110,7 @@ fn domain_of(sort: &DataSortExpression) -> Result<SortExpression, String> {
     if !is_function_sort(sort) {
         return Err(format!("{sort} is not a function sort"));
     }
-    let arrow = SortArrow::from(merc_aterm::ATerm::from(sort.clone()));
+    let arrow = SortArrow::from(sort.clone());
     let domain = arrow
         .domain()
         .iter()
@@ -1130,7 +1130,7 @@ fn domain_sorts(function: &DataExpression) -> Result<Vec<SortExpression>, String
     if !is_function_sort(&sort) {
         return Err(format!("{sort} is not a function sort"));
     }
-    let arrow = SortArrow::from(merc_aterm::ATerm::from(sort.clone()));
+    let arrow = SortArrow::from(sort.clone());
     arrow
         .domain()
         .iter()
@@ -1269,7 +1269,7 @@ mod tests {
         if !is_function_sort(&sort) {
             return symbol.clone().into();
         }
-        let domain = SortArrow::from(merc_aterm::ATerm::from(sort)).domain();
+        let domain = SortArrow::from(sort).domain();
         let variables: Vec<DataVariable> = domain
             .iter()
             .enumerate()
