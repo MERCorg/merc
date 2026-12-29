@@ -3,7 +3,6 @@
 use std::collections::HashMap;
 use std::collections::HashSet;
 
-use merc_aterm::ATerm;
 use merc_data::DataFunctionSymbol;
 use merc_data::Mcrl2DataSpecification;
 use merc_data::SortArrow;
@@ -343,11 +342,11 @@ fn subsorts(sort: SortExpression) -> Vec<SortExpression> {
     let mut stack = vec![sort];
     while let Some(sort) = stack.pop() {
         if is_function_sort(&sort) {
-            let function = SortArrow::from(ATerm::from(sort.clone()));
+            let function = SortArrow::from(sort.clone());
             stack.extend(function.domain().iter());
             stack.push(function.codomain().protect());
         } else if is_container_sort(&sort) {
-            stack.push(SortCons::from(ATerm::from(sort.clone())).element_sort().protect());
+            stack.push(SortCons::from(sort.clone()).element_sort().protect());
         }
         found.push(sort);
     }
@@ -377,7 +376,7 @@ fn check_used_sorts_have_if_equations(spec: &Mcrl2DataSpecification, text: &str)
     for symbol in spec.constructors().iter().chain(spec.mappings()) {
         let sort = symbol.sort().protect();
         let components = if is_function_sort(&sort) {
-            let function = SortArrow::from(ATerm::from(sort));
+            let function = SortArrow::from(sort);
             let mut components: Vec<SortExpression> = function.domain().iter().collect();
             components.push(function.codomain().protect());
             components

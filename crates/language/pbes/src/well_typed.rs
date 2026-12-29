@@ -172,7 +172,7 @@ impl Pbes {
                         });
                     }
                 }
-                Ok(ControlFlow::Continue(Step::Into(Some(scopes.push(scope, variables)))))
+                Ok(ControlFlow::Continue(Step::Into(Some(scopes.enter(scope, variables)))))
             })?;
             match result {
                 None => {}
@@ -197,7 +197,7 @@ impl Checker<'_> {
         expr: &PbesExpressionRef<'a>,
     ) -> Result<(), PbesWellTypedError> {
         let mut scopes = Scopes::new();
-        let root = scopes.push(None, parameters);
+        let root = scopes.enter(None, parameters);
         let mut data = FreeVariableChecker {
             global_variables: self.global_variables,
             location,
@@ -227,7 +227,7 @@ impl Checker<'_> {
                 PbesKind::Forall(variables, _) | PbesKind::Exists(variables, _) => {
                     let variables = variables.to_vec();
                     return Ok(ControlFlow::Continue(Step::Into(
-                        data.scopes.push(Some(scope), variables),
+                        data.scopes.enter(Some(scope), variables),
                     )));
                 }
                 _ => {}
@@ -290,7 +290,7 @@ struct FreeVariableChecker<'c, 'a> {
 impl<'a> FreeVariableChecker<'_, 'a> {
     /// The scope inside `scope` of a binder or where clause of a data expression.
     fn enter(&mut self, scope: ScopeIndex, variables: Vec<DataVariable>) -> ScopeIndex {
-        self.scopes.push(Some(scope), variables)
+        self.scopes.enter(Some(scope), variables)
     }
 
     /// Checks the free variables of `expr`, which occurs in `scope`.

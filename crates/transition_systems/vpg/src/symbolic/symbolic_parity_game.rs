@@ -3,6 +3,7 @@ use std::fmt;
 
 use log::info;
 use log::trace;
+use streaming_iterator::StreamingIterator;
 
 use merc_io::TimeProgress;
 use merc_symbolic::ExplorationStrategy;
@@ -12,7 +13,9 @@ use merc_symbolic::PredecessorEvent;
 use merc_symbolic::SatCount;
 use merc_symbolic::SaturationEpoch;
 use merc_symbolic::TransitionGroup;
+use merc_symbolic::Value;
 use merc_symbolic::fix_element;
+use merc_symbolic::iter;
 use merc_utilities::MercError;
 
 use crate::Player;
@@ -168,21 +171,32 @@ impl<B: LddBackend> SymbolicParityGame<B> {
     /// Takes `level` because a permuted state vector does not necessarily put
     /// the discriminating value at level 0; see [`fix_element`].
     ///
-    /// `blocks` is a list of `(value, owner, priority)` triples, one for each
-    /// value that occurs at `level` in the state vectors of the vertices of the
-    /// game.
-    pub fn from_block_index<G: TransitionGroup<B>>(
+    /// `block_info` gives the owner and priority of the vertices with a value. It is called once for
+    /// every value that occurs at `level` in `all_vertices`, in increasing order.
+    ///
+    /// # Preconditions
+    ///
+    /// `level` is less than the length of the state vectors, unless `all_vertices` is empty.
+    pub fn from_block_index<G, F>(
         manager: &B,
         groups: &[G],
         all_vertices: B::Ldd,
         level: usize,
-        blocks: &[(u32, Player, Priority)],
+        mut block_info: F,
         compute_strategy: bool,
-    ) -> Result<Self, MercError> {
+    ) -> Result<Self, MercError>
+    where
+        G: TransitionGroup<B>,
+        F: FnMut(Value) -> (Player, Priority),
+    {
         let mut owned = [manager.empty_set(), manager.empty_set()];
         let mut priorities: BTreeMap<Priority, B::Ldd> = BTreeMap::new();
 
-        for &(value, player, priority) in blocks {
+        let values = manager.project(&all_vertices, &manager.projection_meta(&[level])?)?;
+        let mut values = iter(manager, &values);
+        while let Some(vector) = values.next() {
+            let value = vector[0];
+            let (player, priority) = block_info(value);
             let block = fix_element(manager, &all_vertices, level, value)?;
 
             owned[player.to_index()] = manager.union(&owned[player.to_index()], &block)?;

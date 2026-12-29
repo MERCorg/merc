@@ -54,7 +54,6 @@ pub use aterm_list::is_list_term;
 pub use aterm_string::ATermString;
 pub use aterm_string::ATermStringRef;
 pub use concurrent_term_set::ConcurrentTermSet;
-pub use concurrent_term_set::ConcurrentTermSetWriter;
 pub use garbage_collection_pause::GarbageCollectionPause;
 pub use markable::Markable;
 pub use parse_term::ParseTermError;

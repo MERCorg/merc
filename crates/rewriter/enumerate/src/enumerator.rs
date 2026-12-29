@@ -246,7 +246,7 @@ impl Enumerator {
 
     /// Enumerates every ground substitution `σ` of `vars` for which
     /// `rewrite(body, σ)` is the `Bool` literal `true`, reporting each one to
-    /// `consume`, together with the rewriter and its context.
+    /// `consume`, together with the context of the rewriter.
     ///
     /// Runs to exhaustion or until `consume` returns [`ControlFlow::Break`];
     /// **never bounded by [`EnumerationLimits`]** — see that type's doc
@@ -263,7 +263,7 @@ impl Enumerator {
         consume: F,
     ) -> Outcome<B>
     where
-        F: FnMut(&R, &mut R::Context, &Solution<'_>) -> ControlFlow<B>,
+        F: FnMut(&mut R::Context, &Solution<'_>) -> ControlFlow<B>,
     {
         let body = rewriter.rewrite(body);
         self.enumerate_normalized(context, frame, rewriter, vars, body, consume)
@@ -281,7 +281,7 @@ impl Enumerator {
         mut consume: F,
     ) -> Outcome<B>
     where
-        F: FnMut(&R, &mut R::Context, &Solution<'_>) -> ControlFlow<B>,
+        F: FnMut(&mut R::Context, &Solution<'_>) -> ControlFlow<B>,
     {
         frame.bindings_arena.clear();
         self.drive(
@@ -293,7 +293,7 @@ impl Enumerator {
             false, // reject on `false`, accept on `true`
             false, // limits never apply
             None,
-            |bound, solution| consume(bound.rewriter, bound.context, solution),
+            |bound, solution| consume(bound.context, solution),
         )
     }
 

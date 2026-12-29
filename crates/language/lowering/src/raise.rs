@@ -711,24 +711,28 @@ pub(crate) fn is_internal_sort(sort: &DataSortExpression) -> bool {
 /// When `sort` contains an internal sort of the standard sorts, whose name starts with `@`.
 pub fn raise_sort(sort: &DataSortExpression) -> SortExpression {
     assert!(!is_internal_sort(sort), "the internal sort {sort} cannot be raised");
-    raise_any_sort(sort)
+    raise_sort_unchecked(sort)
 }
 
-/// See [raise_sort], for a sort that may contain sorts whose name starts with `@`, such as the
-/// `@struct0` that type checking declares for an anonymous structured sort. These become references
-/// to that name, so the result is not always specification text.
-pub(crate) fn raise_any_sort(sort: &DataSortExpression) -> SortExpression {
+/// As [raise_sort], without the check that `sort` contains no sort whose name starts with `@`. Such
+/// a sort becomes a reference to its name, so the result is not always specification text. This is
+/// needed for sorts like the `@struct0` that type checking declares for an anonymous structured sort.
+pub(crate) fn raise_sort_unchecked(sort: &DataSortExpression) -> SortExpression {
     if is_structured_sort(sort) {
-        raise_structured_sort(&StructuredSort::from(ATerm::from(sort.clone())))
+        raise_structured_sort(&StructuredSort::from(sort.clone()))
     } else if is_function_sort(sort) {
-        let arrow = SortArrow::from(ATerm::from(sort.clone()));
+        let arrow = SortArrow::from(sort.clone());
         SortExpressionKind::FlattenedFunction {
-            domain: arrow.domain().iter().map(|domain| raise_any_sort(&domain)).collect(),
-            range: Box::new(raise_any_sort(&arrow.codomain().protect())),
+            domain: arrow
+                .domain()
+                .iter()
+                .map(|domain| raise_sort_unchecked(&domain))
+                .collect(),
+            range: Box::new(raise_sort_unchecked(&arrow.codomain().protect())),
         }
         .into()
     } else if is_container_sort(sort) {
-        let container = SortCons::from(ATerm::from(sort.clone()));
+        let container = SortCons::from(sort.clone());
         let kind = match container.kind() {
             ContainerSortKind::List => ComplexSort::List,
             ContainerSortKind::Set => ComplexSort::Set,
@@ -736,7 +740,11 @@ pub(crate) fn raise_any_sort(sort: &DataSortExpression) -> SortExpression {
             ContainerSortKind::FSet => ComplexSort::FSet,
             ContainerSortKind::FBag => ComplexSort::FBag,
         };
-        SortExpressionKind::Complex(kind, Box::new(raise_any_sort(&container.element_sort().protect()))).into()
+        SortExpressionKind::Complex(
+            kind,
+            Box::new(raise_sort_unchecked(&container.element_sort().protect())),
+        )
+        .into()
     } else {
         let name = sort.name();
         match [Sort::Bool, Sort::Pos, Sort::Nat, Sort::Int, Sort::Real]
@@ -759,7 +767,7 @@ fn raise_structured_sort(sort: &StructuredSort) -> SortExpression {
             args: constructor
                 .arguments
                 .iter()
-                .map(|(projection, sort)| (projection.clone().map(Spanned::from), raise_any_sort(sort)))
+                .map(|(projection, sort)| (projection.clone().map(Spanned::from), raise_sort_unchecked(sort)))
                 .collect(),
             recogniser: constructor.recogniser.map(Spanned::from),
         })

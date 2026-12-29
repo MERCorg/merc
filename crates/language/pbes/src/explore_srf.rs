@@ -1,8 +1,8 @@
 use std::collections::HashMap;
 use std::ops::ControlFlow;
+use std::sync::Arc;
 
 use merc_aterm::ConcurrentTermSet;
-use merc_aterm::ConcurrentTermSetWriter;
 use merc_aterm::Term;
 use merc_data::BinderType;
 use merc_data::DataAbstraction;
@@ -66,7 +66,7 @@ pub struct SrfExplorer<'a> {
     /// The parameters of all equations. The one at index `i` has position `i + 1` in the states.
     parameters: Vec<DataVariable>,
     /// The values of the parameters, in normal form.
-    values: ConcurrentTermSet,
+    values: Arc<ConcurrentTermSet>,
     initial_state: Vec<usize>,
 }
 
@@ -75,7 +75,7 @@ pub struct SrfContext {
     rewriter: DataRewriterContext,
     /// For every summand, the image of its substitution, see [SrfExplorerSummand::variables].
     images: Vec<Vec<DataExpression>>,
-    values: ConcurrentTermSetWriter,
+    values: Arc<ConcurrentTermSet>,
     /// The buffer in which a successor is reported.
     next_state: Vec<usize>,
 }
@@ -107,6 +107,29 @@ struct EquationSignature {
     index: usize,
     /// The positions of its parameters in the states, or `None` for a parameter that is not stored.
     positions: Vec<Option<usize>>,
+}
+
+impl EquationSignature {
+    /// Whether `argument` is the parameter that is stored at `position`, where `parameters` are those
+    /// of this equation. Writing it to that position of one of its states changes nothing.
+    fn is_stored_at(&self, position: usize, parameters: &[DataVariable], argument: &DataExpression) -> bool {
+        self.positions
+            .iter()
+            .zip(parameters)
+            .any(|(own, parameter)| *own == Some(position) && DataExpression::from(parameter.clone()) == *argument)
+    }
+}
+
+/// The signatures of the equations of a PBES, by the names of their propositional variables.
+struct EquationSignatures(HashMap<String, EquationSignature>);
+
+impl EquationSignatures {
+    /// The signature of the equation for `name`, or an error if there is none.
+    fn get(&self, name: &str) -> Result<&EquationSignature, MercError> {
+        self.0
+            .get(name)
+            .ok_or_else(|| format!("The propositional variable {name} has no equation").into())
+    }
 }
 
 /// The index of the value of the parameters that have an irrelevant value. This value is never read.
@@ -186,20 +209,16 @@ impl<'a> SrfExplorer<'a> {
                 .collect();
             signatures.insert(name, EquationSignature { index, positions });
         }
-        let signature = |name: &str| {
-            signatures
-                .get(name)
-                .ok_or_else(|| MercError::from(format!("The propositional variable {name} has no equation")))
-        };
+        let signatures = EquationSignatures(signatures);
 
         let plans = EnumerationPlans::build(pbes.data_specification());
         let mut summands = Vec::new();
         let mut equation_summands = Vec::with_capacity(equations.len());
         for (equation, conditions) in equations.iter().zip(conditions) {
-            let source = signature(equation.variable().name().value())?;
+            let source = signatures.get(equation.variable().name().value())?;
             let first = summands.len();
             for (summand, condition) in equation.summands().iter().zip(conditions) {
-                let target = signature(summand.variable().name().value())?;
+                let target = signatures.get(summand.variable().name().value())?;
                 summands.push(SrfExplorerSummand::new(
                     summands.len(),
                     summand,
@@ -216,18 +235,17 @@ impl<'a> SrfExplorer<'a> {
 
         // The first value is the one at [IRRELEVANT]. It does not matter that it can have another sort
         // than a parameter, since it is never read.
-        let values = ConcurrentTermSet::new();
-        let mut writer = values.writer();
-        let irrelevant = writer.insert(&DataExpression::bool_literal(false));
+        let values = Arc::new(ConcurrentTermSet::new());
+        let irrelevant = values.insert(&DataExpression::bool_literal(false));
         debug_assert_eq!(irrelevant, IRRELEVANT, "the irrelevant value is the first one");
 
-        let initial = signature(pbes.initial_state().name().value())?;
+        let initial = signatures.get(pbes.initial_state().name().value())?;
         let mut initial_state = vec![IRRELEVANT; parameters.len() + 1];
         initial_state[0] = initial.index;
         let mut context = rewriter.create_context();
         for (position, argument) in initial.positions.iter().zip(pbes.initial_state().arguments().iter()) {
             if let Some(position) = position {
-                initial_state[*position] = writer.insert(&rewriter.rewrite(&mut context, &argument));
+                initial_state[*position] = values.insert(&rewriter.rewrite(&mut context, &argument));
             }
         }
 
@@ -319,20 +337,12 @@ impl<'a> SrfExplorerSummand<'a> {
             "a variable of a summand shadows a parameter"
         );
 
-        // An argument that is the parameter at the same position of the source state leaves that
-        // position unchanged.
-        let unchanged =
-            |position: usize, argument: &DataExpression| {
-                source.positions.iter().zip(parameters).any(|(own, parameter)| {
-                    *own == Some(position) && DataExpression::from(parameter.clone()) == *argument
-                })
-            };
         let writes: Vec<(usize, DataExpression)> = target
             .positions
             .iter()
             .zip(summand.variable().arguments().iter())
             .filter_map(|(position, argument)| Some(((*position)?, argument)))
-            .filter(|(position, argument)| !unchanged(*position, argument))
+            .filter(|(position, argument)| !source.is_stored_at(*position, parameters, argument))
             .collect();
         let resets: Vec<usize> = (1..=num_resets)
             .filter(|position| !target.positions.contains(&Some(*position)))
@@ -413,7 +423,7 @@ impl<'a> LPS for SrfExplorer<'a> {
                 .iter()
                 .map(|summand| vec![placeholder.clone(); summand.variables.len()])
                 .collect(),
-            values: self.values.writer(),
+            values: self.values.clone(),
             next_state: Vec::new(),
         }
     }
@@ -454,7 +464,7 @@ impl Summand for SrfExplorerSummand<'_> {
         let image = &mut images[self.index];
 
         {
-            let values = values.set().read();
+            let values = values.read();
             // The first position is the equation, which is not a variable.
             for (value, &position) in image[self.num_summation_variables..]
                 .iter_mut()
@@ -499,7 +509,7 @@ impl Summand for SrfExplorerSummand<'_> {
             rewriter_context,
             &self.variables[..self.num_summation_variables],
             condition,
-            |_rewriter, context, solution| {
+            |context, solution| {
                 image[..self.num_summation_variables].clone_from_slice(solution.values());
                 self.write(context, image, values, next_state);
                 match report(&(), next_state) {
@@ -526,7 +536,7 @@ impl SrfExplorerSummand<'_> {
         &self,
         context: &mut DataRewriterContext,
         image: &[DataExpression],
-        values: &mut ConcurrentTermSetWriter,
+        values: &ConcurrentTermSet,
         next_state: &mut [usize],
     ) {
         let sigma = SliceSubstitution::new(&self.variables, image);

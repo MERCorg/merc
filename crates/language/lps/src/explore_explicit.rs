@@ -3,6 +3,7 @@ use std::collections::HashMap;
 use std::fmt;
 use std::hash::Hash;
 use std::ops::ControlFlow;
+use std::sync::Arc;
 
 use itertools::Itertools;
 use log::debug;
@@ -12,7 +13,6 @@ use merc_aterm::ATerm;
 use merc_aterm::ATermList;
 use merc_aterm::ATermSend;
 use merc_aterm::ConcurrentTermSet;
-use merc_aterm::ConcurrentTermSetWriter;
 use merc_aterm::Symb;
 use merc_aterm::Term;
 use merc_aterm::structural_cmp;
@@ -441,7 +441,7 @@ pub struct ExplicitLinearProcessSpecification<'r> {
     /// Shared by the worker threads, which each have a context for it.
     rewriter: &'r InnerDataRewriter,
     summands: Vec<ExplicitSummand<'r>>,
-    values: ConcurrentTermSet,
+    values: Arc<ConcurrentTermSet>,
     initial_state: Vec<usize>,
 }
 
@@ -469,7 +469,7 @@ impl<'r> ExplicitLinearProcessSpecification<'r> {
             lps,
             rewriter,
             summands,
-            values: ConcurrentTermSet::new(),
+            values: Arc::new(ConcurrentTermSet::new()),
             initial_state: Vec::new(),
         };
 
@@ -524,7 +524,7 @@ pub struct ExplicitContext {
     /// For every summand, the image of its substitution, see [ExplicitSummand::variables].
     images: Vec<Vec<DataExpression>>,
     constants: VecSubstitution,
-    values: ConcurrentTermSetWriter,
+    values: Arc<ConcurrentTermSet>,
     labels: HashMap<ATerm, LpsMultiActionLabel>,
     next_state: Vec<usize>,
 }
@@ -547,6 +547,16 @@ pub struct ExplicitSummand<'r> {
     actions: Vec<(MCRL2ActionLabel, Vec<DataExpression>)>,
     time: Option<DataExpression>,
     rewriter: &'r InnerDataRewriter,
+}
+
+/// The positions in `variables` of those that occur in at least one of the `terms`, in increasing
+/// order. As for [mark_occurrences], an occurrence that is bound inside a term counts too.
+fn occurring_positions(terms: &[&DataExpression], variables: &[DataVariable]) -> Vec<usize> {
+    let mut occurs = vec![false; variables.len()];
+    for term in terms {
+        mark_occurrences(*term, variables, &mut occurs);
+    }
+    (0..variables.len()).filter(|&position| occurs[position]).collect()
 }
 
 impl<'r> ExplicitSummand<'r> {
@@ -582,15 +592,8 @@ impl<'r> ExplicitSummand<'r> {
             terms.extend(action.arguments.iter());
         }
 
-        let occurring = |variables: &[DataVariable]| -> Vec<usize> {
-            let mut occurs = vec![false; variables.len()];
-            for term in &terms {
-                mark_occurrences(*term, variables, &mut occurs);
-            }
-            (0..variables.len()).filter(|&position| occurs[position]).collect()
-        };
-        let read_indices = occurring(parameters);
-        let used_constants = occurring(constants.variables());
+        let read_indices = occurring_positions(&terms, parameters);
+        let used_constants = occurring_positions(&terms, constants.variables());
 
         let summation_variables = summand.summation_variables.clone();
         let mut variables = summation_variables.clone();
@@ -662,7 +665,7 @@ impl<'r> LPS for ExplicitLinearProcessSpecification<'r> {
             rewriter: self.rewriter.create_context(),
             images: self.summands.iter().map(|summand| summand.image.clone()).collect(),
             constants: self.lps.sigma().clone(),
-            values: self.values.writer(),
+            values: self.values.clone(),
             labels: HashMap::new(),
             next_state: Vec::new(),
         }
@@ -681,7 +684,7 @@ fn report_solution<F>(
     summand: &ExplicitSummand<'_>,
     context: &mut DataRewriterContext,
     image: &[DataExpression],
-    values: &mut ConcurrentTermSetWriter,
+    values: &ConcurrentTermSet,
     labels: &mut HashMap<ATerm, LpsMultiActionLabel>,
     next_state: &mut [usize],
     report: &mut F,
@@ -752,7 +755,7 @@ impl Summand for ExplicitSummand<'_> {
 
         let num_summation_variables = self.summation_variables.len();
         {
-            let values = values.set().read();
+            let values = values.read();
             for (offset, &position) in self.read_indices.iter().enumerate() {
                 image[num_summation_variables + offset] = values
                     .get_by_index(state[position])
@@ -788,7 +791,7 @@ impl Summand for ExplicitSummand<'_> {
             rewriter_context,
             &self.summation_variables,
             condition,
-            |_rewriter, context, solution| {
+            |context, solution| {
                 image[..num_summation_variables].clone_from_slice(solution.values());
                 match report_solution(self, context, image, values, labels, next_state, &mut report) {
                     Ok(()) => ControlFlow::Continue(()),

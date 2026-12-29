@@ -752,6 +752,37 @@ fn test_random_rename_shadowing_keeps_the_solution() {
     assert!(renamed.get() > 0, "no generated PBES has shadowing");
 }
 
+/// Two quantifiers over the same variables put a shared subformula in the same scope, so it is only visited
+/// once. The formula is a tree with `2^50` leaves, which cannot be written as text.
+#[test]
+#[cfg_attr(miri, ignore)] // Too slow under miri.
+fn test_nested_quantifiers_are_visited_once_per_scope() {
+    let nested = |name: fn(usize) -> String| {
+        let mut pbes = parse("pbes nu X0 = X0; init X0;");
+        for level in 0..50 {
+            let variables = [DataVariable::with_sort(
+                name(level).as_str(),
+                SortExpression::bool().copy(),
+            )];
+            let formula = &pbes.equations[0].formula;
+            pbes.equations[0].formula = PbesExpression::and(
+                &PbesExpression::forall(&variables, formula),
+                &PbesExpression::exists(&variables, formula),
+            );
+        }
+        pbes
+    };
+
+    let distinct = nested(|level| format!("b{level}"));
+    assert_eq!(distinct.check_well_typed(), Ok(()));
+    assert_eq!(distinct.check_no_shadowing(), Ok(()));
+
+    let shadowing = nested(|_| "b".to_string());
+    assert!(shadowing.check_no_shadowing().is_err());
+    let result = rename_shadowing_variables(&shadowing);
+    assert_eq!(result.check_no_shadowing(), Ok(()));
+}
+
 /// `X0 = !X0` is not monotone, and `X0 = !X0 => X0` is.
 #[test]
 #[cfg_attr(miri, ignore)] // Too slow under miri.

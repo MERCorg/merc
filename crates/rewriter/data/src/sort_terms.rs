@@ -393,6 +393,30 @@ mod inner {
             value.term.into()
         }
     }
+
+    /// The `value` must satisfy [is_function_sort].
+    #[merc_ignore]
+    impl From<SortExpression> for SortArrow {
+        fn from(value: SortExpression) -> Self {
+            value.term.into()
+        }
+    }
+
+    /// The `value` must satisfy [is_structured_sort].
+    #[merc_ignore]
+    impl From<SortExpression> for StructuredSort {
+        fn from(value: SortExpression) -> Self {
+            value.term.into()
+        }
+    }
+
+    /// The `value` must satisfy [is_container_sort].
+    #[merc_ignore]
+    impl From<SortExpression> for SortCons {
+        fn from(value: SortExpression) -> Self {
+            value.term.into()
+        }
+    }
 }
 
 pub use inner::BasicSort;

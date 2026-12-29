@@ -91,7 +91,7 @@ fn criterion_benchmark_bounded_enumeration(c: &mut Criterion) {
                     &mut rewriter,
                     &vars,
                     &body,
-                    |_rewriter, _context, _solution| -> ControlFlow<()> {
+                    |_context, _solution| -> ControlFlow<()> {
                         count += 1;
                         ControlFlow::Continue(())
                     },

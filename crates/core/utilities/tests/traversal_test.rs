@@ -66,12 +66,24 @@ fn test_visit_distinct_stops_at_a_break_or_an_error() {
 #[test]
 fn test_scopes_chain_gives_the_enclosing_scopes_innermost_first() {
     let mut scopes = Scopes::new();
-    let outer = scopes.push(None, "x");
-    let left = scopes.push(Some(outer), "y");
-    let right = scopes.push(Some(outer), "z");
+    let outer = scopes.enter(None, "x");
+    let left = scopes.enter(Some(outer), "y");
+    let right = scopes.enter(Some(outer), "z");
 
     let chain = |scope| scopes.chain(scope).copied().collect::<Vec<_>>();
     assert!(chain(None).is_empty());
     assert_eq!(chain(Some(left)), ["y", "x"]);
     assert_eq!(chain(Some(right)), ["z", "x"], "a sibling does not affect the chain");
+}
+
+#[test]
+fn test_scopes_are_equal_iff_their_chains_are() {
+    let mut scopes = Scopes::new();
+    let outer = scopes.enter(None, "x");
+    let inner = scopes.enter(Some(outer), "y");
+
+    assert_eq!(scopes.enter(None, "x"), outer);
+    assert_eq!(scopes.enter(Some(outer), "y"), inner);
+    assert_ne!(scopes.enter(None, "y"), inner, "the enclosing scopes differ");
+    assert_ne!(scopes.enter(Some(outer), "x"), outer, "the enclosing scopes differ");
 }

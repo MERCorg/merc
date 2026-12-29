@@ -185,7 +185,7 @@ fn check_goal(
         enumerator_rewriter,
         vars,
         body,
-        |_rewriter, _context, solution| -> ControlFlow<()> {
+        |_context, solution| -> ControlFlow<()> {
             enumerator_results.insert(solution.values().to_vec());
             ControlFlow::Continue(())
         },
@@ -272,7 +272,7 @@ fn test_enumerator_agrees_with_naive_enumerator_on_an_unsatisfiable_goal() {
         &mut BoundRewriter::new(&enumerator_rewriter, &mut enumerator_rewriter_context),
         &vars,
         &body,
-        |_rewriter, _context, solution| -> ControlFlow<()> {
+        |_context, solution| -> ControlFlow<()> {
             enumerator_results.insert(solution.values().to_vec());
             ControlFlow::Continue(())
         },

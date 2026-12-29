@@ -3,6 +3,7 @@ use std::collections::HashMap;
 use std::collections::HashSet;
 use std::iter;
 use std::ops::ControlFlow;
+use std::slice;
 use std::sync::Arc;
 
 use ahash::AHashSet;
@@ -10,7 +11,6 @@ use log::info;
 use merc_aterm::ATermRef;
 use merc_aterm::ATermString;
 use merc_aterm::ConcurrentTermSet;
-use merc_aterm::ConcurrentTermSetWriter;
 use merc_aterm::ProtectedSend;
 use merc_aterm::Term;
 use merc_data::DataExpression;
@@ -37,6 +37,7 @@ use merc_syntax::Quantifier;
 use merc_utilities::Boolean;
 use merc_utilities::MercError;
 use merc_utilities::ShardedCounter;
+use merc_utilities::TagIndex;
 use merc_utilities::TermTraverse;
 use merc_utilities::Timing;
 use merc_utilities::optimized_and;
@@ -200,8 +201,11 @@ impl RewriteSubstitution for Environment<'_> {
     }
 }
 
-/// The index of a [Rhs] in [RightHandSides].
-type RhsIndex = usize;
+/// The type tag for [RhsIndex].
+struct RhsTag;
+
+/// The index of an [Rhs] in [RightHandSides].
+type RhsIndex = TagIndex<usize, RhsTag>;
 
 /// A node of a right-hand side in the form in which it is instantiated. Nested conjunctions and
 /// disjunctions are a single [Rhs::Chain], and the data guard of every quantifier is separated from
@@ -213,12 +217,13 @@ enum Rhs {
     Not(RhsIndex),
     Imp(RhsIndex, RhsIndex),
     Chain(PbesConnective, Vec<RhsIndex>),
-    /// `exists variables . guard && rest`, or `forall variables . !guard || rest`.
+    /// `exists variables . guard && rest`, or `forall variables . !guard || rest`, where `rest` is
+    /// the conjunction or disjunction of its elements.
     Quantifier {
         quantifier: Quantifier,
         variables: Vec<DataVariable>,
         guard: DataExpression,
-        rest: RhsIndex,
+        rest: Vec<RhsIndex>,
     },
 }
 
@@ -266,48 +271,48 @@ impl RightHandSides {
 
     fn add(&mut self, rhs: Rhs) -> RhsIndex {
         self.nodes.push(rhs);
-        self.nodes.len() - 1
+        RhsIndex::new(self.nodes.len() - 1)
     }
 
-    /// The operands of the chain of `connective` at `index`, which is `index` for other shapes.
-    fn operands(&self, index: RhsIndex, connective: PbesConnective) -> Vec<RhsIndex> {
-        match &self.nodes[index] {
-            Rhs::Chain(own, operands) if *own == connective => operands.clone(),
-            _ => vec![index],
+    /// The operands of the chain of `connective` at `rhs`, which is `rhs` itself for other shapes.
+    fn operands<'a>(&'a self, connective: PbesConnective, rhs: &'a RhsIndex) -> &'a [RhsIndex] {
+        match &self.nodes[*rhs] {
+            Rhs::Chain(own, operands) if *own == connective => operands,
+            _ => slice::from_ref(rhs),
         }
     }
 
     /// Combines the chains of `lhs` and `rhs`, keeping the first occurrence of a shared operand. A
     /// chain of only data expressions is a single data expression.
     fn chain(&self, connective: PbesConnective, lhs: RhsIndex, rhs: RhsIndex) -> Rhs {
-        let mut seen = HashSet::new();
-        let mut operands = self.operands(lhs, connective);
-        operands.extend(self.operands(rhs, connective));
-        operands.retain(|operand| seen.insert(*operand));
-
-        let data: Option<Vec<DataExpression>> = operands
-            .iter()
-            .map(|&operand| match &self.nodes[operand] {
-                Rhs::Data(expression) => Some(expression.clone()),
-                _ => None,
-            })
-            .collect();
-        match (data, connective) {
-            (Some(data), PbesConnective::And) => Rhs::Data(optimized_conjunction(data)),
-            (Some(data), PbesConnective::Or) => Rhs::Data(optimized_disjunction(data)),
-            (None, _) => Rhs::Chain(connective, operands),
+        if let (Rhs::Data(lhs), Rhs::Data(rhs)) = (&self.nodes[lhs], &self.nodes[rhs]) {
+            return Rhs::Data(match connective {
+                PbesConnective::And => optimized_and(lhs.clone(), rhs.clone()),
+                PbesConnective::Or => optimized_or(lhs.clone(), rhs.clone()),
+            });
         }
+
+        let mut seen = HashSet::new();
+        let operands = self.operands(connective, &lhs).iter();
+        Rhs::Chain(
+            connective,
+            operands
+                .chain(self.operands(connective, &rhs))
+                .copied()
+                .filter(|operand| seen.insert(*operand))
+                .collect(),
+        )
     }
 
     /// Separates the data operands of `body` from the others.
-    fn quantifier(&mut self, quantifier: Quantifier, variables: Vec<DataVariable>, body: RhsIndex) -> Rhs {
+    fn quantifier(&self, quantifier: Quantifier, variables: Vec<DataVariable>, body: RhsIndex) -> Rhs {
         let connective = match quantifier {
             Quantifier::Exists => PbesConnective::And,
             Quantifier::Forall => PbesConnective::Or,
         };
         let mut data = Vec::new();
         let mut rest = Vec::new();
-        for operand in self.operands(body, connective) {
+        for &operand in self.operands(connective, &body) {
             match &self.nodes[operand] {
                 Rhs::Data(expression) => data.push(expression.clone()),
                 _ => rest.push(operand),
@@ -320,7 +325,7 @@ impl RightHandSides {
                 Quantifier::Exists => optimized_conjunction(data),
                 Quantifier::Forall => optimized_not(optimized_disjunction(data)),
             },
-            rest: self.add(Rhs::Chain(connective, rest)),
+            rest,
         }
     }
 }
@@ -370,8 +375,8 @@ pub struct PbesExplorer<'a> {
     /// The equations by the name of their propositional variable.
     equations: Arc<HashMap<String, EquationSignature>>,
     /// The values of the parameters, in normal form.
-    values: ConcurrentTermSet,
-    subformulas: ConcurrentTermSet,
+    values: Arc<ConcurrentTermSet>,
+    subformulas: Arc<ConcurrentTermSet>,
     /// The lowest priority of an equation.
     lowest_priority: Priority,
 }
@@ -385,14 +390,14 @@ struct EquationSignature {
 /// Translates closed expressions to the states of a [PbesExplorer], on one thread.
 struct StateWriter {
     equations: Arc<HashMap<String, EquationSignature>>,
-    values: ConcurrentTermSetWriter,
-    subformulas: ConcurrentTermSetWriter,
+    values: Arc<ConcurrentTermSet>,
+    subformulas: Arc<ConcurrentTermSet>,
 }
 
 impl StateWriter {
     /// Writes the state of the vertex for the closed expression `expr`, which is the instantiated
     /// right-hand side of an equation or an operand of it, to `state`.
-    fn write(&mut self, expr: &PbesExpressionRef<'_>, state: &mut Vec<usize>) -> Result<(), MercError> {
+    fn write(&self, expr: &PbesExpressionRef<'_>, state: &mut Vec<usize>) -> Result<(), MercError> {
         state.clear();
         match expr.kind() {
             PbesKind::True => state.push(self.equations.len()),
@@ -543,8 +548,8 @@ impl<'a> PbesExplorer<'a> {
             rewriter,
             transform,
             equations: Arc::new(equations),
-            values: ConcurrentTermSet::new(),
-            subformulas: ConcurrentTermSet::new(),
+            values: Arc::new(ConcurrentTermSet::new()),
+            subformulas: Arc::new(ConcurrentTermSet::new()),
             lowest_priority,
         };
         let mut initial_state = Vec::new();
@@ -559,8 +564,8 @@ impl<'a> PbesExplorer<'a> {
     fn state_writer(&self) -> StateWriter {
         StateWriter {
             equations: self.equations.clone(),
-            values: self.values.writer(),
-            subformulas: self.subformulas.writer(),
+            values: self.values.clone(),
+            subformulas: self.subformulas.clone(),
         }
     }
 
@@ -685,14 +690,7 @@ fn instantiate(
             instantiate(right_hand_sides, *rhs, rewriter, context, environment)?,
         )),
         Rhs::Chain(connective, operands) => {
-            let mut result = constant(*connective == PbesConnective::And);
-            for operand in operands {
-                let operand = instantiate(right_hand_sides, *operand, rewriter, context, environment)?;
-                if combine(*connective, &mut result, operand).is_break() {
-                    break;
-                }
-            }
-            Ok(result)
+            instantiate_chain(right_hand_sides, *connective, operands, rewriter, context, environment)
         }
         Rhs::Quantifier {
             quantifier,
@@ -701,16 +699,16 @@ fn instantiate(
             rest,
         } => {
             // `exists` is the disjunction over the solutions of the guard, `forall` the conjunction.
-            let connective = match quantifier {
-                Quantifier::Exists => PbesConnective::Or,
-                Quantifier::Forall => PbesConnective::And,
+            let (connective, inner) = match quantifier {
+                Quantifier::Exists => (PbesConnective::Or, PbesConnective::And),
+                Quantifier::Forall => (PbesConnective::And, PbesConnective::Or),
             };
             let mut result = constant(connective == PbesConnective::And);
             // The quantified variables are free in the guard, so they hide the outer ones.
             let guard = rewriter.rewrite_with(context, guard, &Shadowed::new(environment, variables));
-            let outcome = rewriter.enumerate_normalized(context, variables, guard, |rewriter, context, solution| {
+            let outcome = rewriter.enumerate_normalized(context, variables, guard, |context, solution| {
                 let environment = environment.nested(variables, solution.values());
-                match instantiate(right_hand_sides, *rest, rewriter, context, &environment) {
+                match instantiate_chain(right_hand_sides, inner, rest, rewriter, context, &environment) {
                     Ok(instance) => combine(connective, &mut result, instance).map_break(Ok),
                     Err(error) => ControlFlow::Break(Err(error)),
                 }
@@ -728,6 +726,26 @@ fn instantiate(
             }
         }
     }
+}
+
+/// Instantiates the conjunction or disjunction of `operands`, see [instantiate]. An operand is not
+/// instantiated when the ones before it decide the result.
+fn instantiate_chain(
+    right_hand_sides: &RightHandSides,
+    connective: PbesConnective,
+    operands: &[RhsIndex],
+    rewriter: &InnerDataRewriter,
+    context: &mut DataRewriterContext,
+    environment: &Environment<'_>,
+) -> Result<PbesExpression, MercError> {
+    let mut result = constant(connective == PbesConnective::And);
+    for operand in operands {
+        let operand = instantiate(right_hand_sides, *operand, rewriter, context, environment)?;
+        if combine(connective, &mut result, operand).is_break() {
+            break;
+        }
+    }
+    Ok(result)
 }
 
 /// Adds `operand` to the conjunction or disjunction `result`. Breaks when that decides it, so that
