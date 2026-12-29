@@ -58,7 +58,7 @@ fn lower_goals(untyped: UntypedDataSpecification) -> (Mcrl2DataSpecification, Ve
 }
 
 /// Returns a random specification with ten terms to rewrite.
-fn random_goals(rng: &mut impl Rng) -> (Mcrl2DataSpecification, Vec<DataExpression>) {
+fn random_goals<R: Rng>(rng: &mut R) -> (Mcrl2DataSpecification, Vec<DataExpression>) {
     let mut untyped = random_finite_data_specification(rng);
     let declared = SortExpressionKind::Reference(untyped.sort_declarations[0].identifier.clone());
     let mut sorts: Vec<SortExpression> = [Sort::Bool, Sort::Pos, Sort::Nat, Sort::Int, Sort::Real]
@@ -88,10 +88,10 @@ fn random_goals(rng: &mut impl Rng) -> (Mcrl2DataSpecification, Vec<DataExpressi
 }
 
 /// Asserts that the data rewriter for `kind` agrees with `engine` on `terms`.
-fn assert_agrees(
+fn assert_agrees<R: Rewriter>(
     kind: RewriterKind,
     data_spec: &Mcrl2DataSpecification,
-    engine: &mut impl Rewriter,
+    engine: &mut R,
     terms: &[DataExpression],
 ) {
     let mut rewriter = DataRewriter::new(kind, data_spec).unwrap();

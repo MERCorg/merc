@@ -140,10 +140,11 @@ pub fn replace_random_expression<R: Rng, S: EmbeddedDataExpressions>(rng: &mut R
 }
 
 /// Calls `function` on every subexpression of the groups of `specification` with at most [MAX_SIZE] of them.
-fn for_each_small_subexpression<S: EmbeddedDataExpressions>(
-    specification: &mut S,
-    mut function: impl FnMut(&mut DataExpr),
-) {
+fn for_each_small_subexpression<S, F>(specification: &mut S, mut function: F)
+where
+    S: EmbeddedDataExpressions,
+    F: FnMut(&mut DataExpr),
+{
     specification.for_each_group(&mut |group| {
         let mut size = 0;
         for expression in group.iter_mut() {
@@ -165,11 +166,11 @@ fn count_subexpressions<S: EmbeddedDataExpressions>(specification: &mut S) -> us
 }
 
 /// Replaces the subexpression that `position` others precede by its image under `replacement`.
-fn replace_at<S: EmbeddedDataExpressions>(
-    specification: &mut S,
-    position: usize,
-    replacement: impl FnOnce(DataExpr) -> DataExpr,
-) {
+fn replace_at<S, F>(specification: &mut S, position: usize, replacement: F)
+where
+    S: EmbeddedDataExpressions,
+    F: FnOnce(DataExpr) -> DataExpr,
+{
     let mut replacement = Some(replacement);
     let mut index = 0;
     for_each_small_subexpression(specification, |node| {

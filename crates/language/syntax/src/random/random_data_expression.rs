@@ -54,7 +54,7 @@ pub fn random_value_expression<R: Rng>(
 }
 
 /// The declaration `name: sort`.
-pub(super) fn declare(name: impl Into<String>, sort: SortExpression) -> IdDecl {
+pub(super) fn declare<N: Into<String>>(name: N, sort: SortExpression) -> IdDecl {
     IdDecl::new(name.into(), sort, Span::default())
 }
 
@@ -168,7 +168,7 @@ impl Generator<'_> {
     }
 
     /// The variables whose expanded sort satisfies `accepts`.
-    fn variables_of(&self, accepts: impl Fn(&SortExpression) -> bool) -> impl Iterator<Item = &IdDecl> {
+    fn variables_of<F: Fn(&SortExpression) -> bool>(&self, accepts: F) -> impl Iterator<Item = &IdDecl> {
         self.variables
             .iter()
             .filter(move |variable| accepts(&expand(self.data, &variable.sort)))

@@ -240,11 +240,10 @@ fn values(data: &UntypedDataSpecification, sort: &str) -> Vec<String> {
 }
 
 /// Runs `test` on `iterations` random inputs for each of `settings` random data specifications.
-fn random_setting_test(
-    settings: usize,
-    iterations: usize,
-    test: impl Fn(&mut StdRng, &Setting, &mut BoundRewriter<'_, InnermostRewriter>),
-) {
+fn random_setting_test<F>(settings: usize, iterations: usize, test: F)
+where
+    F: Fn(&mut StdRng, &Setting, &mut BoundRewriter<'_, InnermostRewriter>),
+{
     random_test(settings, |rng| {
         let setting = Setting::new(random_finite_data_specification(rng));
         let mut context = setting.rewriter.create_context();
@@ -277,7 +276,7 @@ impl Bes {
     /// The conjunction of `operands` if `conjunction`, and their disjunction otherwise. Only the
     /// operands up to the first one that decides it are evaluated, so that an instantiation below a
     /// false guard is not reached.
-    fn combine(conjunction: bool, operands: impl Iterator<Item = Bes>) -> Bes {
+    fn combine<I: Iterator<Item = Bes>>(conjunction: bool, operands: I) -> Bes {
         let mut undecided = Vec::new();
         for operand in operands {
             match operand {
