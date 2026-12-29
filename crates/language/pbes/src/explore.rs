@@ -209,8 +209,19 @@ impl Rhs {
                     instantiation.name().value().to_string(),
                     instantiation.arguments().iter().collect(),
                 ),
-                PbesFold::Not(body) => Rhs::Not(body),
-                PbesFold::Imp(lhs, rhs) => Rhs::Imp(lhs, rhs),
+                PbesFold::Not(body) => match &*body {
+                    Rhs::Data(data) => Rhs::Data(optimized_not(data.clone())),
+                    _ => Rhs::Not(body),
+                },
+                PbesFold::Imp(lhs, rhs) => match &*lhs {
+                    // As a disjunction, the condition is part of the guard of a `forall`.
+                    Rhs::Data(data) => Rhs::chain(
+                        PbesConnective::Or,
+                        &Rc::new(Rhs::Data(optimized_not(data.clone()))),
+                        &rhs,
+                    ),
+                    _ => Rhs::Imp(lhs, rhs),
+                },
                 PbesFold::And(lhs, rhs) => Rhs::chain(PbesConnective::And, &lhs, &rhs),
                 PbesFold::Or(lhs, rhs) => Rhs::chain(PbesConnective::Or, &lhs, &rhs),
                 PbesFold::Exists(variables, body) => Rhs::quantifier(Quantifier::Exists, variables.to_vec(), &body),
@@ -227,13 +238,26 @@ impl Rhs {
         }
     }
 
-    /// Combines the chains of `lhs` and `rhs`, keeping the first occurrence of a shared operand.
+    /// Combines the chains of `lhs` and `rhs`, keeping the first occurrence of a shared operand. A
+    /// chain of only data expressions is a single data expression.
     fn chain(connective: PbesConnective, lhs: &Rc<Rhs>, rhs: &Rc<Rhs>) -> Rhs {
         let mut seen = HashSet::new();
         let mut operands = lhs.operands(connective);
         operands.extend(rhs.operands(connective));
         operands.retain(|operand| seen.insert(Rc::as_ptr(operand)));
-        Rhs::Chain(connective, operands)
+
+        let data: Option<Vec<DataExpression>> = operands
+            .iter()
+            .map(|operand| match &**operand {
+                Rhs::Data(expression) => Some(expression.clone()),
+                _ => None,
+            })
+            .collect();
+        match (data, connective) {
+            (Some(data), PbesConnective::And) => Rhs::Data(optimized_conjunction(data)),
+            (Some(data), PbesConnective::Or) => Rhs::Data(optimized_disjunction(data)),
+            (None, _) => Rhs::Chain(connective, operands),
+        }
     }
 
     /// Separates the data operands of `body` from the others.
@@ -276,7 +300,8 @@ impl Rhs {
 ///
 /// The right-hand side of an instantiation is instantiated with the given rewriter, and its
 /// quantifiers are eliminated by enumerating the solutions of their data guard: the data conjuncts
-/// of the body of an `exists`, or the negated data disjuncts of the body of a `forall`. The
+/// of the body of an `exists`, or the negated data disjuncts of the body of a `forall`, where an
+/// implication `val(b) => φ` is the disjunction `val(!b) || φ`. The
 /// variables are enumerated in the order in which the quantifier lists them.
 ///
 /// The explorer first prepares its input, see [TransformedPbes::new], and
