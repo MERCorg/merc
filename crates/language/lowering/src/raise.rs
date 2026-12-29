@@ -297,6 +297,8 @@ enum Raised {
     Number(Natural),
     /// A user-level expression.
     Expr(DataExpr),
+    /// The square root to which `@sqrt_nat` is raised, a user-level expression.
+    SquareRoot(DataExpr),
     /// A non-empty list, set or bag literal.
     Literal(Rc<Literal>),
     /// A machine word: an expression of sort `Nat` whose value is the word, below
@@ -316,7 +318,7 @@ impl Raised {
     fn user(&self) -> Result<DataExpr, String> {
         match self {
             Raised::Number(number) => Ok(DataExpr::number(number)),
-            Raised::Expr(expr) => Ok(expr.clone()),
+            Raised::Expr(expr) | Raised::SquareRoot(expr) => Ok(expr.clone()),
             Raised::Literal(literal) => Ok(literal.to_expr()),
             Raised::Word(expr, _) => Err(format!(
                 "the machine word {} is used as a user-level value",
@@ -353,7 +355,7 @@ impl Raised {
     fn describe(&self) -> String {
         match self {
             Raised::Number(number) => format!("the number {number}"),
-            Raised::Expr(expr) => format!("the expression {}", expr.pretty()),
+            Raised::Expr(expr) | Raised::SquareRoot(expr) => format!("the expression {}", expr.pretty()),
             Raised::Literal(literal) => format!("the expression {}", literal.to_expr().pretty()),
             Raised::Word(expr, _) => format!("the machine word {}", expr.pretty()),
             Raised::Pair(first, last) => format!("the pair ({}, {})", first.pretty(), last.pretty()),
@@ -652,6 +654,11 @@ impl Raiser {
                     DataExpr::if_then_else(condition.clone(), then_first, else_first),
                     DataExpr::if_then_else(condition, then_last, else_last),
                 ));
+            }
+            (IF, [condition, then, _]) => {
+                if let Some(root) = internal::raise_unfolded_square_root(condition, then) {
+                    return Ok(root);
+                }
             }
             // A list literal: a chain of |> ending in [].
             ("|>", [element, rest]) => {

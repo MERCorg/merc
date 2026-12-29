@@ -55,6 +55,233 @@ pub const SET_CONSTRUCTOR: &str = "@set";
 /// `@bag: (S -> Nat) # FBag(S) -> Bag(S)` (`bag.mcrl2`, `bag64.mcrl2`).
 pub const BAG_CONSTRUCTOR: &str = "@bag";
 
+/// Declares the names of internal symbols that raising recognises and lowering never builds, and
+/// lists them for the test that the standard sorts declare them.
+macro_rules! internal_names {
+    ($($(#[$doc:meta])* $name:ident = $value:literal;)*) => {
+        $($(#[$doc])* pub const $name: &str = $value;)*
+
+        #[cfg(test)]
+        pub const INTERNAL_NAMES: &[&str] = &[$($name),*];
+    };
+}
+
+internal_names! {
+    /// `@pospred: Pos -> Pos` (`pos.mcrl2`, `pos64.mcrl2`).
+    POSPRED = "@pospred";
+    /// `@addc: Bool # Pos # Pos -> Pos` (`pos.mcrl2`).
+    ADDC = "@addc";
+    /// `@powerlog2: Pos -> Pos` (`pos.mcrl2`).
+    POWERLOG2 = "@powerlog2";
+    /// `@succ_pos: Pos -> Pos` (`pos64.mcrl2`).
+    SUCC_POS = "@succ_pos";
+    /// `@equals_one: Pos -> Bool` (`pos64.mcrl2`), and `@equals_one: Nat -> Bool` (`nat64.mcrl2`).
+    EQUALS_ONE = "@equals_one";
+    /// `@add_with_carry: Pos # Pos -> Pos` (`pos64.mcrl2`).
+    ADD_WITH_CARRY = "@add_with_carry";
+    /// `@plus_pos: Pos # Pos -> Pos` (`pos64.mcrl2`).
+    PLUS_POS = "@plus_pos";
+    /// `@times_overflow: Pos # @word # @word -> Pos` (`pos64.mcrl2`).
+    TIMES_OVERFLOW = "@times_overflow";
+    /// `@times_ordered: Pos # Pos -> Pos` (`pos64.mcrl2`).
+    TIMES_ORDERED = "@times_ordered";
+    /// `@times_whr_mult_overflow: @word # @word -> Pos` (`pos64.mcrl2`).
+    TIMES_WHR_MULT_OVERFLOW = "@times_whr_mult_overflow";
+    /// `@times_digit: Pos # @word -> Pos` (`pos64.mcrl2`).
+    TIMES_DIGIT = "@times_digit";
+    /// `@times_base: Pos -> Pos` (`pos64.mcrl2`).
+    TIMES_BASE = "@times_base";
+    /// `@plus_shift: Pos # Pos -> Pos` (`pos64.mcrl2`).
+    PLUS_SHIFT = "@plus_shift";
+    /// `@cPair: Nat # Nat -> @NatPair` (`nat.mcrl2`).
+    C_PAIR = "@cPair";
+    /// `@natpred: Nat -> Nat` (`nat.mcrl2`, `nat64.mcrl2`).
+    NATPRED = "@natpred";
+    /// `@dub: Bool # Nat -> Nat` (`nat.mcrl2`).
+    DUB = "@dub";
+    /// `@dubsucc: Nat -> Pos` (`nat.mcrl2`).
+    DUBSUCC = "@dubsucc";
+    /// `@monuspos: Pos # Pos -> Nat` (`nat.mcrl2`).
+    MONUSPOS = "@monuspos";
+    /// `@even: Nat -> Bool` (`nat.mcrl2`).
+    EVEN = "@even";
+    /// `@monus: Nat # Nat -> Nat` (`nat.mcrl2`, `nat64.mcrl2`).
+    MONUS = "@monus";
+    /// `@swap_zero: Nat # Nat -> Nat` (`nat.mcrl2`, `nat64.mcrl2`).
+    SWAP_ZERO = "@swap_zero";
+    /// `@swap_zero_add: Nat # Nat # Nat # Nat -> Nat` (`nat.mcrl2`, `nat64.mcrl2`).
+    SWAP_ZERO_ADD = "@swap_zero_add";
+    /// `@swap_zero_min: Nat # Nat # Nat # Nat -> Nat` (`nat.mcrl2`, `nat64.mcrl2`).
+    SWAP_ZERO_MIN = "@swap_zero_min";
+    /// `@swap_zero_monus: Nat # Nat # Nat # Nat -> Nat` (`nat.mcrl2`, `nat64.mcrl2`).
+    SWAP_ZERO_MONUS = "@swap_zero_monus";
+    /// `@sqrt_nat: Nat # Nat # Pos -> Nat` (`nat.mcrl2`).
+    SQRT_NAT = "@sqrt_nat";
+    /// `@first: @NatPair -> Nat` (`nat.mcrl2`), and `@first: @NatNatPair -> Nat` (`nat64.mcrl2`).
+    FIRST = "@first";
+    /// `@last: @NatPair -> Nat` (`nat.mcrl2`), and `@last: @NatNatPair -> Nat` (`nat64.mcrl2`).
+    LAST = "@last";
+    /// `@divmod: Pos # Pos -> @NatPair` (`nat.mcrl2`).
+    DIVMOD = "@divmod";
+    /// `@gdivmod: @NatPair # Bool # Pos -> @NatPair` (`nat.mcrl2`).
+    GDIVMOD = "@gdivmod";
+    /// `@ggdivmod: Nat # Nat # Pos -> @NatPair` (`nat.mcrl2`).
+    GGDIVMOD = "@ggdivmod";
+    /// `@succ_nat: Nat -> Nat` (`nat64.mcrl2`).
+    SUCC_NAT = "@succ_nat";
+    /// `@nnPair: Nat # Nat -> @NatNatPair` (`nat64.mcrl2`).
+    NN_PAIR = "@nnPair";
+    /// `@equals_zero: Nat -> Bool` (`nat64.mcrl2`).
+    EQUALS_ZERO = "@equals_zero";
+    /// `@not_equals_zero: Nat -> Bool` (`nat64.mcrl2`).
+    NOT_EQUALS_ZERO = "@not_equals_zero";
+    /// `@plus_nat: Nat # Nat -> Nat` (`nat64.mcrl2`).
+    PLUS_NAT = "@plus_nat";
+    /// `@monus_pos: Pos # Pos -> Nat` (`nat64.mcrl2`).
+    MONUS_POS = "@monus_pos";
+    /// `@monus_whr: Pos # @word # Pos # @word # Nat -> Nat` (`nat64.mcrl2`).
+    MONUS_WHR = "@monus_whr";
+    /// `@is_odd: Nat -> Bool` (`nat64.mcrl2`).
+    IS_ODD = "@is_odd";
+    /// `@div2: Nat -> Nat` (`nat64.mcrl2`).
+    DIV2 = "@div2";
+    /// `@msd: Nat -> @word` (`nat64.mcrl2`).
+    MSD = "@msd";
+    /// `@exp_aux3n: Bool # Nat # @word -> Nat` (`nat64.mcrl2`).
+    EXP_AUX3N = "@exp_aux3n";
+    /// `@exp_aux4n: Bool # Nat # Nat # @word -> Nat` (`nat64.mcrl2`).
+    EXP_AUX4N = "@exp_aux4n";
+    /// `@exp_aux3p: Bool # Pos # @word -> Pos` (`nat64.mcrl2`).
+    EXP_AUX3P = "@exp_aux3p";
+    /// `@exp_aux4p: Bool # Pos # Nat # @word -> Pos` (`nat64.mcrl2`).
+    EXP_AUX4P = "@exp_aux4p";
+    /// `@exp_auxtruen: Nat # Nat # @word -> Nat` (`nat64.mcrl2`).
+    EXP_AUXTRUEN = "@exp_auxtruen";
+    /// `@exp_auxfalsen: Nat # Nat # @word -> Nat` (`nat64.mcrl2`).
+    EXP_AUXFALSEN = "@exp_auxfalsen";
+    /// `@exp_auxtruep: Pos # Nat # @word -> Pos` (`nat64.mcrl2`).
+    EXP_AUXTRUEP = "@exp_auxtruep";
+    /// `@exp_auxfalsep: Pos # Nat # @word -> Pos` (`nat64.mcrl2`).
+    EXP_AUXFALSEP = "@exp_auxfalsep";
+    /// `@div_nat: Nat # Nat -> Nat` (`nat64.mcrl2`).
+    DIV_NAT = "@div_nat";
+    /// `@mod_nat: Nat # Nat -> Nat` (`nat64.mcrl2`).
+    MOD_NAT = "@mod_nat";
+    /// `@mod_nat_word: Nat # @word -> @word` (`nat64.mcrl2`).
+    MOD_NAT_WORD = "@mod_nat_word";
+    /// `@divmod_word: Nat # @word -> @NatNatPair` (`nat64.mcrl2`).
+    DIVMOD_WORD = "@divmod_word";
+    /// `@divmod_word_whr: @word # @word # @NatNatPair -> @NatNatPair` (`nat64.mcrl2`).
+    DIVMOD_WORD_WHR = "@divmod_word_whr";
+    /// `@divmod_aux: Nat # Nat -> @NatNatPair` (`nat64.mcrl2`).
+    DIVMOD_AUX = "@divmod_aux";
+    /// `@divmod_aux_whr1: Nat # @NatNatPair # @word -> @NatNatPair` (`nat64.mcrl2`).
+    DIVMOD_AUX_WHR1 = "@divmod_aux_whr1";
+    /// `@divmod_aux_whr2: Nat # Nat # Nat -> @NatNatPair` (`nat64.mcrl2`).
+    DIVMOD_AUX_WHR2 = "@divmod_aux_whr2";
+    /// `@divmod_aux_whr3: Nat # Nat # Nat # @word -> @NatNatPair` (`nat64.mcrl2`).
+    DIVMOD_AUX_WHR3 = "@divmod_aux_whr3";
+    /// `@div_bold: Nat # Nat -> @word` (`nat64.mcrl2`).
+    DIV_BOLD = "@div_bold";
+    /// `@div_bold_whr1: Nat # Nat # Nat -> @word` (`nat64.mcrl2`).
+    DIV_BOLD_WHR1 = "@div_bold_whr1";
+    /// `@div_bold_whr2: Nat # @word # @word # @word -> @word` (`nat64.mcrl2`).
+    DIV_BOLD_WHR2 = "@div_bold_whr2";
+    /// `@div_bold_whr3: Nat # Nat # @word -> @word` (`nat64.mcrl2`).
+    DIV_BOLD_WHR3 = "@div_bold_whr3";
+    /// `@sqrt_whr1: Nat # Nat # @word -> Nat` (`nat64.mcrl2`).
+    SQRT_WHR1 = "@sqrt_whr1";
+    /// `@sqrt_whr2: Nat # Nat # @word # @word -> Nat` (`nat64.mcrl2`).
+    SQRT_WHR2 = "@sqrt_whr2";
+    /// `@sqrt_whr3: Nat # Nat # @word # @word # @word -> Nat` (`nat64.mcrl2`).
+    SQRT_WHR3 = "@sqrt_whr3";
+    /// `@sqrt_pair: Nat -> @NatNatPair` (`nat64.mcrl2`).
+    SQRT_PAIR = "@sqrt_pair";
+    /// `@sqrt_pair_whr1: Nat # Nat # @word -> @NatNatPair` (`nat64.mcrl2`).
+    SQRT_PAIR_WHR1 = "@sqrt_pair_whr1";
+    /// `@sqrt_pair_whr2: Nat # Nat -> @NatNatPair` (`nat64.mcrl2`).
+    SQRT_PAIR_WHR2 = "@sqrt_pair_whr2";
+    /// `@sqrt_pair_whr3: @word # @word # @NatNatPair -> @NatNatPair` (`nat64.mcrl2`).
+    SQRT_PAIR_WHR3 = "@sqrt_pair_whr3";
+    /// `@sqrt_pair_whr4: Nat # Nat -> @NatNatPair` (`nat64.mcrl2`).
+    SQRT_PAIR_WHR4 = "@sqrt_pair_whr4";
+    /// `@sqrt_pair_whr5: Nat # Nat # Nat -> @NatNatPair` (`nat64.mcrl2`).
+    SQRT_PAIR_WHR5 = "@sqrt_pair_whr5";
+    /// `@sqrt_pair_whr6: Nat # Nat # Nat -> @NatNatPair` (`nat64.mcrl2`).
+    SQRT_PAIR_WHR6 = "@sqrt_pair_whr6";
+    /// `@redfrac: Int # Int -> Real` (`real.mcrl2`, `real64.mcrl2`).
+    REDFRAC = "@redfrac";
+    /// `@redfracwhr: Pos # Int # Nat -> Real` (`real.mcrl2`), and `@redfracwhr: Nat # Int # Nat ->
+    /// Real` (`real64.mcrl2`).
+    REDFRACWHR = "@redfracwhr";
+    /// `@redfrachlp: Real # Int -> Real` (`real.mcrl2`, `real64.mcrl2`).
+    REDFRACHLP = "@redfrachlp";
+    /// `@fset_cons: S # FSet(S) -> FSet(S)` (`fset.mcrl2`, `fset64.mcrl2`).
+    FSET_CONS = "@fset_cons";
+    /// `@fset_cinsert: S # Bool # FSet(S) -> FSet(S)` (`fset.mcrl2`, `fset64.mcrl2`).
+    FSET_CINSERT = "@fset_cinsert";
+    /// `@setfset: FSet(S) -> Set(S)` (`set.mcrl2`, `set64.mcrl2`).
+    SETFSET = "@setfset";
+    /// `@setcomp: (S -> Bool) -> Set(S)` (`set.mcrl2`, `set64.mcrl2`).
+    SETCOMP = "@setcomp";
+    /// `@true_: S -> Bool` (`set.mcrl2`, `set64.mcrl2`).
+    TRUE_FUNCTION = "@true_";
+    /// `@not_: (S -> Bool) -> S -> Bool` (`set.mcrl2`, `set64.mcrl2`).
+    NOT_FUNCTION = "@not_";
+    /// `@and_: (S -> Bool) # (S -> Bool) -> S -> Bool` (`set.mcrl2`, `set64.mcrl2`).
+    AND_FUNCTION = "@and_";
+    /// `@or_: (S -> Bool) # (S -> Bool) -> S -> Bool` (`set.mcrl2`, `set64.mcrl2`).
+    OR_FUNCTION = "@or_";
+    /// `@fset_union: (S -> Bool) # (S -> Bool) # FSet(S) # FSet(S) -> FSet(S)` (`set.mcrl2`,
+    /// `set64.mcrl2`).
+    FSET_UNION = "@fset_union";
+    /// `@fset_inter: (S -> Bool) # (S -> Bool) # FSet(S) # FSet(S) -> FSet(S)` (`set.mcrl2`,
+    /// `set64.mcrl2`).
+    FSET_INTER = "@fset_inter";
+    /// `@fbag_insert: S # Pos # FBag(S) -> FBag(S)` (`fbag.mcrl2`, `fbag64.mcrl2`).
+    FBAG_INSERT = "@fbag_insert";
+    /// `@fbag_cons: S # Pos # FBag(S) -> FBag(S)` (`fbag.mcrl2`, `fbag64.mcrl2`).
+    FBAG_CONS = "@fbag_cons";
+    /// `@fset2fbag: FSet(S) -> FBag(S)` (`fbag.mcrl2`, `bag64.mcrl2`).
+    FSET2FBAG = "@fset2fbag";
+    /// `@bagfbag: FBag(S) -> Bag(S)` (`bag.mcrl2`, `bag64.mcrl2`).
+    BAGFBAG = "@bagfbag";
+    /// `@bagcomp: (S -> Nat) -> Bag(S)` (`bag.mcrl2`, `bag64.mcrl2`).
+    BAGCOMP = "@bagcomp";
+    /// `@one_: S -> Nat` (`bag.mcrl2`, `bag64.mcrl2`).
+    ONE_FUNCTION = "@one_";
+    /// `@add_: (S -> Nat) # (S -> Nat) -> S -> Nat` (`bag.mcrl2`, `bag64.mcrl2`).
+    ADD_FUNCTION = "@add_";
+    /// `@min_: (S -> Nat) # (S -> Nat) -> S -> Nat` (`bag.mcrl2`, `bag64.mcrl2`).
+    MIN_FUNCTION = "@min_";
+    /// `@monus_: (S -> Nat) # (S -> Nat) -> S -> Nat` (`bag.mcrl2`, `bag64.mcrl2`).
+    MONUS_FUNCTION = "@monus_";
+    /// `@Nat2Bool_: (S -> Nat) -> S -> Bool` (`bag.mcrl2`, `bag64.mcrl2`).
+    NAT2BOOL_FUNCTION = "@Nat2Bool_";
+    /// `@Bool2Nat_: (S -> Bool) -> S -> Nat` (`bag.mcrl2`, `bag64.mcrl2`).
+    BOOL2NAT_FUNCTION = "@Bool2Nat_";
+    /// `@fbag_join: (S -> Nat) # (S -> Nat) # FBag(S) # FBag(S) -> FBag(S)` (`bag.mcrl2`,
+    /// `bag64.mcrl2`).
+    FBAG_JOIN = "@fbag_join";
+    /// `@fbag_inter: (S -> Nat) # (S -> Nat) # FBag(S) # FBag(S) -> FBag(S)` (`bag.mcrl2`,
+    /// `bag64.mcrl2`).
+    FBAG_INTER = "@fbag_inter";
+    /// `@fbag_diff: (S -> Nat) # (S -> Nat) # FBag(S) # FBag(S) -> FBag(S)` (`bag.mcrl2`,
+    /// `bag64.mcrl2`).
+    FBAG_DIFF = "@fbag_diff";
+    /// `@fbag2fset: (S -> Nat) # FBag(S) -> FSet(S)` (`bag.mcrl2`, `bag64.mcrl2`).
+    FBAG2FSET = "@fbag2fset";
+    /// `@func_update: (D -> T) # D # T -> D -> T`, the function update `f[d -> t]`, which type
+    /// checking generates for every function sort, as it does the three below.
+    FUNC_UPDATE = "@func_update";
+    /// `@func_update_stable: (D -> T) # D # T -> D -> T`, an update that changes the function.
+    FUNC_UPDATE_STABLE = "@func_update_stable";
+    /// `@is_not_an_update: (D -> T) -> Bool`, whether a function term is not an update.
+    IS_NOT_AN_UPDATE = "@is_not_an_update";
+    /// `@if_always_else: Bool # (D -> T) # (D -> T) -> D -> T`, a conditional of functions.
+    IF_ALWAYS_ELSE = "@if_always_else";
+}
+
 thread_local! {
     static SYSTEM_SYMBOLS: SystemSymbols = SystemSymbols::new();
 }

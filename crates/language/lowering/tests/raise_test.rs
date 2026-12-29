@@ -232,12 +232,13 @@ struct Checked {
 ///   expression whose equation the rewriter ignores is not compared, see [is_ignored].
 ///
 /// Skips a normal form that violates P4 by one of the [UNSUPPORTED] symbols, and checks only Q1 for
-/// one that is not [is_small].
+/// one whose raised text does not satisfy `is_checked`, such as [is_small].
 #[track_caller]
 fn check_raise_properties<R: Rng>(
     rng: &mut R,
     cases: &[(SortExpression, DataExpr)],
     encoding: NumberEncoding,
+    is_checked: fn(&str) -> bool,
     checked: &mut Checked,
 ) {
     let mut maps = String::new();
@@ -269,7 +270,7 @@ fn check_raise_properties<R: Rng>(
             !raised.contains('@'),
             "{encoding:?}: {expr}\nhas the normal form {normal_form}\nraised to {raised}"
         );
-        if !is_small(&raised) {
+        if !is_checked(&raised) {
             continue;
         }
 
@@ -334,7 +335,7 @@ fn test_random_raised_normal_forms_have_no_internal_symbols_and_the_same_value()
                     (sort, expr)
                 })
                 .collect();
-            check_raise_properties(rng, &cases, encoding, &mut checked);
+            check_raise_properties(rng, &cases, encoding, is_small, &mut checked);
         }
     });
     // Most of the 150 expressions can be raised, and most of those of a basic sort compared.
@@ -344,6 +345,38 @@ fn test_random_raised_normal_forms_have_no_internal_symbols_and_the_same_value()
         checked.raised
     );
     assert!(checked.compared >= 40, "only {} were compared", checked.compared);
+}
+
+/// Q1, Q2 and Q3 for square roots that the equations of the binary encoding unfold, since their
+/// argument has more than two known binary digits, as often as twice.
+#[test]
+#[cfg_attr(miri, ignore)] // pest calls into psm, which miri does not support.
+fn test_unfolded_square_roots_raise_to_the_same_value() {
+    let nat: SortExpression = SortExpressionKind::Simple(Sort::Nat).into();
+    let boolean: SortExpression = SortExpressionKind::Simple(Sort::Bool).into();
+    let cases = [
+        (&nat, "sqrt(p)"),
+        (&nat, "sqrt(4 * p)"),
+        (&nat, "sqrt(4 * p + 3) + 1"),
+        (&nat, "sqrt(16 * p + 5)"),
+        (&nat, "sqrt(sqrt(4 * p))"),
+        (&nat, "sqrt(4 * p) * n"),
+        (&nat, "if(sqrt(4 * p) > 3, sqrt(p), n)"),
+        (&boolean, "sqrt(4 * p) == n"),
+    ]
+    .map(|(sort, text)| (sort.clone(), DataExpr::parse(text).unwrap()));
+
+    random_test(1, |rng| {
+        for encoding in ENCODINGS {
+            let mut checked = Checked::default();
+            check_raise_properties(rng, &cases, encoding, |_| true, &mut checked);
+            assert_eq!(
+                (checked.raised, checked.compared),
+                (cases.len(), cases.len()),
+                "{encoding:?}"
+            );
+        }
+    });
 }
 
 /// The specification of the round-trip tests: a function of each numeric sort.
@@ -501,26 +534,6 @@ fn test_raising_a_variable_of_an_internal_sort_panics() {
     let variable: DataExpression = DataVariable::with_sort("w", word.copy()).into();
     raise_data_expression(
         &DataApplication::with_args(&digit, &[variable]).into(),
-        &RaiseContext::default(),
-    );
-}
-
-/// `@powerlog2` means something only inside the pattern of the square root, so outside it P3 is
-/// violated.
-#[test]
-#[should_panic(expected = "@powerlog2")]
-#[cfg_attr(miri, ignore)] // pest calls into psm, which miri does not support.
-fn test_raising_a_helper_outside_its_pattern_panics() {
-    let powerlog2 = standard_symbol("@powerlog2", NumberEncoding::Binary);
-    let sort = powerlog2.sort().protect();
-    let pos = SortArrow::from(merc_aterm::ATerm::from(sort))
-        .domain()
-        .iter()
-        .next()
-        .expect("one argument");
-    let variable: DataExpression = DataVariable::with_sort("p", pos.copy()).into();
-    raise_data_expression(
-        &DataApplication::with_args(&powerlog2, &[variable]).into(),
         &RaiseContext::default(),
     );
 }

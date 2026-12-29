@@ -47,18 +47,7 @@ use super::Raised;
 use super::Raiser;
 use super::is_internal_sort;
 use super::raise_sort;
-use crate::system_symbols::C_DUB;
-use crate::system_symbols::C_INT;
-use crate::system_symbols::C_NAT;
-use crate::system_symbols::C_NEG;
-use crate::system_symbols::C_REAL;
-use crate::system_symbols::C0;
-use crate::system_symbols::C1;
-use crate::system_symbols::CONCAT_DIGIT_NAT;
-use crate::system_symbols::CONCAT_DIGIT_POS;
-use crate::system_symbols::MOST_SIGNIFICANT_DIGIT_NAT;
-use crate::system_symbols::MOST_SIGNIFICANT_DIGIT_POS;
-use crate::system_symbols::POS2NAT;
+use crate::system_symbols;
 
 /// The numeral of 2^64, the base of the machine-word encoding.
 const BASE: &str = "18446744073709551616";
@@ -66,35 +55,40 @@ const BASE: &str = "18446744073709551616";
 /// The numeral of 2^64 - 1, the maximal machine word.
 const MAX_WORD: &str = "18446744073709551615";
 
+/// The reason that `@powerlog2(p)` is not raised on its own: it is the largest power of two whose
+/// square is at most `p`, for which there is no user-level term. It only occurs in what the
+/// equations of `sqrt` in `nat.mcrl2` give, see [raise_unfolded_square_root].
+const POWERLOG2_REASON: &str = "@powerlog2 is only raised as part of the square root that introduces it";
+
 /// The internal symbols that the table does not raise, with the reason. Raising a term that
 /// contains one of them fails.
 pub(super) const UNSUPPORTED: &[(&str, &str)] = &[
     (
-        "@fset_union",
+        system_symbols::FSET_UNION,
         "the finite part of a set union; its membership function is not derived yet",
     ),
     (
-        "@fset_inter",
+        system_symbols::FSET_INTER,
         "the finite part of a set intersection; its membership function is not derived yet",
     ),
     (
-        "@fbag2fset",
+        system_symbols::FBAG2FSET,
         "the finite part of Bag2Set; its membership function is not derived yet",
     ),
     (
-        "@fbag_join",
+        system_symbols::FBAG_JOIN,
         "the finite part of a bag union; its multiplicity function is not derived yet",
     ),
     (
-        "@fbag_inter",
+        system_symbols::FBAG_INTER,
         "the finite part of a bag intersection; its multiplicity function is not derived yet",
     ),
     (
-        "@fbag_diff",
+        system_symbols::FBAG_DIFF,
         "the finite part of a bag difference; its multiplicity function is not derived yet",
     ),
     (
-        "@is_not_an_update",
+        system_symbols::IS_NOT_AN_UPDATE,
         "a test on the shape of a function term, used only in the conditions of the function update equations",
     ),
 ];
@@ -123,39 +117,55 @@ pub(super) fn raise_internal(
         .or_else(|| functions(raiser, node, name, arguments, values).transpose())
 }
 
+/// Raises a conditional that the equation of `@sqrt_nat(n, m, @cDub(b, p))` in `nat.mcrl2` gives for
+/// `m = 0`, or returns `None` for any other conditional.
+///
+/// With `q = @cDub(b, p)`, the equation unfolds a square root of `n` to
+/// `if(q * q > n, @sqrt_nat(n, 0, p), q + ...)`, so the first branch, and by induction the root to
+/// which it is raised, shows of which number the conditional is the square root. When the rewriter
+/// cannot decide the condition, `q` contains `@powerlog2`. No other equation puts `@powerlog2`
+/// outside an `@sqrt_nat`, so a condition that is not raised for that reason identifies the
+/// equation.
+pub(super) fn raise_unfolded_square_root(condition: &Raised, then: &Raised) -> Option<Raised> {
+    match (condition, then) {
+        (Raised::Unraisable(reason), Raised::SquareRoot(_)) if reason == POWERLOG2_REASON => Some(then.clone()),
+        _ => None,
+    }
+}
+
 /// The numeric constructors and mappings of `Pos`, `Nat`, `Int` and `Real`.
 fn numbers(name: &str, arguments: &[DataExpressionRef<'_>], values: &[Raised]) -> Result<Option<Raised>, String> {
     let n = |index: usize| values[index].user();
     let w = |index: usize| values[index].word();
 
     let raised = match (name, values) {
-        (C0, []) => Raised::Number(Natural::from(0)),
-        (C1, []) => Raised::Number(Natural::from(1)),
+        (system_symbols::C0, []) => Raised::Number(Natural::from(0)),
+        (system_symbols::C1, []) => Raised::Number(Natural::from(1)),
         // 2 * p + b.
-        (C_DUB, [_, Raised::Number(p)]) if as_bool(&arguments[0]).is_some() => {
+        (system_symbols::C_DUB, [_, Raised::Number(p)]) if as_bool(&arguments[0]).is_some() => {
             let mut value = p.clone();
             value.mul_add(2, u64::from(as_bool(&arguments[0]) == Some(true)));
             Raised::Number(value)
         }
-        (C_DUB, [_, _]) => Raised::Expr(DataExpr::binary(
+        (system_symbols::C_DUB, [_, _]) => Raised::Expr(DataExpr::binary(
             Add,
             DataExpr::binary(Multiply, DataExpr::number(2), n(1)?),
             bit_value(n(0)?),
         )),
         // The embeddings of one sort into a wider one, which type checking inserts again.
-        (C_NAT | C_INT | POS2NAT, [inner]) => match inner {
+        (system_symbols::C_NAT | system_symbols::C_INT | system_symbols::POS2NAT, [inner]) => match inner {
             Raised::Number(_) => inner.clone(),
             _ => Raised::Expr(inner.user()?),
         },
-        (C_NEG, [_]) => Raised::Expr(DataExpr::unary(DataExprUnaryOp::Minus, n(0)?)),
-        (C_REAL, [numerator, Raised::Number(denominator)]) if denominator.is_one() => match numerator {
+        (system_symbols::C_NEG, [_]) => Raised::Expr(DataExpr::unary(DataExprUnaryOp::Minus, n(0)?)),
+        (system_symbols::C_REAL, [numerator, Raised::Number(denominator)]) if denominator.is_one() => match numerator {
             Raised::Number(_) => numerator.clone(),
             _ => Raised::Expr(numerator.user()?),
         },
-        (C_REAL, [_, _]) => Raised::Expr(DataExpr::binary(Div, n(0)?, n(1)?)),
+        (system_symbols::C_REAL, [_, _]) => Raised::Expr(DataExpr::binary(Div, n(0)?, n(1)?)),
 
         // The digits of the machine-word encoding: w + 1, N * p + w + 1, w and N * p + w.
-        (MOST_SIGNIFICANT_DIGIT_POS, [_]) => match w(0)? {
+        (system_symbols::MOST_SIGNIFICANT_DIGIT_POS, [_]) => match w(0)? {
             (_, Some(word)) => {
                 let mut value = Natural::from(word);
                 value.mul_add(1, 1);
@@ -163,12 +173,12 @@ fn numbers(name: &str, arguments: &[DataExpressionRef<'_>], values: &[Raised]) -
             }
             (word, None) => Raised::Expr(DataExpr::binary(Add, word, DataExpr::number(1))),
         },
-        (MOST_SIGNIFICANT_DIGIT_NAT, [_]) => match w(0)? {
+        (system_symbols::MOST_SIGNIFICANT_DIGIT_NAT, [_]) => match w(0)? {
             (_, Some(word)) => Raised::Number(Natural::from(word)),
             (word, None) => Raised::Expr(word),
         },
-        (CONCAT_DIGIT_POS | CONCAT_DIGIT_NAT, [high, _]) => {
-            let offset = u64::from(name == CONCAT_DIGIT_POS);
+        (system_symbols::CONCAT_DIGIT_POS | system_symbols::CONCAT_DIGIT_NAT, [high, _]) => {
+            let offset = u64::from(name == system_symbols::CONCAT_DIGIT_POS);
             match (high, w(1)?) {
                 (Raised::Number(high), (_, Some(word))) => {
                     let mut value = high.clone();
@@ -191,13 +201,15 @@ fn numbers(name: &str, arguments: &[DataExpressionRef<'_>], values: &[Raised]) -
         }
 
         // Successor and predecessor.
-        ("@succ_pos" | "@succ_nat", [Raised::Number(value)]) => {
+        (system_symbols::SUCC_POS | system_symbols::SUCC_NAT, [Raised::Number(value)]) => {
             let mut value = value.clone();
             value.mul_add(1, 1);
             Raised::Number(value)
         }
-        ("@succ_pos" | "@succ_nat", [_]) => Raised::Expr(DataExpr::binary(Add, n(0)?, DataExpr::number(1))),
-        ("@pospred", [_]) => {
+        (system_symbols::SUCC_POS | system_symbols::SUCC_NAT, [_]) => {
+            Raised::Expr(DataExpr::binary(Add, n(0)?, DataExpr::number(1)))
+        }
+        (system_symbols::POSPRED, [_]) => {
             let p = n(0)?;
             Raised::Expr(DataExpr::if_then_else(
                 DataExpr::binary(Equal, p.clone(), DataExpr::number(1)),
@@ -209,55 +221,57 @@ fn numbers(name: &str, arguments: &[DataExpressionRef<'_>], values: &[Raised]) -
             ))
         }
         // natpred(0) = 0.
-        ("@natpred", [_]) => Raised::Expr(monus(n(0)?, DataExpr::number(1))),
+        (system_symbols::NATPRED, [_]) => Raised::Expr(monus(n(0)?, DataExpr::number(1))),
 
         // Predicates.
-        ("@equals_one", [_]) => Raised::Expr(DataExpr::binary(Equal, n(0)?, DataExpr::number(1))),
-        ("@equals_zero", [_]) => Raised::Expr(DataExpr::binary(Equal, n(0)?, DataExpr::number(0))),
-        ("@not_equals_zero", [_]) => Raised::Expr(DataExpr::binary(NotEqual, n(0)?, DataExpr::number(0))),
-        ("@even", [_]) => Raised::Expr(DataExpr::binary(
+        (system_symbols::EQUALS_ONE, [_]) => Raised::Expr(DataExpr::binary(Equal, n(0)?, DataExpr::number(1))),
+        (system_symbols::EQUALS_ZERO, [_]) => Raised::Expr(DataExpr::binary(Equal, n(0)?, DataExpr::number(0))),
+        (system_symbols::NOT_EQUALS_ZERO, [_]) => Raised::Expr(DataExpr::binary(NotEqual, n(0)?, DataExpr::number(0))),
+        (system_symbols::EVEN, [_]) => Raised::Expr(DataExpr::binary(
             Equal,
             DataExpr::binary(Mod, n(0)?, DataExpr::number(2)),
             DataExpr::number(0),
         )),
-        ("@is_odd", [_]) => Raised::Expr(DataExpr::binary(
+        (system_symbols::IS_ODD, [_]) => Raised::Expr(DataExpr::binary(
             Equal,
             DataExpr::binary(Mod, n(0)?, DataExpr::number(2)),
             DataExpr::number(1),
         )),
 
         // Addition and multiplication.
-        ("@plus_pos" | "@plus_nat", [_, _]) => Raised::Expr(DataExpr::binary(Add, n(0)?, n(1)?)),
-        ("@add_with_carry", [_, _]) => Raised::Expr(DataExpr::binary(
+        (system_symbols::PLUS_POS | system_symbols::PLUS_NAT, [_, _]) => {
+            Raised::Expr(DataExpr::binary(Add, n(0)?, n(1)?))
+        }
+        (system_symbols::ADD_WITH_CARRY, [_, _]) => Raised::Expr(DataExpr::binary(
             Add,
             DataExpr::binary(Add, n(0)?, n(1)?),
             DataExpr::number(1),
         )),
-        ("@addc", [_, _, _]) => Raised::Expr(DataExpr::binary(
+        (system_symbols::ADDC, [_, _, _]) => Raised::Expr(DataExpr::binary(
             Add,
             DataExpr::binary(Add, n(1)?, n(2)?),
             bit_value(n(0)?),
         )),
-        ("@times_ordered", [_, _]) => Raised::Expr(DataExpr::binary(Multiply, n(0)?, n(1)?)),
+        (system_symbols::TIMES_ORDERED, [_, _]) => Raised::Expr(DataExpr::binary(Multiply, n(0)?, n(1)?)),
         // p * (w + 1), p * N and p * N + q (pos64.mcrl2).
-        ("@times_digit", [_, _]) => Raised::Expr(DataExpr::binary(
+        (system_symbols::TIMES_DIGIT, [_, _]) => Raised::Expr(DataExpr::binary(
             Multiply,
             n(0)?,
             DataExpr::binary(Add, w(1)?.0, DataExpr::number(1)),
         )),
-        ("@times_base", [_]) => Raised::Expr(DataExpr::binary(Multiply, n(0)?, DataExpr::number(BASE))),
-        ("@plus_shift", [_, _]) => Raised::Expr(DataExpr::binary(
+        (system_symbols::TIMES_BASE, [_]) => Raised::Expr(DataExpr::binary(Multiply, n(0)?, DataExpr::number(BASE))),
+        (system_symbols::PLUS_SHIFT, [_, _]) => Raised::Expr(DataExpr::binary(
             Add,
             DataExpr::binary(Multiply, n(0)?, DataExpr::number(BASE)),
             n(1)?,
         )),
         // p * v + c, only called with v >= 1, and o * N + w + 1 (pos64.mcrl2).
-        ("@times_overflow", [_, _, _]) => Raised::Expr(DataExpr::binary(
+        (system_symbols::TIMES_OVERFLOW, [_, _, _]) => Raised::Expr(DataExpr::binary(
             Add,
             DataExpr::binary(Multiply, n(0)?, w(1)?.0),
             w(2)?.0,
         )),
-        ("@times_whr_mult_overflow", [_, _]) => Raised::Expr(DataExpr::binary(
+        (system_symbols::TIMES_WHR_MULT_OVERFLOW, [_, _]) => Raised::Expr(DataExpr::binary(
             Add,
             DataExpr::binary(
                 Add,
@@ -266,42 +280,44 @@ fn numbers(name: &str, arguments: &[DataExpressionRef<'_>], values: &[Raised]) -
             ),
             DataExpr::number(1),
         )),
-        ("@dub", [_, _]) => Raised::Expr(DataExpr::binary(
+        (system_symbols::DUB, [_, _]) => Raised::Expr(DataExpr::binary(
             Add,
             DataExpr::binary(Multiply, DataExpr::number(2), n(1)?),
             bit_value(n(0)?),
         )),
-        ("@dubsucc", [_]) => Raised::Expr(DataExpr::binary(
+        (system_symbols::DUBSUCC, [_]) => Raised::Expr(DataExpr::binary(
             Add,
             DataExpr::binary(Multiply, DataExpr::number(2), n(0)?),
             DataExpr::number(1),
         )),
-        ("@div2", [_]) => Raised::Expr(DataExpr::binary(IntDiv, n(0)?, DataExpr::number(2))),
+        (system_symbols::DIV2, [_]) => Raised::Expr(DataExpr::binary(IntDiv, n(0)?, DataExpr::number(2))),
 
         // Truncated subtraction. @monus_whr(p1, w1, p2, w2, m) is only called with
         // m = @monus_pos(p1, p2), from @monus_pos(@concat_digit_pos(p1, w1), @concat_digit_pos(p2, w2)).
-        ("@monus" | "@monus_pos" | "@monuspos", [_, _]) => Raised::Expr(monus(n(0)?, n(1)?)),
-        ("@monus_whr", [_, _, _, _, _]) => {
+        (system_symbols::MONUS | system_symbols::MONUS_POS | system_symbols::MONUSPOS, [_, _]) => {
+            Raised::Expr(monus(n(0)?, n(1)?))
+        }
+        (system_symbols::MONUS_WHR, [_, _, _, _, _]) => {
             Raised::Expr(monus(digit_pos_value(n(0)?, w(1)?.0), digit_pos_value(n(2)?, w(3)?.0)))
         }
 
         // The multiplicity arithmetic of bags (nat64.mcrl2).
-        ("@swap_zero", [_, _]) => Raised::Expr(swap_zero(n(0)?, n(1)?)),
-        ("@swap_zero_add", [_, _, _, _]) => {
+        (system_symbols::SWAP_ZERO, [_, _]) => Raised::Expr(swap_zero(n(0)?, n(1)?)),
+        (system_symbols::SWAP_ZERO_ADD, [_, _, _, _]) => {
             let (n1, n2, m1, m2) = (n(0)?, n(1)?, n(2)?, n(3)?);
             Raised::Expr(swap_zero(
                 DataExpr::binary(Add, n1.clone(), n2.clone()),
                 DataExpr::binary(Add, swap_zero(n1, m1), swap_zero(n2, m2)),
             ))
         }
-        ("@swap_zero_min", [_, _, _, _]) => {
+        (system_symbols::SWAP_ZERO_MIN, [_, _, _, _]) => {
             let (n1, n2, m1, m2) = (n(0)?, n(1)?, n(2)?, n(3)?);
             Raised::Expr(swap_zero(
                 DataExpr::standard(StandardFunction::Min, vec![n1.clone(), n2.clone()]),
                 DataExpr::standard(StandardFunction::Min, vec![swap_zero(n1, m1), swap_zero(n2, m2)]),
             ))
         }
-        ("@swap_zero_monus", [_, _, _, _]) => {
+        (system_symbols::SWAP_ZERO_MONUS, [_, _, _, _]) => {
             let (n1, n2, m1, m2) = (n(0)?, n(1)?, n(2)?, n(3)?);
             Raised::Expr(swap_zero(
                 monus(n1.clone(), n2.clone()),
@@ -310,12 +326,12 @@ fn numbers(name: &str, arguments: &[DataExpressionRef<'_>], values: &[Raised]) -
         }
 
         // Division with a Nat divisor, which is never 0 where these are applied.
-        ("@div_nat", [_, _]) => Raised::Expr(DataExpr::binary(
+        (system_symbols::DIV_NAT, [_, _]) => Raised::Expr(DataExpr::binary(
             IntDiv,
             n(0)?,
             DataExpr::standard(StandardFunction::NatToPos, vec![n(1)?]),
         )),
-        ("@mod_nat", [_, _]) => Raised::Expr(DataExpr::binary(
+        (system_symbols::MOD_NAT, [_, _]) => Raised::Expr(DataExpr::binary(
             Mod,
             n(0)?,
             DataExpr::standard(StandardFunction::NatToPos, vec![n(1)?]),
@@ -324,14 +340,14 @@ fn numbers(name: &str, arguments: &[DataExpressionRef<'_>], values: &[Raised]) -
         // Exponentiation, from exp(b, e) with e = n1 * N + w (nat64.mcrl2). The first argument of
         // @exp_aux3 and @exp_aux4 is the rightmost bit of w; @exp_auxtrue and @exp_auxfalse
         // compute exp(b, 2 * (n1 * N + w) + 1) and exp(b, 2 * (n1 * N + w)).
-        ("@exp_aux3n" | "@exp_aux3p", [_, _, _]) => {
+        (system_symbols::EXP_AUX3N | system_symbols::EXP_AUX3P, [_, _, _]) => {
             Raised::Expr(DataExpr::standard(StandardFunction::Exp, vec![n(1)?, w(2)?.0]))
         }
-        ("@exp_aux4n" | "@exp_aux4p", [_, _, _, _]) => Raised::Expr(DataExpr::standard(
+        (system_symbols::EXP_AUX4N | system_symbols::EXP_AUX4P, [_, _, _, _]) => Raised::Expr(DataExpr::standard(
             StandardFunction::Exp,
             vec![n(1)?, digit_nat_value(n(2)?, w(3)?.0)],
         )),
-        ("@exp_auxtruen" | "@exp_auxtruep", [_, _, _]) => Raised::Expr(DataExpr::standard(
+        (system_symbols::EXP_AUXTRUEN | system_symbols::EXP_AUXTRUEP, [_, _, _]) => Raised::Expr(DataExpr::standard(
             StandardFunction::Exp,
             vec![
                 n(0)?,
@@ -342,7 +358,7 @@ fn numbers(name: &str, arguments: &[DataExpressionRef<'_>], values: &[Raised]) -
                 ),
             ],
         )),
-        ("@exp_auxfalsen" | "@exp_auxfalsep", [_, _, _]) => Raised::Expr(DataExpr::standard(
+        (system_symbols::EXP_AUXFALSEN | system_symbols::EXP_AUXFALSEP, [_, _, _]) => Raised::Expr(DataExpr::standard(
             StandardFunction::Exp,
             vec![
                 n(0)?,
@@ -351,33 +367,34 @@ fn numbers(name: &str, arguments: &[DataExpressionRef<'_>], values: &[Raised]) -
         )),
 
         // Square roots, from sqrt(n) (nat.mcrl2, nat64.mcrl2).
-        ("@sqrt_nat", [_, _, _]) => {
-            let in_pattern = is_symbol(&arguments[1], C0) && is_application_of(&arguments[2], "@powerlog2");
+        (system_symbols::SQRT_NAT, [_, _, _]) => {
+            let in_pattern = is_symbol(&arguments[1], system_symbols::C0)
+                && is_application_of(&arguments[2], system_symbols::POWERLOG2);
             if !in_pattern {
                 return Err("@sqrt_nat is only raised in the pattern @sqrt_nat(n, @c0, @powerlog2(p))".to_string());
             }
-            Raised::Expr(DataExpr::standard(StandardFunction::Sqrt, vec![n(0)?]))
+            Raised::SquareRoot(DataExpr::standard(StandardFunction::Sqrt, vec![n(0)?]))
         }
-        ("@powerlog2", [_]) => {
-            return Err("@powerlog2 is only raised in the pattern @sqrt_nat(n, @c0, @powerlog2(p))".to_string());
-        }
+        (system_symbols::POWERLOG2, [_]) => return Err(POWERLOG2_REASON.to_string()),
         // The first argument is the number whose root is computed, the others are its digits.
-        ("@sqrt_whr1" | "@sqrt_whr2" | "@sqrt_whr3", [_, ..]) => {
+        (system_symbols::SQRT_WHR1 | system_symbols::SQRT_WHR2 | system_symbols::SQRT_WHR3, [_, ..]) => {
             Raised::Expr(DataExpr::standard(StandardFunction::Sqrt, vec![n(0)?]))
         }
 
         // Fractions (real.mcrl2, real64.mcrl2): @redfracwhr(p, x div p, x mod p) is x / p, and
         // @redfrachlp(p / q, y) is y + q / p.
-        ("@redfrac", [_, _]) => Raised::Expr(DataExpr::binary(Div, n(0)?, n(1)?)),
-        ("@redfracwhr", [_, _, _]) => Raised::Expr(DataExpr::binary(Add, n(1)?, DataExpr::binary(Div, n(2)?, n(0)?))),
-        ("@redfrachlp", [_, _]) => Raised::Expr(DataExpr::binary(
+        (system_symbols::REDFRAC, [_, _]) => Raised::Expr(DataExpr::binary(Div, n(0)?, n(1)?)),
+        (system_symbols::REDFRACWHR, [_, _, _]) => {
+            Raised::Expr(DataExpr::binary(Add, n(1)?, DataExpr::binary(Div, n(2)?, n(0)?)))
+        }
+        (system_symbols::REDFRACHLP, [_, _]) => Raised::Expr(DataExpr::binary(
             Add,
             n(1)?,
             DataExpr::binary(Div, DataExpr::number(1), n(0)?),
         )),
 
         // Words computed from numbers.
-        ("@mod_nat_word", [_, _]) => Raised::Word(
+        (system_symbols::MOD_NAT_WORD, [_, _]) => Raised::Word(
             DataExpr::binary(
                 Mod,
                 n(0)?,
@@ -386,9 +403,9 @@ fn numbers(name: &str, arguments: &[DataExpressionRef<'_>], values: &[Raised]) -
             None,
         ),
         // The most significant word, only applied to a number below N.
-        ("@msd", [_]) => Raised::Word(n(0)?, None),
+        (system_symbols::MSD, [_]) => Raised::Word(n(0)?, None),
         // One word of x div m, for x < m * N (nat64.mcrl2).
-        ("@div_bold" | "@div_bold_whr1", [_, _, ..]) => Raised::Word(
+        (system_symbols::DIV_BOLD | system_symbols::DIV_BOLD_WHR1, [_, _, ..]) => Raised::Word(
             DataExpr::binary(
                 IntDiv,
                 n(0)?,
@@ -397,7 +414,7 @@ fn numbers(name: &str, arguments: &[DataExpressionRef<'_>], values: &[Raised]) -
             None,
         ),
         // From @div_bold_whr1(p1 * N + w1, w2 * N + w3, w2), with n = p1.
-        ("@div_bold_whr2", [_, _, _, _]) => Raised::Word(
+        (system_symbols::DIV_BOLD_WHR2, [_, _, _, _]) => Raised::Word(
             DataExpr::binary(
                 IntDiv,
                 digit_nat_value(n(0)?, w(1)?.0),
@@ -405,7 +422,7 @@ fn numbers(name: &str, arguments: &[DataExpressionRef<'_>], values: &[Raised]) -
             ),
             None,
         ),
-        ("@div_bold_whr3", [_, _, _]) => {
+        (system_symbols::DIV_BOLD_WHR3, [_, _, _]) => {
             let overflow = w(2)?.0;
             Raised::Word(
                 DataExpr::if_then_else(
@@ -429,16 +446,20 @@ fn pairs(name: &str, values: &[Raised]) -> Result<Option<Raised>, String> {
     let p = |index: usize| values[index].pair();
 
     let raised = match (name, values) {
-        ("@first", [_]) => Raised::Expr(p(0)?.0),
-        ("@last", [_]) => Raised::Expr(p(0)?.1),
-        ("@cPair" | "@nnPair", [_, _]) => Raised::Pair(n(0)?, n(1)?),
+        (system_symbols::FIRST, [_]) => Raised::Expr(p(0)?.0),
+        (system_symbols::LAST, [_]) => Raised::Expr(p(0)?.1),
+        (system_symbols::C_PAIR | system_symbols::NN_PAIR, [_, _]) => Raised::Pair(n(0)?, n(1)?),
 
         // Division with a Pos divisor, with a Nat divisor and with a word divisor; none is 0.
-        ("@divmod", [_, _]) => divmod(n(0)?, n(1)?),
-        ("@divmod_aux", [_, _]) => divmod(n(0)?, DataExpr::standard(StandardFunction::NatToPos, vec![n(1)?])),
-        ("@divmod_word", [_, _]) => divmod(n(0)?, DataExpr::standard(StandardFunction::NatToPos, vec![w(1)?.0])),
+        (system_symbols::DIVMOD, [_, _]) => divmod(n(0)?, n(1)?),
+        (system_symbols::DIVMOD_AUX, [_, _]) => {
+            divmod(n(0)?, DataExpr::standard(StandardFunction::NatToPos, vec![n(1)?]))
+        }
+        (system_symbols::DIVMOD_WORD, [_, _]) => {
+            divmod(n(0)?, DataExpr::standard(StandardFunction::NatToPos, vec![w(1)?.0]))
+        }
         // From @divmod(@cDub(b, p), q) with pr = @divmod(p, q) (nat.mcrl2).
-        ("@gdivmod", [_, _, _]) => {
+        (system_symbols::GDIVMOD, [_, _, _]) => {
             let (first, last) = p(0)?;
             let divisor = n(2)?;
             let dividend = DataExpr::binary(
@@ -453,7 +474,7 @@ fn pairs(name: &str, values: &[Raised]) -> Result<Option<Raised>, String> {
             divmod(dividend, divisor)
         }
         // (2 * m + [p <= n], n - p if p <= n, else n) (nat.mcrl2).
-        ("@ggdivmod", [_, _, _]) => {
+        (system_symbols::GGDIVMOD, [_, _, _]) => {
             let (remainder, quotient, divisor) = (n(0)?, n(1)?, n(2)?);
             let smaller = DataExpr::binary(LessThan, remainder.clone(), divisor.clone());
             Raised::Pair(
@@ -466,7 +487,7 @@ fn pairs(name: &str, values: &[Raised]) -> Result<Option<Raised>, String> {
             )
         }
         // From @divmod_word(p * N + w1, w2), with pr = @divmod_word(p, w2) (nat64.mcrl2).
-        ("@divmod_word_whr", [_, _, _]) => {
+        (system_symbols::DIVMOD_WORD_WHR, [_, _, _]) => {
             let (first, last) = p(2)?;
             let divisor = w(1)?.0;
             let high = DataExpr::binary(Add, DataExpr::binary(Multiply, first, divisor.clone()), last);
@@ -476,7 +497,7 @@ fn pairs(name: &str, values: &[Raised]) -> Result<Option<Raised>, String> {
             )
         }
         // From @divmod_aux(p1 * N + w1, m), with pr = @divmod_aux(p1, m) (nat64.mcrl2).
-        ("@divmod_aux_whr1", [_, _, _]) => {
+        (system_symbols::DIVMOD_AUX_WHR1, [_, _, _]) => {
             let (first, last) = p(1)?;
             let divisor = n(0)?;
             let high = DataExpr::binary(Add, DataExpr::binary(Multiply, first, divisor.clone()), last);
@@ -486,7 +507,7 @@ fn pairs(name: &str, values: &[Raised]) -> Result<Option<Raised>, String> {
             )
         }
         // (n * N + n1 div m, n1 mod m), with n1 < m * N.
-        ("@divmod_aux_whr2", [_, _, _]) => {
+        (system_symbols::DIVMOD_AUX_WHR2, [_, _, _]) => {
             let (divisor, high, rest) = (
                 DataExpr::standard(StandardFunction::NatToPos, vec![n(0)?]),
                 n(1)?,
@@ -501,7 +522,7 @@ fn pairs(name: &str, values: &[Raised]) -> Result<Option<Raised>, String> {
                 DataExpr::binary(Mod, rest, divisor),
             )
         }
-        ("@divmod_aux_whr3", [_, _, _, _]) => {
+        (system_symbols::DIVMOD_AUX_WHR3, [_, _, _, _]) => {
             let (divisor, high, rest, quotient) = (n(0)?, n(1)?, n(2)?, w(3)?.0);
             Raised::Pair(
                 digit_nat_value(high, quotient.clone()),
@@ -510,8 +531,8 @@ fn pairs(name: &str, values: &[Raised]) -> Result<Option<Raised>, String> {
         }
 
         // (sqrt(n), n - sqrt(n)^2).
-        ("@sqrt_pair" | "@sqrt_pair_whr1", [_, ..]) => sqrt_pair(n(0)?),
-        ("@sqrt_pair_whr2", [_, _]) => {
+        (system_symbols::SQRT_PAIR | system_symbols::SQRT_PAIR_WHR1, [_, ..]) => sqrt_pair(n(0)?),
+        (system_symbols::SQRT_PAIR_WHR2, [_, _]) => {
             let (number, root) = (n(0)?, n(1)?);
             Raised::Pair(
                 root.clone(),
@@ -519,13 +540,13 @@ fn pairs(name: &str, values: &[Raised]) -> Result<Option<Raised>, String> {
             )
         }
         // From @sqrt_pair((P * N + w1) * N + w2), with pr = @sqrt_pair(P) = (r, P - r^2).
-        ("@sqrt_pair_whr3", [_, _, _]) => {
+        (system_symbols::SQRT_PAIR_WHR3, [_, _, _]) => {
             let (root, rest) = p(2)?;
             let high = DataExpr::binary(Add, DataExpr::binary(Multiply, root.clone(), root), rest);
             sqrt_pair(digit_nat_value(digit_nat_value(high, w(0)?.0), w(1)?.0))
         }
         // The root a + m of a^2 + r, for a root estimate m (nat64.mcrl2).
-        ("@sqrt_pair_whr4" | "@sqrt_pair_whr5", [_, _, ..]) => {
+        (system_symbols::SQRT_PAIR_WHR4 | system_symbols::SQRT_PAIR_WHR5, [_, _, ..]) => {
             let (estimate, rest) = (n(0)?, n(1)?);
             sqrt_pair(DataExpr::binary(
                 Add,
@@ -533,7 +554,7 @@ fn pairs(name: &str, values: &[Raised]) -> Result<Option<Raised>, String> {
                 rest,
             ))
         }
-        ("@sqrt_pair_whr6", [_, _, _]) => {
+        (system_symbols::SQRT_PAIR_WHR6, [_, _, _]) => {
             let (estimate, rest, digit) = (n(0)?, n(1)?, n(2)?);
             let doubled = DataExpr::binary(
                 Add,
@@ -562,10 +583,10 @@ fn functions(
 
     // The constant functions, as a constant or applied to an argument.
     let constant = match name {
-        "@false_" => Some(DataExprKind::Bool(false).into()),
-        "@true_" => Some(DataExprKind::Bool(true).into()),
-        "@zero_" => Some(DataExpr::number(0)),
-        "@one_" => Some(DataExpr::number(1)),
+        system_symbols::FALSE_FUNCTION => Some(DataExprKind::Bool(false).into()),
+        system_symbols::TRUE_FUNCTION => Some(DataExprKind::Bool(true).into()),
+        system_symbols::ZERO_FUNCTION => Some(DataExpr::number(0)),
+        system_symbols::ONE_FUNCTION => Some(DataExpr::number(1)),
         _ => None,
     };
     if let Some(value) = constant {
@@ -581,20 +602,22 @@ fn functions(
 
     let raised = match (name, values) {
         // Finite sets and bags.
-        ("@fset_insert" | "@fset_cons", [_, _]) => insert_into_set(n(0)?, &values[1])?,
-        ("@fset_cinsert", [_, _, _]) => {
+        (system_symbols::FSET_INSERT | system_symbols::FSET_CONS, [_, _]) => insert_into_set(n(0)?, &values[1])?,
+        (system_symbols::FSET_CINSERT, [_, _, _]) => {
             let inserted = insert_into_set(n(0)?, &values[2])?.user()?;
             Raised::Expr(DataExpr::if_then_else(n(1)?, inserted, n(2)?))
         }
-        ("@fbag_insert" | "@fbag_cons", [_, _, _]) => insert_into_bag(n(0)?, n(1)?, &values[2])?,
-        ("@fbag_cinsert", [_, Raised::Number(count), bag]) => {
+        (system_symbols::FBAG_INSERT | system_symbols::FBAG_CONS, [_, _, _]) => {
+            insert_into_bag(n(0)?, n(1)?, &values[2])?
+        }
+        (system_symbols::FBAG_CINSERT, [_, Raised::Number(count), bag]) => {
             if count.is_zero() {
                 bag.clone()
             } else {
                 insert_into_bag(n(0)?, n(1)?, bag)?
             }
         }
-        ("@fbag_cinsert", [_, _, _]) => {
+        (system_symbols::FBAG_CINSERT, [_, _, _]) => {
             let (element, count, bag) = (n(0)?, n(1)?, n(2)?);
             Raised::Expr(DataExpr::if_then_else(
                 DataExpr::binary(Equal, count.clone(), DataExpr::number(0)),
@@ -602,11 +625,11 @@ fn functions(
                 insert_into_bag(element, count, &values[2])?.user()?,
             ))
         }
-        ("@fset2fbag", [_]) => Raised::Expr(DataExpr::standard(StandardFunction::SetToBag, vec![n(0)?])),
-        ("@setfset" | "@bagfbag", [_]) => Raised::Expr(n(0)?),
+        (system_symbols::FSET2FBAG, [_]) => Raised::Expr(DataExpr::standard(StandardFunction::SetToBag, vec![n(0)?])),
+        (system_symbols::SETFSET | system_symbols::BAGFBAG, [_]) => Raised::Expr(n(0)?),
 
         // Comprehensions: { x: S | f(x) } for a set and a bag.
-        ("@setcomp" | "@bagcomp", [_]) => {
+        (system_symbols::SETCOMP | system_symbols::BAGCOMP, [_]) => {
             let element = element_sort(&arguments[0].protect())?;
             let variable = raiser.bound_variable();
             let body = apply_to(n(0)?, &variable);
@@ -614,8 +637,8 @@ fn functions(
         }
         // The set of the x with f(x) != (x in s), and the bag of the x with multiplicity
         // @swap_zero(f(x), count(x, b)) (set64.mcrl2, bag64.mcrl2).
-        ("@set", [_, _]) => {
-            if is_symbol(&arguments[0], "@false_") {
+        (system_symbols::SET_CONSTRUCTOR, [_, _]) => {
+            if is_symbol(&arguments[0], system_symbols::FALSE_FUNCTION) {
                 Raised::Expr(n(1)?)
             } else {
                 let element = element_sort(&arguments[0].protect())?;
@@ -630,8 +653,8 @@ fn functions(
                 Raised::Expr(comprehension(variable, element, body))
             }
         }
-        ("@bag", [_, _]) => {
-            if is_symbol(&arguments[0], "@zero_") {
+        (system_symbols::BAG_CONSTRUCTOR, [_, _]) => {
+            if is_symbol(&arguments[0], system_symbols::ZERO_FUNCTION) {
                 Raised::Expr(n(1)?)
             } else {
                 let element = element_sort(&arguments[0].protect())?;
@@ -643,29 +666,31 @@ fn functions(
         }
 
         // Pointwise operations on functions, as a lambda over the element sort.
-        ("@not_", [_]) => pointwise(raiser, node, |x| {
+        (system_symbols::NOT_FUNCTION, [_]) => pointwise(raiser, node, |x| {
             Ok(DataExpr::unary(DataExprUnaryOp::Negation, apply_to(n(0)?, x)))
         })?,
-        ("@and_", [_, _]) => pointwise(raiser, node, |x| {
+        (system_symbols::AND_FUNCTION, [_, _]) => pointwise(raiser, node, |x| {
             Ok(DataExpr::binary(Conj, apply_to(n(0)?, x), apply_to(n(1)?, x)))
         })?,
-        ("@or_", [_, _]) => pointwise(raiser, node, |x| {
+        (system_symbols::OR_FUNCTION, [_, _]) => pointwise(raiser, node, |x| {
             Ok(DataExpr::binary(Disj, apply_to(n(0)?, x), apply_to(n(1)?, x)))
         })?,
-        ("@add_", [_, _]) => pointwise(raiser, node, |x| {
+        (system_symbols::ADD_FUNCTION, [_, _]) => pointwise(raiser, node, |x| {
             Ok(DataExpr::binary(Add, apply_to(n(0)?, x), apply_to(n(1)?, x)))
         })?,
-        ("@min_", [_, _]) => pointwise(raiser, node, |x| {
+        (system_symbols::MIN_FUNCTION, [_, _]) => pointwise(raiser, node, |x| {
             Ok(DataExpr::standard(
                 StandardFunction::Min,
                 vec![apply_to(n(0)?, x), apply_to(n(1)?, x)],
             ))
         })?,
-        ("@monus_", [_, _]) => pointwise(raiser, node, |x| Ok(monus(apply_to(n(0)?, x), apply_to(n(1)?, x))))?,
-        ("@Nat2Bool_", [_]) => pointwise(raiser, node, |x| {
+        (system_symbols::MONUS_FUNCTION, [_, _]) => {
+            pointwise(raiser, node, |x| Ok(monus(apply_to(n(0)?, x), apply_to(n(1)?, x))))?
+        }
+        (system_symbols::NAT2BOOL_FUNCTION, [_]) => pointwise(raiser, node, |x| {
             Ok(DataExpr::binary(GreaterThan, apply_to(n(0)?, x), DataExpr::number(0)))
         })?,
-        ("@Bool2Nat_", [_]) => pointwise(raiser, node, |x| {
+        (system_symbols::BOOL2NAT_FUNCTION, [_]) => pointwise(raiser, node, |x| {
             Ok(DataExpr::if_then_else(
                 apply_to(n(0)?, x),
                 DataExpr::number(1),
@@ -674,7 +699,7 @@ fn functions(
         })?,
 
         // f[x -> v]; the stable update has the same value, and only steers the rewriting.
-        ("@func_update" | "@func_update_stable", [_, _, _]) => Raised::Expr(
+        (system_symbols::FUNC_UPDATE | system_symbols::FUNC_UPDATE_STABLE, [_, _, _]) => Raised::Expr(
             DataExprKind::FunctionUpdate {
                 expr: Box::new(n(0)?),
                 update: Box::new(DataExprUpdate {
@@ -686,7 +711,9 @@ fn functions(
         ),
         // The update of a function with more than one argument, which has no update syntax:
         // lambda y1: S1, ..., yk: Sk. if(y1 == x1 && ... && yk == xk, v, f(y1, ..., yk)).
-        ("@func_update" | "@func_update_stable", [_, updated @ .., _]) if updated.len() >= 2 => {
+        (system_symbols::FUNC_UPDATE | system_symbols::FUNC_UPDATE_STABLE, [_, updated @ .., _])
+            if updated.len() >= 2 =>
+        {
             let sorts = domain_sorts(&arguments[0].protect())?;
             let mut variables = Vec::new();
             let mut condition: Option<DataExpr> = None;
@@ -719,7 +746,7 @@ fn functions(
                 .into(),
             )
         }
-        ("@if_always_else", [_, _, _]) => Raised::Expr(DataExpr::if_then_else(n(0)?, n(1)?, n(2)?)),
+        (system_symbols::IF_ALWAYS_ELSE, [_, _, _]) => Raised::Expr(DataExpr::if_then_else(n(0)?, n(1)?, n(2)?)),
         _ => return Ok(None),
     };
     Ok(Some(raised))
@@ -1187,6 +1214,8 @@ fn swap_zero(m: DataExpr, n: DataExpr) -> DataExpr {
 
 #[cfg(test)]
 mod tests {
+    use std::collections::HashSet;
+
     use merc_data::DataApplication;
     use merc_data::DataExpression;
     use merc_data::DataExpressionRef;
@@ -1208,6 +1237,7 @@ mod tests {
     use super::pairs;
     use super::raise_internal;
     use crate::lower_data_specification;
+    use crate::system_symbols::INTERNAL_NAMES;
 
     /// A specification that uses every standard sort, so that lowering declares all their
     /// internal symbols, the function update of a function sort included.
@@ -1275,6 +1305,21 @@ mod tests {
                 "{encoding:?}: no raising rule for\n{}",
                 missing.join("\n")
             );
+        }
+    }
+
+    /// Every name for which the table has a rule is that of a symbol of the standard sorts, so that a
+    /// symbol that is renamed in the bundled specifications is noticed.
+    #[test]
+    #[cfg_attr(miri, ignore)] // Lowering the standard sorts is too slow under miri.
+    fn test_every_internal_name_is_declared() {
+        let declared: HashSet<String> = [NumberEncoding::Binary, NumberEncoding::MachineWord]
+            .into_iter()
+            .flat_map(internal_symbols)
+            .map(|symbol| symbol.name().value().to_string())
+            .collect();
+        for name in INTERNAL_NAMES {
+            assert!(declared.contains(*name), "{name} is not declared");
         }
     }
 
