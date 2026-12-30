@@ -64,6 +64,7 @@ use crate::PbesTransformation;
 use crate::PropositionalVariableInstantiation;
 use crate::TransformedPbes;
 use crate::fold_pbes_expr;
+use crate::normalise_pbes;
 use crate::split_and;
 use crate::split_or;
 
@@ -372,29 +373,23 @@ pub struct PbesExplorer<'a> {
     initial_state: Vec<usize>,
     rewriter: &'a InnerDataRewriter,
     transform: Option<RhsTransform<'a>>,
-    /// The equations by the name of their propositional variable.
-    equations: Arc<HashMap<String, EquationSignature>>,
-    /// The values of the parameters, in normal form.
-    values: Arc<ConcurrentTermSet>,
-    subformulas: Arc<ConcurrentTermSet>,
+    states: Arc<States>,
     /// The lowest priority of an equation.
     lowest_priority: Priority,
 }
 
-/// What an instantiation needs to know about the equation of its propositional variable.
-struct EquationSignature {
-    index: usize,
-    num_parameters: usize,
+/// The tables that translate closed expressions to the states of a [PbesExplorer] and back, which its
+/// threads share.
+struct States {
+    /// For every equation, by the name of its propositional variable, its index and number of
+    /// parameters.
+    equations: HashMap<String, (usize, usize)>,
+    /// The values of the parameters, in normal form.
+    values: ConcurrentTermSet,
+    subformulas: ConcurrentTermSet,
 }
 
-/// Translates closed expressions to the states of a [PbesExplorer], on one thread.
-struct StateWriter {
-    equations: Arc<HashMap<String, EquationSignature>>,
-    values: Arc<ConcurrentTermSet>,
-    subformulas: Arc<ConcurrentTermSet>,
-}
-
-impl StateWriter {
+impl States {
     /// Writes the state of the vertex for the closed expression `expr`, which is the instantiated
     /// right-hand side of an equation or an operand of it, to `state`.
     fn write(&self, expr: &PbesExpressionRef<'_>, state: &mut Vec<usize>) -> Result<(), MercError> {
@@ -407,13 +402,13 @@ impl StateWriter {
             }
             PbesKind::Instantiation(instantiation) => {
                 let name = instantiation.name();
-                let equation = self
+                let &(index, num_parameters) = self
                     .equations
                     .get(name.value())
                     .ok_or_else(|| format!("The propositional variable {name} has no equation"))?;
-                state.push(equation.index);
+                state.push(index);
                 state.extend(instantiation.arguments().iter().map(|value| self.values.insert(&value)));
-                if state.len() != equation.num_parameters + 1 {
+                if state.len() != num_parameters + 1 {
                     return Err(
                         format!("The instantiation {expr} does not match the parameters of its equation").into(),
                     );
@@ -434,8 +429,7 @@ pub struct PbesContext {
     /// What [LPS::prepare] computed for the current state: its vertex, and the expression whose
     /// operands are its successors.
     prepared: Option<Result<(PbesVertex, PbesExpression), MercError>>,
-    /// The translation of expressions to states.
-    states: StateWriter,
+    states: Arc<States>,
     /// The buffer in which a successor is reported.
     successor: Vec<usize>,
 }
@@ -470,7 +464,7 @@ struct Equation {
 }
 
 impl<'a> PbesExplorer<'a> {
-    /// Creates the explorer for `pbes`, to which the `transformations` are applied first, see
+    /// Creates the explorer for `pbes`, which is normalised and to which the `transformations` are then applied, see
     /// [TransformedPbes::new] for the requirements on `pbes` and `rewriter`. The `rewriter`
     /// evaluates the data expressions, also during the exploration. When `transform` is given, the
     /// instantiated right-hand side of every instantiation is passed through it before it is turned
@@ -480,17 +474,15 @@ impl<'a> PbesExplorer<'a> {
     ///
     /// Fails when:
     ///
-    /// - [TransformedPbes::new] fails, for example because `pbes` has global variables;
-    /// - an instantiation occurs under a `!` or on the left of a `=>`, even if the solution is
-    ///   well defined since it occurs under an even number of them.
+    /// - [normalise_pbes] fails, because an instantiation occurs under an odd number of negations;
+    /// - [TransformedPbes::new] fails, for example because `pbes` has global variables.
     pub fn new(
         pbes: &Pbes,
         rewriter: &'a InnerDataRewriter,
         transformations: &[PbesTransformation],
         transform: Option<RhsTransform<'a>>,
     ) -> Result<Self, MercError> {
-        check_normalised(pbes)?;
-        let transformed = TransformedPbes::new(pbes, rewriter, transformations)?;
+        let transformed = TransformedPbes::new(&normalise_pbes(pbes)?, rewriter, transformations)?;
         let pbes = transformed.pbes();
 
         let mut cache = HashMap::new();
@@ -502,11 +494,11 @@ impl<'a> PbesExplorer<'a> {
             .iter()
             .enumerate()
             .map(|(index, equation)| {
-                let signature = EquationSignature {
-                    index,
-                    num_parameters: equation.variable.parameters().iter().count(),
-                };
-                (equation.variable.name().value().to_string(), signature)
+                let variable = &equation.variable;
+                (
+                    variable.name().value().to_string(),
+                    (index, variable.parameters().iter().count()),
+                )
             })
             .collect();
         let mut right_hand_sides = RightHandSides::default();
@@ -540,33 +532,24 @@ impl<'a> PbesExplorer<'a> {
             .collect();
         let initial = PropositionalVariableInstantiation::new(pbes.initial_state.name().value(), &arguments);
 
-        let mut result = PbesExplorer {
+        let states = States {
+            equations,
+            values: ConcurrentTermSet::new(),
+            subformulas: ConcurrentTermSet::new(),
+        };
+        let mut initial_state = Vec::new();
+        states.write(&PbesExpression::from(initial).copy(), &mut initial_state)?;
+
+        Ok(PbesExplorer {
             transformed,
             summands,
             right_hand_sides,
-            initial_state: Vec::new(),
+            initial_state,
             rewriter,
             transform,
-            equations: Arc::new(equations),
-            values: Arc::new(ConcurrentTermSet::new()),
-            subformulas: Arc::new(ConcurrentTermSet::new()),
+            states: Arc::new(states),
             lowest_priority,
-        };
-        let mut initial_state = Vec::new();
-        result
-            .state_writer()
-            .write(&PbesExpression::from(initial).copy(), &mut initial_state)?;
-        result.initial_state = initial_state;
-        Ok(result)
-    }
-
-    /// Returns the translation of expressions to states for the current thread.
-    fn state_writer(&self) -> StateWriter {
-        StateWriter {
-            equations: self.equations.clone(),
-            values: self.values.clone(),
-            subformulas: self.subformulas.clone(),
-        }
+        })
     }
 
     /// The PBES that is explored, with the values of its constants.
@@ -579,7 +562,7 @@ impl<'a> PbesExplorer<'a> {
         match &self.summands[state[0]].kind {
             SummandKind::Equation(equation) => {
                 let arguments: Vec<DataExpression> = {
-                    let values = self.values.read();
+                    let values = self.states.values.read();
                     state[1..]
                         .iter()
                         .map(|&index| {
@@ -606,6 +589,7 @@ impl<'a> PbesExplorer<'a> {
             SummandKind::Sink(value) => Ok((PbesVertex::sink(*value), constant(*value))),
             SummandKind::Subformula => {
                 let psi: PbesExpression = self
+                    .states
                     .subformulas
                     .read()
                     .get_by_index(state[1])
@@ -792,7 +776,7 @@ impl LPS for PbesExplorer<'_> {
         PbesContext {
             rewriter: self.rewriter.create_context(),
             prepared: None,
-            states: self.state_writer(),
+            states: self.states.clone(),
             successor: Vec::new(),
         }
     }
@@ -843,36 +827,6 @@ impl Summand for PbesSummand {
     fn effect(&self) -> StateEffect<'_> {
         StateEffect::Opaque
     }
-}
-
-/// Checks that no instantiation of `pbes` occurs under a `!` or on the left of a `=>`.
-fn check_normalised(pbes: &Pbes) -> Result<(), MercError> {
-    let mut visited = HashSet::new();
-    let mut visited_negated = HashSet::new();
-    for equation in &pbes.equations {
-        let negated = equation.formula.copy().visit_distinct(&mut visited, |_, kind| {
-            let operand = match kind {
-                PbesKind::Not(body) => body,
-                PbesKind::Imp(lhs, _) => lhs,
-                _ => return ControlFlow::Continue(()),
-            };
-            let found = operand
-                .clone()
-                .visit_distinct(&mut visited_negated, |_, kind| match kind {
-                    PbesKind::Instantiation(instantiation) => ControlFlow::Break(instantiation.to_string()),
-                    _ => ControlFlow::Continue(()),
-                });
-            found.map_or(ControlFlow::Continue(()), ControlFlow::Break)
-        });
-        if let Some(instantiation) = negated {
-            return Err(format!(
-                "The equation of {} is not normalised: {instantiation} occurs under a negation or on the left of an implication",
-                equation.variable.name()
-            )
-            .into());
-        }
-    }
-    Ok(())
 }
 
 /// Assigns every equation a priority from its alternation depth, so that the first equation has the

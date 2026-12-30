@@ -666,8 +666,8 @@ fn test_unsupported_pbes_is_rejected() {
     for (pbes, expected) in [
         (pbes("glob g: Nat; pbes nu X = X; init X;"), "global variable"),
         (without_equation, "no equation"),
-        (pbes("pbes nu X = !X; init X;"), "not normalised"),
-        (pbes("pbes nu X = X => val(true); init X;"), "not normalised"),
+        (pbes("pbes nu X = !X; init X;"), "odd number of negations"),
+        (pbes("pbes nu X = X => val(true); init X;"), "odd number of negations"),
     ] {
         let error = explore_with(&pbes, false)
             .err()
@@ -676,6 +676,24 @@ fn test_unsupported_pbes_is_rejected() {
         assert!(error.contains(expected), "{error:?} for {pbes}");
     }
 
-    let allowed = pbes("pbes nu X = !val(true) => X; init X;");
-    explore(&allowed).expect("an instantiation on the right of an implication is allowed");
+    // X occurs under an even number of negations, so the greatest and the least fixpoint exist.
+    for formula in [
+        "!val(true) => X",
+        "!!X",
+        "(X => val(false)) => X",
+        "!(val(n > 1) || !X)",
+    ] {
+        for (symbol, expected) in [("nu", Player::Even), ("mu", Player::Odd)] {
+            let monotone = pbes(&format!(
+                "pbes {symbol} X(n: Nat) = {}; init X(1);",
+                formula.replace('X', "X(n)")
+            ));
+            let expected = if formula.starts_with("!val") {
+                Player::Even
+            } else {
+                expected
+            };
+            assert_eq!(solve(&explore(&monotone).unwrap()), expected, "for {monotone}");
+        }
+    }
 }
