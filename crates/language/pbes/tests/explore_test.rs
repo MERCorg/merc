@@ -298,7 +298,7 @@ fn test_one_point_rule() {
 
     let error = explore_with(&pbes, false).expect_err("e cannot be enumerated");
     assert!(
-        error.to_string().contains("Cannot enumerate the values of e"),
+        error.to_string().contains("cannot enumerate the values of e"),
         "{error}"
     );
 
@@ -306,7 +306,7 @@ fn test_one_point_rule() {
     let error = explore_pbes_parallel(&pbes, &rewriter(&pbes), &[], None, 4, false, &Timing::new())
         .expect_err("e cannot be enumerated");
     assert!(
-        error.to_string().contains("Cannot enumerate the values of e"),
+        error.to_string().contains("cannot enumerate the values of e"),
         "{error}"
     );
 }
