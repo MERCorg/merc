@@ -1,4 +1,5 @@
 use std::collections::HashSet;
+use std::convert::Infallible;
 use std::fmt;
 use std::ops::ControlFlow;
 
@@ -174,17 +175,31 @@ impl Pbes {
     where
         F: FnMut(&PbesExpression) -> PbesExpression,
     {
+        match self.try_map_formulas(|formula| Ok::<_, Infallible>(f(formula))) {
+            Ok(pbes) => pbes,
+            Err(never) => match never {},
+        }
+    }
+
+    /// As [Pbes::map_formulas], for an `f` that can fail. Returns the first error.
+    pub(crate) fn try_map_formulas<E, F>(&self, mut f: F) -> Result<Pbes, E>
+    where
+        F: FnMut(&PbesExpression) -> Result<PbesExpression, E>,
+    {
         let equations = self
             .equations
             .iter()
-            .map(|equation| PbesEquation::new(equation.symbol, equation.variable.clone(), f(&equation.formula)))
-            .collect();
-        Pbes::new(
+            .map(|equation| {
+                let formula = f(&equation.formula)?;
+                Ok(PbesEquation::new(equation.symbol, equation.variable.clone(), formula))
+            })
+            .collect::<Result<_, E>>()?;
+        Ok(Pbes::new(
             self.data_specification.clone(),
             self.global_variables.clone(),
             equations,
             self.initial_state.clone(),
-        )
+        ))
     }
 
     pub fn new(

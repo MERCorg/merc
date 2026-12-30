@@ -1,6 +1,7 @@
 //! Tests that the data rewriter gives the normal forms of the engine it wraps, decides quantifiers
 //! and enumerates solutions, for every kind that supports it.
 
+use std::collections::HashSet;
 use std::ops::ControlFlow;
 
 use merc_data::BinderType;
@@ -241,6 +242,38 @@ fn test_enumerate_solutions_of_a_body_with_a_quantifier() {
             Outcome::Stopped(value) => assert_eq!(value, DataExpression::bool_literal(true)),
             outcome => panic!("the first solution stops the search, {kind:?} gives {outcome:?}"),
         }
+    }
+}
+
+/// A consumer can start a search over the same variables, of a finite and an infinite sort, for every
+/// solution of the outer one.
+#[test]
+#[cfg_attr(miri, ignore)] // Test is too slow under miri
+fn test_nested_enumeration_finds_all_pairs() {
+    let text = "map goal0: Bool # Nat -> Bool; eqn goal0 = lambda b: Bool, n: Nat . n < 3 && (b || n < 2);";
+    let (data_spec, lambdas) = lower_goals(UntypedDataSpecification::parse(text).unwrap());
+    let lambda = DataAbstraction::from(lambdas[0].clone());
+    let variables: Vec<DataVariable> = lambda.variables().into_iter().collect();
+    let body: DataExpression = lambda.body().protect();
+
+    for kind in DECIDING {
+        let mut pairs = Vec::new();
+        let outcome: Outcome =
+            DataRewriter::new(kind, &data_spec)
+                .unwrap()
+                .enumerate(&variables, &body, |rewriter, context, outer| {
+                    let outcome: Outcome = rewriter.enumerate(context, &variables, &body, |_, inner| {
+                        pairs.push([outer.values().to_vec(), inner.values().to_vec()]);
+                        ControlFlow::Continue(())
+                    });
+                    assert!(matches!(outcome, Outcome::Exhausted), "{kind:?} gives {outcome:?}");
+                    ControlFlow::Continue(())
+                });
+        assert!(matches!(outcome, Outcome::Exhausted), "{kind:?} gives {outcome:?}");
+
+        assert_eq!(pairs.len(), 25, "5 solutions for each of the 5, with {kind:?}");
+        let distinct: HashSet<_> = pairs.into_iter().collect();
+        assert_eq!(distinct.len(), 25, "a pair is reported twice with {kind:?}");
     }
 }
 

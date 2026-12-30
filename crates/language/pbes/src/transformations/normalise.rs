@@ -24,20 +24,11 @@ use crate::fold_pbes_expr;
 /// an implication counts as one. The right-hand side is then not monotone.
 pub fn normalise_pbes(pbes: &Pbes) -> Result<Pbes, MercError> {
     let mut cache = HashMap::new();
-    let mut failed = None;
-    let result = pbes.map_formulas(|formula| {
-        normalise(formula, &mut cache).unwrap_or_else(|| {
-            failed.get_or_insert_with(|| formula.clone());
-            formula.clone()
+    pbes.try_map_formulas(|formula| {
+        normalise(formula, &mut cache).ok_or_else(|| {
+            format!("An instantiation occurs under an odd number of negations in the right-hand side {formula}").into()
         })
-    });
-    match failed {
-        Some(formula) => Err(format!(
-            "An instantiation occurs under an odd number of negations in the right-hand side {formula}"
-        )
-        .into()),
-        None => Ok(result),
-    }
+    })
 }
 
 /// An expression and its negation, both normalised. One is `None` when an instantiation would occur

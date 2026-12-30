@@ -1,5 +1,4 @@
 use std::ops::ControlFlow;
-use std::rc::Rc;
 
 use merc_data::DataExpression;
 use merc_data::DataVariable;
@@ -11,7 +10,6 @@ use merc_enumerate::EnumeratorFrame;
 use merc_enumerate::FreshVariableGenerator;
 use merc_enumerate::Outcome;
 use merc_enumerate::Solution;
-use merc_sabre::BoundRewriter;
 use merc_sabre::InnerRewriter;
 use merc_sabre::RewriteMetrics;
 use merc_sabre::RewriteSpecification;
@@ -40,10 +38,9 @@ pub struct InnerDataRewriter {
 /// The [InnerRewriter::Context] of an [InnerDataRewriter].
 pub struct DataRewriterContext {
     engine: RewriterEngineContext,
-    /// Shared with the searches that are running, whose consumers get this context as well.
-    enumerator: Rc<EnumeratorContext>,
-    /// The frames that no running search uses. A nested search needs a frame of its own.
-    frames: Vec<EnumeratorFrame>,
+    /// The states of the searches that are not running. The consumer of a search gets this context as
+    /// well, and a search that it starts needs a state of its own.
+    searches: Vec<(EnumeratorContext, EnumeratorFrame)>,
 }
 
 impl DataRewriterContext {
@@ -128,17 +125,16 @@ impl InnerDataRewriter {
     where
         F: FnMut(&mut DataRewriterContext, &Solution<'_>) -> ControlFlow<B>,
     {
-        let enumerator = context.enumerator.clone();
-        let mut frame = context.frames.pop().unwrap_or_default();
-        let outcome = self.enumerator.enumerate_normalized(
-            &enumerator,
-            &mut frame,
-            &mut BoundRewriter::new(self, context),
-            vars,
-            body,
-            consume,
-        );
-        context.frames.push(frame);
+        // A nested search can generate the same fresh variables as the outer one, since these do not
+        // occur in the solutions that the consumer gets.
+        let (enumerator_context, mut frame) = context
+            .searches
+            .pop()
+            .unwrap_or_else(|| (self.enumerator.create_context(), EnumeratorFrame::default()));
+        let outcome =
+            self.enumerator
+                .enumerate_normalized(&enumerator_context, &mut frame, self, context, vars, body, consume);
+        context.searches.push((enumerator_context, frame));
         outcome
     }
 }
@@ -149,8 +145,7 @@ impl InnerRewriter for InnerDataRewriter {
     fn create_context(&self) -> DataRewriterContext {
         DataRewriterContext {
             engine: self.engine.create_context(),
-            enumerator: Rc::new(self.enumerator.create_context()),
-            frames: Vec::new(),
+            searches: Vec::new(),
         }
     }
 

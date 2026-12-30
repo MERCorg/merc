@@ -17,6 +17,7 @@ use merc_sabre::InnerRewriter;
 use merc_sabre::OwnerId;
 use merc_sabre::Rewriter;
 use merc_unsafety::NoCloneArc;
+use thiserror::Error;
 
 use crate::binding::BindingArena;
 use crate::binding::BindingChain;
@@ -73,6 +74,34 @@ pub enum Outcome<B = ()> {
     Undecided(DataExpression),
     /// `variable`'s sort cannot be enumerated at all (`reason`), so the whole
     /// search is abandoned.
+    NotEnumerable(DataVariable, NotEnumerableReason),
+}
+
+impl<B> Outcome<B> {
+    /// Returns the payload of the consumer when it stopped the search, `None` when every solution was
+    /// reported, and an error when solutions can be missing.
+    pub fn into_result(self) -> Result<Option<B>, EnumerationError> {
+        match self {
+            Outcome::Exhausted => Ok(None),
+            Outcome::Stopped(payload) => Ok(Some(payload)),
+            Outcome::LimitReached => Err(EnumerationError::LimitReached),
+            Outcome::Undecided(body) => Err(EnumerationError::Undecided(body)),
+            Outcome::NotEnumerable(variable, reason) => Err(EnumerationError::NotEnumerable(variable, reason)),
+        }
+    }
+}
+
+/// Why the solutions of a condition are not known, see [`Outcome::into_result`].
+#[derive(Debug, Error)]
+pub enum EnumerationError {
+    /// See [`Outcome::LimitReached`].
+    #[error("the enumeration hit a limit")]
+    LimitReached,
+    /// See [`Outcome::Undecided`].
+    #[error("the condition rewrites to {0}, which is not true or false")]
+    Undecided(DataExpression),
+    /// See [`Outcome::NotEnumerable`].
+    #[error("cannot enumerate the values of {0}: {1:?}")]
     NotEnumerable(DataVariable, NotEnumerableReason),
 }
 
@@ -248,16 +277,23 @@ impl Enumerator {
     /// `rewrite(body, σ)` is the `Bool` literal `true`, reporting each one to
     /// `consume`, together with the context of the rewriter.
     ///
+    /// `rewriter_context` was created by `rewriter`, see [`InnerRewriter::rewrite_with`].
+    ///
     /// Runs to exhaustion or until `consume` returns [`ControlFlow::Break`];
     /// **never bounded by [`EnumerationLimits`]** — see that type's doc
     /// comment for why. Intended for `sum`-variable successor generation,
     /// where every solution is wanted and a truncated result would be an
     /// unsound state space.
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "the enumerator and the rewriter each have their own context"
+    )]
     pub fn enumerate<R: InnerRewriter, F, B>(
         &self,
         context: &EnumeratorContext,
         frame: &mut EnumeratorFrame,
-        rewriter: &mut BoundRewriter<'_, R>,
+        rewriter: &R,
+        rewriter_context: &mut R::Context,
         vars: &[DataVariable],
         body: &DataExpression,
         consume: F,
@@ -265,17 +301,22 @@ impl Enumerator {
     where
         F: FnMut(&mut R::Context, &Solution<'_>) -> ControlFlow<B>,
     {
-        let body = rewriter.rewrite(body);
-        self.enumerate_normalized(context, frame, rewriter, vars, body, consume)
+        let body = rewriter.rewrite(rewriter_context, body);
+        self.enumerate_normalized(context, frame, rewriter, rewriter_context, vars, body, consume)
     }
 
     /// Same as [`Self::enumerate`], but for a `body` the caller has already
     /// rewritten to normal form.
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "the enumerator and the rewriter each have their own context"
+    )]
     pub fn enumerate_normalized<R: InnerRewriter, F, B>(
         &self,
         context: &EnumeratorContext,
         frame: &mut EnumeratorFrame,
-        rewriter: &mut BoundRewriter<'_, R>,
+        rewriter: &R,
+        rewriter_context: &mut R::Context,
         vars: &[DataVariable],
         body: DataExpression,
         mut consume: F,
@@ -287,13 +328,13 @@ impl Enumerator {
         self.drive(
             context,
             frame,
-            rewriter,
+            &mut BoundRewriter::new(rewriter, rewriter_context),
             vars,
             body,
             false, // reject on `false`, accept on `true`
             false, // limits never apply
             None,
-            |bound, solution| consume(bound.context, solution),
+            |bound, solution| consume(bound.context(), solution),
         )
     }
 

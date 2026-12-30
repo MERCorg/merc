@@ -16,6 +16,7 @@ pub use enumeration_plan::EnumerationPlanId;
 pub use enumeration_plan::EnumerationPlans;
 pub use enumeration_plan::NotEnumerableReason;
 pub use enumeration_plan::SortEnumerability;
+pub use enumerator::EnumerationError;
 pub use enumerator::EnumerationLimits;
 pub use enumerator::Enumerator;
 pub use enumerator::EnumeratorContext;

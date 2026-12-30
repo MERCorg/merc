@@ -155,6 +155,15 @@ fn test_symbolic_example() {
     }
 }
 
+/// A data expression with a binder around a parameter, where no variable has to be renamed.
+#[test]
+#[cfg_attr(miri, ignore)] // oxidd does not work with miri.
+fn test_data_expression_with_a_binder_around_a_parameter() {
+    let pbes = pbes("pbes nu X(n: Nat) = val(exists b: Bool . b == (n == 1)) && X(n); init X(1);");
+    assert_eq!(solve(&explore(&pbes).unwrap()), Player::Even);
+    assert_eq!(solve_symbolic(&pbes, false), (Player::Even, "1".to_string()));
+}
+
 /// The value of `n` is irrelevant for `Y`, so the vertices of `Y` are only equal when it is reset.
 #[test]
 #[cfg_attr(miri, ignore)] // oxidd does not work with miri.

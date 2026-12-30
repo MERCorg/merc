@@ -17,7 +17,6 @@ use merc_enumerate::Enumerator;
 use merc_enumerate::EnumeratorFrame;
 use merc_enumerate::FreshVariableGenerator;
 use merc_lowering::lower_data_specification;
-use merc_sabre::BoundRewriter;
 use merc_sabre::InnerRewriter;
 use merc_sabre::InnermostRewriter;
 use merc_sabre::JittyRewriter;
@@ -74,7 +73,6 @@ fn criterion_benchmark_bounded_enumeration(c: &mut Criterion) {
     let plans = NoCloneArc::new(EnumerationPlans::build(&spec));
     let rewriter = InnermostRewriter::new(&rewrite_spec);
     let mut rewriter_context = rewriter.create_context();
-    let mut rewriter = BoundRewriter::new(&rewriter, &mut rewriter_context);
     let enumerator = Enumerator::new(plans, FreshVariableGenerator::new("v", std::iter::empty()));
     let context = enumerator.create_context();
     let mut frame = EnumeratorFrame::default();
@@ -88,7 +86,8 @@ fn criterion_benchmark_bounded_enumeration(c: &mut Criterion) {
                 enumerator.enumerate(
                     &context,
                     &mut frame,
-                    &mut rewriter,
+                    &rewriter,
+                    &mut rewriter_context,
                     &vars,
                     &body,
                     |_context, _solution| -> ControlFlow<()> {
