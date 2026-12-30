@@ -155,6 +155,12 @@ impl VecSubstitution {
         self.values.push(value);
     }
 
+    /// Removes all but the first `len` bindings.
+    pub fn truncate(&mut self, len: usize) {
+        self.variables.truncate(len);
+        self.values.truncate(len);
+    }
+
     /// The variables in the domain, in the order in which they were bound.
     pub fn variables(&self) -> &[DataVariable] {
         &self.variables

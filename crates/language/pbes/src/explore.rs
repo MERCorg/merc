@@ -14,11 +14,8 @@ use merc_aterm::ConcurrentTermSet;
 use merc_aterm::ProtectedSend;
 use merc_aterm::Term;
 use merc_data::DataExpression;
-use merc_data::DataExpressionRef;
 use merc_data::DataVariable;
-use merc_data::DataVariableRef;
 use merc_data::collect_variables;
-use merc_enumerate::Outcome;
 use merc_explore::ExplorationStrategy;
 use merc_explore::LPS;
 use merc_explore::StateEffect;
@@ -30,8 +27,6 @@ use merc_io::TimeProgress;
 use merc_rewriter::DataRewriterContext;
 use merc_rewriter::InnerDataRewriter;
 use merc_sabre::InnerRewriter;
-use merc_sabre::utilities::RewriteSubstitution;
-use merc_sabre::utilities::Shadowed;
 use merc_sabre::utilities::VecSubstitution;
 use merc_syntax::Quantifier;
 use merc_utilities::Boolean;
@@ -43,7 +38,6 @@ use merc_utilities::Timing;
 use merc_utilities::optimized_and;
 use merc_utilities::optimized_conjunction;
 use merc_utilities::optimized_disjunction;
-use merc_utilities::optimized_implies;
 use merc_utilities::optimized_not;
 use merc_utilities::optimized_or;
 use merc_vpg::PG;
@@ -64,7 +58,6 @@ use crate::PbesTransformation;
 use crate::PropositionalVariableInstantiation;
 use crate::TransformedPbes;
 use crate::fold_pbes_expr;
-use crate::normalise_pbes;
 use crate::split_and;
 use crate::split_or;
 
@@ -146,62 +139,6 @@ fn owner(psi: &PbesExpression) -> Player {
 /// turned into vertices, see [PbesExplorer::new]. The threads of a parallel exploration share it.
 pub type RhsTransform<'a> = &'a (dyn Fn(&PropositionalVariableInstantiation, PbesExpression) -> PbesExpression + Sync);
 
-/// The values of the variables that are in scope while a right-hand side is instantiated, as a chain
-/// of scopes that borrow their bindings. A binding shadows those of the same variable in the outer
-/// scopes. Every value is closed and in normal form.
-struct Environment<'a> {
-    outer: Option<&'a Environment<'a>>,
-    variables: &'a [DataVariable],
-    /// The value of every variable, at the same index.
-    values: &'a [DataExpression],
-}
-
-impl<'a> Environment<'a> {
-    /// The outermost scope.
-    fn new(variables: &'a [DataVariable], values: &'a [DataExpression]) -> Self {
-        debug_assert_eq!(variables.len(), values.len(), "every variable has a value");
-        Environment {
-            outer: None,
-            variables,
-            values,
-        }
-    }
-
-    /// A scope inside this one.
-    fn nested<'b>(&'b self, variables: &'b [DataVariable], values: &'b [DataExpression]) -> Environment<'b> {
-        Environment {
-            outer: Some(self),
-            ..Environment::new(variables, values)
-        }
-    }
-
-    /// This scope and the ones around it, from the inside out.
-    fn scopes(&self) -> impl Iterator<Item = &Environment<'a>> {
-        iter::successors(Some(self), |scope| scope.outer)
-    }
-}
-
-impl RewriteSubstitution for Environment<'_> {
-    fn is_empty(&self) -> bool {
-        self.scopes().all(|scope| scope.variables.is_empty())
-    }
-
-    fn get<'a>(&'a self, variable: &DataVariableRef<'_>) -> Option<DataExpressionRef<'a>> {
-        self.scopes().find_map(|scope| {
-            let index = scope.variables.iter().rposition(|bound| bound.copy() == *variable)?;
-            Some(scope.values[index].copy())
-        })
-    }
-
-    fn for_each_binding(&self, f: &mut dyn FnMut(&DataVariableRef<'_>, &DataExpressionRef<'_>)) {
-        for scope in self.scopes() {
-            for (variable, value) in scope.variables.iter().zip(scope.values) {
-                f(&variable.copy(), &value.copy());
-            }
-        }
-    }
-}
-
 /// The type tag for [RhsIndex].
 struct RhsTag;
 
@@ -215,8 +152,6 @@ enum Rhs {
     Data(DataExpression),
     /// The name of the propositional variable and the arguments.
     Instantiation(ATermString, Vec<DataExpression>),
-    Not(RhsIndex),
-    Imp(RhsIndex, RhsIndex),
     Chain(PbesConnective, Vec<RhsIndex>),
     /// `exists variables . guard && rest`, or `forall variables . !guard || rest`, where `rest` is
     /// the conjunction or disjunction of its elements.
@@ -236,7 +171,7 @@ struct RightHandSides {
 }
 
 impl RightHandSides {
-    /// Compiles `formula`. The result has the sharing of `formula`, through `cache`, which can be
+    /// Compiles `formula`, which is a right-hand side of a normalised PBES. The result has the sharing of `formula`, through `cache`, which can be
     /// used for several formulas.
     fn compile(&mut self, formula: &PbesExpression, cache: &mut HashMap<PbesExpression, RhsIndex>) -> RhsIndex {
         fold_pbes_expr(&formula.copy(), cache, |_, node| {
@@ -250,17 +185,9 @@ impl RightHandSides {
                 ),
                 PbesFold::Not(body) => match &self.nodes[body] {
                     Rhs::Data(data) => Rhs::Data(optimized_not(data.clone())),
-                    _ => Rhs::Not(body),
+                    _ => unreachable!("only data expressions are negated in a normalised formula"),
                 },
-                PbesFold::Imp(lhs, rhs) => match &self.nodes[lhs] {
-                    // As a disjunction, the condition is part of the guard of a `forall`.
-                    Rhs::Data(data) => {
-                        let negated = Rhs::Data(optimized_not(data.clone()));
-                        let negated = self.add(negated);
-                        self.chain(PbesConnective::Or, negated, rhs)
-                    }
-                    _ => Rhs::Imp(lhs, rhs),
-                },
+                PbesFold::Imp(..) => unreachable!("a normalised formula has no implications"),
                 PbesFold::And(lhs, rhs) => self.chain(PbesConnective::And, lhs, rhs),
                 PbesFold::Or(lhs, rhs) => self.chain(PbesConnective::Or, lhs, rhs),
                 PbesFold::Exists(variables, body) => self.quantifier(Quantifier::Exists, variables.to_vec(), body),
@@ -426,6 +353,8 @@ impl States {
 pub struct PbesContext {
     /// The context of the rewriter of the explorer.
     rewriter: DataRewriterContext,
+    /// For every equation, its substitution with the current values, see [Equation::sigma].
+    substitutions: Vec<VecSubstitution>,
     /// What [LPS::prepare] computed for the current state: its vertex, and the expression whose
     /// operands are its successors.
     prepared: Option<Result<(PbesVertex, PbesExpression), MercError>>,
@@ -456,15 +385,17 @@ enum SummandKind {
 /// An equation of the explored PBES.
 struct Equation {
     name: ATermString,
-    parameters: Vec<DataVariable>,
-    /// The values of the variables of [TransformedPbes::sigma] that occur in the right-hand side.
-    constants: VecSubstitution,
+    num_parameters: usize,
+    /// The parameters, with placeholders for their values, followed by the variables of
+    /// [TransformedPbes::sigma] that occur in the right-hand side.
+    sigma: VecSubstitution,
     rhs: RhsIndex,
     priority: Priority,
 }
 
 impl<'a> PbesExplorer<'a> {
-    /// Creates the explorer for `pbes`, which is normalised and to which the `transformations` are then applied, see
+    /// Creates the explorer for `pbes`, to which [PbesTransformation::Normalise],
+    /// [PbesTransformation::RenameShadowing] and the `transformations` are applied first, see
     /// [TransformedPbes::new] for the requirements on `pbes` and `rewriter`. The `rewriter`
     /// evaluates the data expressions, also during the exploration. When `transform` is given, the
     /// instantiated right-hand side of every instantiation is passed through it before it is turned
@@ -472,17 +403,18 @@ impl<'a> PbesExplorer<'a> {
     ///
     /// # Errors
     ///
-    /// Fails when:
-    ///
-    /// - [normalise_pbes] fails, because an instantiation occurs under an odd number of negations;
-    /// - [TransformedPbes::new] fails, for example because `pbes` has global variables.
+    /// Fails when [TransformedPbes::new] fails, for example because `pbes` has global variables, or
+    /// because an instantiation occurs under an odd number of negations.
     pub fn new(
         pbes: &Pbes,
         rewriter: &'a InnerDataRewriter,
         transformations: &[PbesTransformation],
         transform: Option<RhsTransform<'a>>,
     ) -> Result<Self, MercError> {
-        let transformed = TransformedPbes::new(&normalise_pbes(pbes)?, rewriter, transformations)?;
+        // The values of the variables in scope are in one substitution, so these must be distinct.
+        let mut required = vec![PbesTransformation::Normalise, PbesTransformation::RenameShadowing];
+        required.extend(transformations);
+        let transformed = TransformedPbes::new(pbes, rewriter, &required)?;
         let pbes = transformed.pbes();
 
         let mut cache = HashMap::new();
@@ -509,8 +441,14 @@ impl<'a> PbesExplorer<'a> {
             .map(|(equation, priority)| {
                 SummandKind::Equation(Equation {
                     name: equation.variable.name().protect(),
-                    parameters: equation.variable.parameters().iter().collect(),
-                    constants: occurring_constants(&equation.formula, transformed.sigma()),
+                    num_parameters: equation.variable.parameters().iter().count(),
+                    sigma: equation
+                        .variable
+                        .parameters()
+                        .iter()
+                        .map(|parameter| (parameter, DataExpression::bool_literal(false)))
+                        .chain(occurring_constants(&equation.formula, transformed.sigma()))
+                        .collect(),
                     rhs: right_hand_sides.compile(&equation.formula, &mut cache),
                     priority: Priority::new(priority),
                 })
@@ -573,13 +511,14 @@ impl<'a> PbesExplorer<'a> {
                 };
                 let instantiation = PropositionalVariableInstantiation::with_name(&equation.name, &arguments);
 
-                let constants = Environment::new(equation.constants.variables(), equation.constants.values());
+                let sigma = &mut context.substitutions[state[0]];
+                sigma.values_mut()[..equation.num_parameters].clone_from_slice(&arguments);
                 let mut psi = instantiate(
                     &self.right_hand_sides,
                     equation.rhs,
                     self.rewriter,
                     &mut context.rewriter,
-                    &constants.nested(&equation.parameters, &arguments),
+                    sigma,
                 )?;
                 if let Some(transform) = self.transform {
                     psi = transform(&instantiation, psi);
@@ -603,9 +542,9 @@ impl<'a> PbesExplorer<'a> {
 }
 
 /// The bindings of `sigma` whose variable occurs in `formula`.
-fn occurring_constants(formula: &PbesExpression, sigma: &VecSubstitution) -> VecSubstitution {
+fn occurring_constants(formula: &PbesExpression, sigma: &VecSubstitution) -> Vec<(DataVariable, DataExpression)> {
     if sigma.is_empty() {
-        return VecSubstitution::default();
+        return Vec::new();
     }
 
     let mut occurring = AHashSet::new();
@@ -637,18 +576,21 @@ fn constant(value: bool) -> PbesExpression {
     }
 }
 
-/// Replaces the variables of the node `index` of `right_hand_sides` by their values in the
-/// environment, rewrites its data expressions to normal form, and eliminates its quantifiers.
+/// Replaces the variables of the node `index` of `right_hand_sides` by their values in `sigma`,
+/// rewrites its data expressions to normal form, and eliminates its quantifiers.
+///
+/// The variables of `sigma` differ from those that the node binds. Afterwards `sigma` is unchanged,
+/// unless this returns an error.
 fn instantiate(
     right_hand_sides: &RightHandSides,
     index: RhsIndex,
     rewriter: &InnerDataRewriter,
     context: &mut DataRewriterContext,
-    environment: &Environment<'_>,
+    sigma: &mut VecSubstitution,
 ) -> Result<PbesExpression, MercError> {
     match &right_hand_sides.nodes[index] {
         Rhs::Data(data) => {
-            let result = rewriter.rewrite_with(context, data, environment);
+            let result = rewriter.rewrite_with(context, data, sigma);
             if result.is_true() || result.is_false() {
                 Ok(result.into())
             } else {
@@ -658,23 +600,12 @@ fn instantiate(
         Rhs::Instantiation(name, arguments) => {
             let arguments: Vec<DataExpression> = arguments
                 .iter()
-                .map(|argument| rewriter.rewrite_with(context, argument, environment))
+                .map(|argument| rewriter.rewrite_with(context, argument, sigma))
                 .collect();
             Ok(PropositionalVariableInstantiation::with_name(name, &arguments).into())
         }
-        Rhs::Not(body) => Ok(optimized_not(instantiate(
-            right_hand_sides,
-            *body,
-            rewriter,
-            context,
-            environment,
-        )?)),
-        Rhs::Imp(lhs, rhs) => Ok(optimized_implies(
-            instantiate(right_hand_sides, *lhs, rewriter, context, environment)?,
-            instantiate(right_hand_sides, *rhs, rewriter, context, environment)?,
-        )),
         Rhs::Chain(connective, operands) => {
-            instantiate_chain(right_hand_sides, *connective, operands, rewriter, context, environment)
+            instantiate_chain(right_hand_sides, *connective, operands, rewriter, context, sigma)
         }
         Rhs::Quantifier {
             quantifier,
@@ -688,24 +619,24 @@ fn instantiate(
                 Quantifier::Forall => (PbesConnective::And, PbesConnective::Or),
             };
             let mut result = constant(connective == PbesConnective::And);
-            // The quantified variables are free in the guard, so they hide the outer ones.
-            let guard = rewriter.rewrite_with(context, guard, &Shadowed::new(environment, variables));
+            let guard = rewriter.rewrite_with(context, guard, sigma);
             let outcome = rewriter.enumerate_normalized(context, variables, guard, |context, solution| {
-                let environment = environment.nested(variables, solution.values());
-                match instantiate_chain(right_hand_sides, inner, rest, rewriter, context, &environment) {
+                let outer = sigma.len();
+                for (variable, value) in variables.iter().zip(solution.values()) {
+                    sigma.push(variable.clone(), value.clone());
+                }
+                let instance = instantiate_chain(right_hand_sides, inner, rest, rewriter, context, sigma);
+                sigma.truncate(outer);
+                match instance {
                     Ok(instance) => combine(connective, &mut result, instance).map_break(Ok),
                     Err(error) => ControlFlow::Break(Err(error)),
                 }
             });
-            match outcome {
-                Outcome::Exhausted | Outcome::Stopped(Ok(())) => Ok(result),
-                Outcome::Stopped(Err(error)) => Err(error),
-                Outcome::LimitReached => unreachable!("enumerate is never bounded by limits"),
-                Outcome::Undecided(expr) => {
-                    Err(format!("The guard of a quantifier rewrites to {expr}, which is not true or false").into())
-                }
-                Outcome::NotEnumerable(variable, reason) => {
-                    Err(format!("Cannot enumerate the values of {variable}: {reason:?}").into())
+            match outcome.into_result() {
+                Ok(Some(Err(error))) => Err(error),
+                Ok(None | Some(Ok(()))) => Ok(result),
+                Err(error) => {
+                    Err(format!("Failed to enumerate the solutions of the guard of a quantifier: {error}").into())
                 }
             }
         }
@@ -720,11 +651,11 @@ fn instantiate_chain(
     operands: &[RhsIndex],
     rewriter: &InnerDataRewriter,
     context: &mut DataRewriterContext,
-    environment: &Environment<'_>,
+    sigma: &mut VecSubstitution,
 ) -> Result<PbesExpression, MercError> {
     let mut result = constant(connective == PbesConnective::And);
     for operand in operands {
-        let operand = instantiate(right_hand_sides, *operand, rewriter, context, environment)?;
+        let operand = instantiate(right_hand_sides, *operand, rewriter, context, sigma)?;
         if combine(connective, &mut result, operand).is_break() {
             break;
         }
@@ -775,6 +706,14 @@ impl LPS for PbesExplorer<'_> {
     fn create_context(&self) -> PbesContext {
         PbesContext {
             rewriter: self.rewriter.create_context(),
+            substitutions: self
+                .summands
+                .iter()
+                .filter_map(|summand| match &summand.kind {
+                    SummandKind::Equation(equation) => Some(equation.sigma.clone()),
+                    SummandKind::Sink(_) | SummandKind::Subformula => None,
+                })
+                .collect(),
             prepared: None,
             states: self.states.clone(),
             successor: Vec::new(),
