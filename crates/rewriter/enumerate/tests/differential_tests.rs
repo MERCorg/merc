@@ -170,7 +170,8 @@ fn random_goals(rng: &mut StdRng, count: usize) -> Vec<(Vec<DataVariable>, DataE
 fn check_goal(
     (vars, body, max_bound): &(Vec<DataVariable>, DataExpression, u32),
     plans: &mut NoCloneArc<EnumerationPlans>,
-    enumerator_rewriter: &mut BoundRewriter<'_, InnermostRewriter>,
+    enumerator_rewriter: &InnermostRewriter,
+    enumerator_context: &mut <InnermostRewriter as InnerRewriter>::Context,
     naive_rewriter: &mut BoundRewriter<'_, InnermostRewriter>,
     checker: &mut BoundRewriter<'_, InnermostRewriter>,
 ) {
@@ -183,6 +184,7 @@ fn check_goal(
         &enumerator.create_context(),
         &mut EnumeratorFrame::default(),
         enumerator_rewriter,
+        enumerator_context,
         vars,
         body,
         |_context, solution| -> ControlFlow<()> {
@@ -237,7 +239,8 @@ fn test_enumerator_agrees_with_naive_enumerator() {
             check_goal(
                 &goal,
                 &mut plans,
-                &mut BoundRewriter::new(&enumerator_rewriter, &mut enumerator_rewriter_context),
+                &enumerator_rewriter,
+                &mut enumerator_rewriter_context,
                 &mut BoundRewriter::new(&naive_rewriter, &mut naive_rewriter_context),
                 &mut BoundRewriter::new(&checker, &mut checker_context),
             );
@@ -269,7 +272,8 @@ fn test_enumerator_agrees_with_naive_enumerator_on_an_unsatisfiable_goal() {
     let outcome = enumerator.enumerate(
         &enumerator.create_context(),
         &mut EnumeratorFrame::default(),
-        &mut BoundRewriter::new(&enumerator_rewriter, &mut enumerator_rewriter_context),
+        &enumerator_rewriter,
+        &mut enumerator_rewriter_context,
         &vars,
         &body,
         |_context, solution| -> ControlFlow<()> {

@@ -38,7 +38,6 @@ fn enumerate_finds_every_solution_for_real_machine_word_nat() {
     let rewrite_spec = RewriteSpecification::from_data_specification(&spec);
     let innermost = InnermostRewriter::new(&rewrite_spec);
     let mut context = innermost.create_context();
-    let mut rewriter = BoundRewriter::new(&innermost, &mut context);
     let plans = NoCloneArc::new(EnumerationPlans::build(&spec));
 
     let equation = spec
@@ -56,7 +55,8 @@ fn enumerate_finds_every_solution_for_real_machine_word_nat() {
     let outcome = enumerator.enumerate(
         &enumerator.create_context(),
         &mut EnumeratorFrame::default(),
-        &mut rewriter,
+        &innermost,
+        &mut context,
         &vars,
         &body,
         |_context, sol| -> ControlFlow<()> {
@@ -64,6 +64,7 @@ fn enumerate_finds_every_solution_for_real_machine_word_nat() {
             ControlFlow::Continue(())
         },
     );
+    let mut rewriter = BoundRewriter::new(&innermost, &mut context);
     assert!(matches!(outcome, merc_enumerate::Outcome::Exhausted), "{outcome:?}");
     // Three distinct values that satisfy `m < 3` are exactly 0, 1 and 2.
     assert_eq!(solutions.len(), 3, "expected m = 0, 1, 2, got {solutions:?}");

@@ -22,7 +22,7 @@ use merc_data::is_bool_literal;
 use merc_data::is_undefined_real;
 use merc_data::mark_occurrences;
 use merc_data::undefined_real;
-use merc_enumerate::Outcome;
+use merc_enumerate::EnumerationError;
 use merc_explore::CacheLPS;
 use merc_explore::CachingStrategy;
 use merc_explore::ExplorationStrategy;
@@ -800,16 +800,11 @@ impl Summand for ExplicitSummand<'_> {
             },
         );
 
-        match outcome {
-            Outcome::Exhausted => Ok(()),
-            Outcome::Stopped(error) => Err(error),
-            Outcome::LimitReached => Err("The enumeration of a summation variable hit a limit".into()),
-            Outcome::Undecided(condition) => Err(undecided_condition(&condition)),
-            Outcome::NotEnumerable(variable, reason) => Err(format!(
-                "Summation variable {} cannot be enumerated: {reason:?}",
-                variable.name()
-            )
-            .into()),
+        match outcome.into_result() {
+            Ok(None) => Ok(()),
+            Ok(Some(error)) => Err(error),
+            Err(EnumerationError::Undecided(condition)) => Err(undecided_condition(&condition)),
+            Err(error) => Err(format!("Failed to enumerate the solutions of a summand: {error}").into()),
         }
     }
 }

@@ -22,6 +22,7 @@ merc_utilities.workspace = true
 ahash.workspace = true
 itertools.workspace = true
 log.workspace = true
+thiserror.workspace = true
 
 [dev-dependencies]
 merc_syntax.workspace = true

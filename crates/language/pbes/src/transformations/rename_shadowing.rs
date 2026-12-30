@@ -160,6 +160,9 @@ impl<'a> ShadowRenamer<'a> {
             .borrow()
             .chain(Some(scope))
             .flat_map(|renaming| renaming.iter().rev())
+            // A variable that shadows a renamed one is renamed as well, so leaving out this one does
+            // not uncover another binding.
+            .filter(|(variable, renamed)| variable != renamed)
             .map(|(variable, renamed)| (variable.clone(), renamed.clone().into()))
             .collect();
         apply_substitution(expression, &sigma)

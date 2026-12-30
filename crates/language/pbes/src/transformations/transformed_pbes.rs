@@ -26,19 +26,17 @@ pub enum PbesTransformation {
     InstantiateGlobalVariables,
 
     /// Renames the quantified variables that shadow another variable, see
-    /// [rename_shadowing_variables]. The conversion to standard recursive form requires this.
+    /// [rename_shadowing_variables].
     RenameShadowing,
 
-    /// Moves the negations inwards and replaces the implications, see [normalise_pbes]. The
-    /// conversion to standard recursive form requires this.
+    /// Moves the negations inwards and replaces the implications, see [normalise_pbes].
     Normalise,
 
     /// Absorbs the Boolean constants and removes the quantified variables that do not occur, see
     /// [simplify_pbes].
     Simplify,
 
-    /// Moves the quantifiers inwards, see [quantifiers_inside]. The one-point rule finds the most
-    /// after this.
+    /// Moves the quantifiers inwards, see [quantifiers_inside].
     QuantifiersInside,
 
     /// Eliminates the quantified variables whose value a data operand determines, see

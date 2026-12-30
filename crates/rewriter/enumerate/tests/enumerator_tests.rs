@@ -96,7 +96,8 @@ fn test_enumerate_finds_every_bounded_solution() {
     let outcome = enumerator.enumerate(
         &enumerator.create_context(),
         &mut EnumeratorFrame::default(),
-        &mut BoundRewriter::new(&rewriter, &mut context),
+        &rewriter,
+        &mut context,
         &vars,
         &body,
         |_context, solution| -> ControlFlow<()> {
@@ -142,7 +143,8 @@ fn test_enumerate_never_truncates_past_the_default_limits() {
     let outcome = enumerator.enumerate(
         &enumerator.create_context(),
         &mut EnumeratorFrame::default(),
-        &mut BoundRewriter::new(&rewriter, &mut context),
+        &rewriter,
+        &mut context,
         &vars,
         &body,
         |_context, _solution| -> ControlFlow<()> {
@@ -194,7 +196,8 @@ fn test_enumerate_is_fair_across_two_infinite_variables() {
     let outcome = enumerator.enumerate(
         &enumerator.create_context(),
         &mut EnumeratorFrame::default(),
-        &mut BoundRewriter::new(&rewriter, &mut context),
+        &rewriter,
+        &mut context,
         &vars,
         &body,
         |_context, solution| -> ControlFlow<()> {
@@ -248,7 +251,8 @@ fn test_simplify_one_point_then_enumerate_normalized_matches_direct_enumeration(
     let outcome = enumerator.enumerate_normalized(
         &enumerator.create_context(),
         &mut EnumeratorFrame::default(),
-        &mut rewriter,
+        &innermost,
+        &mut context,
         &remaining_vars,
         condition,
         |_context, solution| -> ControlFlow<()> {
@@ -474,7 +478,8 @@ fn solutions(spec: &Mcrl2DataSpecification, name: &str, max: usize) -> (Outcome,
     let outcome = enumerator.enumerate(
         &enumerator.create_context(),
         &mut EnumeratorFrame::default(),
-        &mut BoundRewriter::new(&rewriter, &mut context),
+        &rewriter,
+        &mut context,
         &vars,
         &body,
         |_context, solution| {
