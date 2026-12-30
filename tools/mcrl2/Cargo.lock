@@ -1013,6 +1013,7 @@ dependencies = [
  "merc_sabre",
  "merc_unsafety",
  "merc_utilities",
+ "thiserror",
 ]
 
 [[package]]
