@@ -48,7 +48,7 @@ use merc_lts::TransitionLabel;
 use merc_rewriter::DataRewriterContext;
 use merc_rewriter::InnerDataRewriter;
 use merc_sabre::InnerRewriter;
-use merc_sabre::utilities::SliceSubstitution;
+use merc_sabre::utilities::Shadowed;
 use merc_sabre::utilities::VecSubstitution;
 use merc_utilities::MercError;
 use merc_utilities::ShardedCounter;
@@ -521,8 +521,8 @@ impl<'r> ExplicitLinearProcessSpecification<'r> {
 /// Per-thread enumeration context for an [ExplicitLinearProcessSpecification].
 pub struct ExplicitContext {
     rewriter: DataRewriterContext,
-    /// For every summand, the image of its substitution, see [ExplicitSummand::variables].
-    images: Vec<Vec<DataExpression>>,
+    /// For every summand, its substitution with the current values, see [ExplicitSummand::sigma].
+    substitutions: Vec<VecSubstitution>,
     constants: VecSubstitution,
     values: Arc<ConcurrentTermSet>,
     labels: HashMap<ATerm, LpsMultiActionLabel>,
@@ -536,12 +536,9 @@ pub struct ExplicitSummand<'r> {
     write_indices: Vec<usize>,
     condition: DataExpression,
     summation_variables: Vec<DataVariable>,
-    /// The domain of the substitution: the summation variables, followed by the parameters that
-    /// are read, followed by the constants that occur in this summand.
-    variables: Vec<DataVariable>,
-    /// The initial image of the substitution, parallel to `variables`: placeholders for the
-    /// summation variables and read parameters, followed by the values of the constants.
-    image: Vec<DataExpression>,
+    /// The summation variables and the parameters that are read, with placeholders for their values,
+    /// followed by the constants that occur in this summand.
+    sigma: VecSubstitution,
     /// The new values of the written parameters, parallel to `write_indices`.
     writes: Vec<DataExpression>,
     actions: Vec<(MCRL2ActionLabel, Vec<DataExpression>)>,
@@ -596,13 +593,18 @@ impl<'r> ExplicitSummand<'r> {
         let used_constants = occurring_positions(&terms, constants.variables());
 
         let summation_variables = summand.summation_variables.clone();
-        let mut variables = summation_variables.clone();
-        variables.extend(read_indices.iter().map(|&position| parameters[position].clone()));
-        variables.extend(used_constants.iter().map(|&index| constants.variables()[index].clone()));
-
         let placeholder = DataExpression::bool_literal(false);
-        let mut image = vec![placeholder; summation_variables.len() + read_indices.len()];
-        image.extend(used_constants.iter().map(|&index| constants.values()[index].clone()));
+        let read_parameters = read_indices.iter().map(|&position| &parameters[position]);
+        let sigma = summation_variables
+            .iter()
+            .chain(read_parameters)
+            .map(|variable| (variable.clone(), placeholder.clone()))
+            .chain(
+                used_constants
+                    .iter()
+                    .map(|&index| (constants.variables()[index].clone(), constants.values()[index].clone())),
+            )
+            .collect();
 
         Self {
             index,
@@ -610,8 +612,7 @@ impl<'r> ExplicitSummand<'r> {
             write_indices,
             condition: summand.condition.clone(),
             summation_variables,
-            variables,
-            image,
+            sigma,
             writes,
             actions: summand
                 .action
@@ -663,7 +664,7 @@ impl<'r> LPS for ExplicitLinearProcessSpecification<'r> {
     fn create_context(&self) -> ExplicitContext {
         ExplicitContext {
             rewriter: self.rewriter.create_context(),
-            images: self.summands.iter().map(|summand| summand.image.clone()).collect(),
+            substitutions: self.summands.iter().map(|summand| summand.sigma.clone()).collect(),
             constants: self.lps.sigma().clone(),
             values: self.values.clone(),
             labels: HashMap::new(),
@@ -678,12 +679,12 @@ impl<'r> LPS for ExplicitLinearProcessSpecification<'r> {
     fn state_info(&self, _state: &[usize], _context: &ExplicitContext) -> Self::StateInfo {}
 }
 
-/// Rewrites the effects of `summand` under the substitution of its variables by `image`, and
+/// Rewrites the effects of `summand` under the substitution `sigma`, and
 /// reports the resulting transition.
 fn report_solution<F>(
     summand: &ExplicitSummand<'_>,
     context: &mut DataRewriterContext,
-    image: &[DataExpression],
+    sigma: &VecSubstitution,
     values: &ConcurrentTermSet,
     labels: &mut HashMap<ATerm, LpsMultiActionLabel>,
     next_state: &mut [usize],
@@ -692,9 +693,8 @@ fn report_solution<F>(
 where
     F: FnMut(&LpsMultiActionLabel, &[usize]) -> Result<(), MercError>,
 {
-    let sigma = SliceSubstitution::new(&summand.variables, image);
     for (&position, write) in summand.write_indices.iter().zip(&summand.writes) {
-        let value = summand.rewriter.rewrite_with(context, write, &sigma);
+        let value = summand.rewriter.rewrite_with(context, write, sigma);
         next_state[position] = values.insert(&value);
     }
 
@@ -707,7 +707,7 @@ where
                 ATermList::from_double_iter(
                     arguments
                         .iter()
-                        .map(|argument| summand.rewriter.rewrite_with(context, argument, &sigma))
+                        .map(|argument| summand.rewriter.rewrite_with(context, argument, sigma))
                         .collect::<Vec<_>>()
                         .into_iter(),
                 ),
@@ -715,7 +715,7 @@ where
         })
         .collect();
     let time = match &summand.time {
-        Some(time) => summand.rewriter.rewrite_with(context, time, &sigma),
+        Some(time) => summand.rewriter.rewrite_with(context, time, sigma),
         None => undefined_real(),
     };
     let term: ATerm = multi_action_term(action_terms, &time).into();
@@ -745,19 +745,22 @@ impl Summand for ExplicitSummand<'_> {
     {
         let ExplicitContext {
             rewriter: rewriter_context,
-            images,
+            substitutions,
             values,
             labels,
             next_state,
             ..
         } = context;
-        let image = &mut images[self.index];
+        let sigma = &mut substitutions[self.index];
 
         let num_summation_variables = self.summation_variables.len();
         {
             let values = values.read();
-            for (offset, &position) in self.read_indices.iter().enumerate() {
-                image[num_summation_variables + offset] = values
+            for (value, &position) in sigma.values_mut()[num_summation_variables..]
+                .iter_mut()
+                .zip(&self.read_indices)
+            {
+                *value = values
                     .get_by_index(state[position])
                     .expect("an interned value must be present")
                     .protect()
@@ -768,10 +771,7 @@ impl Summand for ExplicitSummand<'_> {
         let condition = self.rewriter.rewrite_with(
             rewriter_context,
             &self.condition,
-            &SliceSubstitution::new(
-                &self.variables[num_summation_variables..],
-                &image[num_summation_variables..],
-            ),
+            &Shadowed::new(&*sigma, &self.summation_variables),
         );
         if is_bool_literal(&condition, false) {
             return Ok(());
@@ -784,7 +784,7 @@ impl Summand for ExplicitSummand<'_> {
             if !is_bool_literal(&condition, true) {
                 return Err(undecided_condition(&condition));
             }
-            return report_solution(self, rewriter_context, image, values, labels, next_state, &mut report);
+            return report_solution(self, rewriter_context, sigma, values, labels, next_state, &mut report);
         }
 
         let outcome = self.rewriter.enumerate_normalized(
@@ -792,8 +792,8 @@ impl Summand for ExplicitSummand<'_> {
             &self.summation_variables,
             condition,
             |context, solution| {
-                image[..num_summation_variables].clone_from_slice(solution.values());
-                match report_solution(self, context, image, values, labels, next_state, &mut report) {
+                sigma.values_mut()[..num_summation_variables].clone_from_slice(solution.values());
+                match report_solution(self, context, sigma, values, labels, next_state, &mut report) {
                     Ok(()) => ControlFlow::Continue(()),
                     Err(error) => ControlFlow::Break(error),
                 }

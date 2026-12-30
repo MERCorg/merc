@@ -165,6 +165,11 @@ impl VecSubstitution {
         &self.values
     }
 
+    /// As [Self::values], for changing the images.
+    pub fn values_mut(&mut self) -> &mut [DataExpression] {
+        &mut self.values
+    }
+
     /// The number of bindings.
     pub fn len(&self) -> usize {
         self.variables.len()

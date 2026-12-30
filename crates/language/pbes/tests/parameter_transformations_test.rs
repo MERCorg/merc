@@ -25,6 +25,7 @@ use std::path::PathBuf;
 use std::process::Command;
 
 use itertools::Itertools;
+use itertools::iproduct;
 use merc_collections::IndexedSet;
 use merc_data::DataExpression;
 use merc_data::DataVariable;
@@ -77,6 +78,7 @@ use merc_pbes::simplify_pbes;
 use merc_pbes::simplify_srf_pbes;
 use merc_pbes::split_and;
 use merc_pbes::split_or;
+use merc_pbes::unify_parameters;
 use merc_pbes::write_pbes;
 use merc_rewriter::InnerDataRewriter;
 use merc_rewriter::RewriterKind;
@@ -127,6 +129,15 @@ const NAMES: [&str; 4] = ["a", "b", "c", "d"];
 /// The names of the equations of the generated PBESs. The last one is a counter-example variable,
 /// which pre-SRF keeps in conditions.
 const EQUATIONS: [&str; 3] = ["X0", "X1", "Zneg_2_"];
+
+/// The `transformations` without [PbesTransformation::RemoveCounterExampleInformation]. It requires that
+/// a counter-example variable has the solution of its kind, whereas the last one of [EQUATIONS] has a
+/// random equation.
+fn keep_counter_examples(transformations: &[PbesTransformation]) -> Vec<PbesTransformation> {
+    let is_kept =
+        |transformation: &PbesTransformation| *transformation != PbesTransformation::RemoveCounterExampleInformation;
+    transformations.iter().copied().filter(is_kept).collect()
+}
 
 /// The variable `name: Bool`.
 fn boolean(name: &str) -> DataVariable {
@@ -638,8 +649,8 @@ fn test_random_exploration_agrees_with_the_solution() {
                 2 => ("quantifiers_inside", quantifiers_inside(&input)),
                 _ => ("one_point_rule", one_point_rule_rewrite(&input, rewriter)),
             };
-            let prepared =
-                TransformedPbes::new(&pbes, &shared, EXPLICIT_PBES_PREPROCESSING).expect("the PBES is well formed");
+            let prepared = TransformedPbes::new(&pbes, &shared, &keep_counter_examples(EXPLICIT_PBES_PREPROCESSING))
+                .expect("the PBES is well formed");
             assert_eq!(
                 solution(&prepared.to_pbes(), setting, rewriter),
                 expected,
@@ -659,7 +670,7 @@ fn test_random_exploration_agrees_with_the_solution() {
                 random.push(PbesTransformation::ReplaceConstantsByVariables);
             }
 
-            for transformations in [&[], EXPLICIT_PBES_PREPROCESSING, &random] {
+            for transformations in [&[][..], &keep_counter_examples(EXPLICIT_PBES_PREPROCESSING), &random] {
                 let timing = Timing::new();
                 let bfs = ExplorationStrategy::Bfs;
                 for (threads, game) in [
@@ -810,13 +821,14 @@ fn test_random_symbolic_exploration_agrees_with_the_solution() {
         input.data_specification = setting.data_specification.clone();
         let expected = solution(&input, setting, rewriter);
 
-        let transformed = TransformedPbes::new(&input, &shared, SYMBOLIC_PBES_PREPROCESSING)
+        let transformed = TransformedPbes::new(&input, &shared, &keep_counter_examples(SYMBOLIC_PBES_PREPROCESSING))
             .expect("the PBES is well formed")
             .to_pbes();
         let srf = pbes_to_srf(&transformed, rng.random()).expect("the PBES is normalised");
 
         let mut sizes = Vec::new();
         for reset in [false, true] {
+            let srf = unify_parameters(&srf, reset).expect("the sorts have values");
             let storage = oxidd::ldd::new_manager(1 << 16, 1 << 14, rng.random_range(1..=2));
             let encoding = SymbolicLpsOptions {
                 grouping: [SummandGrouping::None, SummandGrouping::Used, SummandGrouping::Simple]
@@ -844,7 +856,7 @@ fn test_random_symbolic_exploration_agrees_with_the_solution() {
             };
             let timing = Timing::new();
 
-            let explorer = || SrfExplorer::new(&srf, &shared, reset).expect("the SRF PBES is supported");
+            let explorer = || SrfExplorer::new(&srf, &shared).expect("the SRF PBES is supported");
             let result = explore_pbes_symbolic_game(&storage, explorer(), &encoding, &options, true, &timing)
                 .unwrap_or_else(|error| panic!("{error}, for\n{input}"));
             let states = explore_pbes_symbolic(&storage, explorer(), &encoding, &options, &timing).unwrap();
@@ -1438,6 +1450,91 @@ fn test_srf_of_a_one_sided_formula_terminates() {
     let input = parse("pbes mu X = true && Y; mu Y = false; init X;");
     let result = pbes_to_srf(&input, false).unwrap().to_pbes();
     assert_eq!(result.equations.len(), 4, "X, Y, and the equations of true and false");
+}
+
+/// The parameters of all equations are the same, no variable has the name of one, and the solution of the
+/// initial instantiation is unchanged. The generated equations share names of parameters, also with
+/// different sorts, and their quantifiers bind names of parameters of other equations.
+#[test]
+#[cfg_attr(miri, ignore)] // Too slow under miri.
+fn test_random_unified_parameters_keep_the_solution() {
+    random_setting_test(5, 10, |rng, setting, rewriter| {
+        let input = setting.random_pbes(rng, true);
+        let expected = solution(&input, setting, rewriter);
+
+        for (merge, pre) in iproduct!([false, true], [false, true]) {
+            let srf = if pre {
+                pbes_to_pre_srf(&input, merge)
+            } else {
+                pbes_to_srf(&input, merge)
+            }
+            .expect("the PBES is normalised and well typed");
+
+            for reset in [false, true] {
+                let unified = unify_parameters(&srf, reset).expect("the sorts have values");
+                let result = unified.to_pbes();
+                let context = format!("pre-SRF = {pre}, merge = {merge}, reset = {reset}:\n{input}\ngives\n{result}");
+
+                let parameters = unified.true_equation().variable().parameters().to_vec();
+                for equation in unified.equations() {
+                    assert_eq!(equation.variable().parameters().to_vec(), parameters, "{context}");
+                }
+                result
+                    .check_well_typed()
+                    .unwrap_or_else(|error| panic!("{error}: {context}"));
+                result
+                    .check_no_shadowing()
+                    .unwrap_or_else(|error| panic!("{error}: {context}"));
+                assert_eq!(solution(&result, setting, rewriter), expected, "{context}");
+            }
+        }
+    });
+}
+
+/// The summand of `X` binds `m`, which is a parameter of `Y` only. The added argument of `Z` for `m` is
+/// the parameter, not this variable. The `n` of `Z` has another sort than that of `X`, so it is another
+/// parameter.
+#[test]
+#[cfg_attr(miri, ignore)] // Too slow under miri.
+fn test_unified_parameters_are_not_captured() {
+    let input = parse(
+        "
+        pbes nu X(n: Nat) = exists m: Nat . val(m < n) && Z(m < 1);
+             nu Y(m: Nat) = Y(m);
+             nu Z(n: Bool) = Y(1);
+        init X(2);
+        ",
+    );
+    let srf = pbes_to_srf(&input, true).unwrap();
+    let summands = |reset: bool| -> Vec<String> {
+        let unified = unify_parameters(&srf, reset).unwrap();
+        assert_eq!(unified.initial_state().to_string(), "X(2, 0, false)");
+        let equations = unified.equations().take(3);
+        let summands: Vec<_> = equations
+            .map(|equation| {
+                let summand = &equation.summands()[0];
+                let names: Vec<_> = summand.parameters().iter().map(|variable| variable.name()).collect();
+                format!("{names:?} {} {}", summand.condition(), summand.variable())
+            })
+            .collect();
+        summands
+    };
+    assert_eq!(
+        summands(false),
+        [
+            r#"["m_0"] val(m_0 < n) Z(n, m, m_0 < 1)"#,
+            "[] true Y(n, m, n0)",
+            "[] true Y(n, 1, n0)",
+        ]
+    );
+    assert_eq!(
+        summands(true),
+        [
+            r#"["m_0"] val(m_0 < n) Z(0, 0, m_0 < 1)"#,
+            "[] true Y(0, m, false)",
+            "[] true Y(0, 1, false)",
+        ]
+    );
 }
 
 /// The file at `path`, relative to the repository root.

@@ -13,6 +13,7 @@ use crate::Pbes;
 use crate::normalise_pbes;
 use crate::one_point_rule_rewrite;
 use crate::quantifiers_inside;
+use crate::remove_counter_example_info;
 use crate::rename_shadowing_variables;
 use crate::simplify_pbes;
 use crate::transformations::order_quantified_variables::order_quantified_variables;
@@ -24,6 +25,10 @@ pub enum PbesTransformation {
     /// [merc_equations::instantiate_global_variables]. The solution of the PBES must not depend on
     /// these values.
     InstantiateGlobalVariables,
+
+    /// Replaces the counter-example variables by their solutions and removes their equations, see
+    /// [remove_counter_example_info]. The evidence for the solution can then not be constructed.
+    RemoveCounterExampleInformation,
 
     /// Renames the quantified variables that shadow another variable, see
     /// [rename_shadowing_variables].
@@ -57,6 +62,7 @@ pub enum PbesTransformation {
 /// applied. Quantifiers are not moved, since that changes the formulas more.
 pub const EXPLICIT_PBES_PREPROCESSING: &[PbesTransformation] = &[
     PbesTransformation::InstantiateGlobalVariables,
+    PbesTransformation::RemoveCounterExampleInformation,
     PbesTransformation::Simplify,
     PbesTransformation::OnePointRuleRewrite,
     PbesTransformation::OrderQuantifiedVariables,
@@ -67,6 +73,7 @@ pub const EXPLICIT_PBES_PREPROCESSING: &[PbesTransformation] = &[
 /// symbolically, in the order in which they are applied.
 pub const SYMBOLIC_PBES_PREPROCESSING: &[PbesTransformation] = &[
     PbesTransformation::InstantiateGlobalVariables,
+    PbesTransformation::RemoveCounterExampleInformation,
     PbesTransformation::RenameShadowing,
     PbesTransformation::Normalise,
     PbesTransformation::Simplify,
@@ -81,6 +88,8 @@ pub enum AppliedPbesTransformation {
         /// The value that was chosen for every global variable.
         assignments: VecSubstitution,
     },
+    /// See [PbesTransformation::RemoveCounterExampleInformation].
+    RemoveCounterExampleInformation,
     /// See [PbesTransformation::RenameShadowing].
     RenameShadowing,
     /// See [PbesTransformation::Normalise].
@@ -103,6 +112,7 @@ impl AppliedPbesTransformation {
     pub fn kind(&self) -> PbesTransformation {
         match self {
             Self::InstantiateGlobalVariables { .. } => PbesTransformation::InstantiateGlobalVariables,
+            Self::RemoveCounterExampleInformation => PbesTransformation::RemoveCounterExampleInformation,
             Self::RenameShadowing => PbesTransformation::RenameShadowing,
             Self::Normalise => PbesTransformation::Normalise,
             Self::Simplify => PbesTransformation::Simplify,
@@ -149,6 +159,8 @@ impl TransformedPbes {
     /// - `rewriter` was built from the data specification of `pbes`.
     /// - The sort of every quantified variable is non-empty.
     /// - The solution of `pbes` does not depend on the values of its global variables.
+    /// - For [PbesTransformation::RemoveCounterExampleInformation], the precondition of
+    ///   [remove_counter_example_info].
     ///
     /// # Postconditions
     ///
@@ -207,6 +219,10 @@ impl TransformedPbes {
                 let mut generator = RepresentativeGenerator::new(&data_specification);
                 let assignments = instantiate_global_variables(&mut self.pbes, |sort| generator.representative(sort))?;
                 AppliedPbesTransformation::InstantiateGlobalVariables { assignments }
+            }
+            PbesTransformation::RemoveCounterExampleInformation => {
+                self.pbes = IndexedPbes::new(remove_counter_example_info(self.pbes.pbes(), None))?;
+                AppliedPbesTransformation::RemoveCounterExampleInformation
             }
             PbesTransformation::RenameShadowing => {
                 self.pbes = IndexedPbes::new(rename_shadowing_variables(self.pbes.pbes()))?;

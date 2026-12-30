@@ -61,7 +61,7 @@ pub fn explore_pbes_symbolic_game<B: LddBackend>(
 
     // The order of the variables determines the level that stores the equation.
     let level = symbolic.lps().position_of(0);
-    let info = symbolic.lps().inner().equation_info();
+    let explorer = symbolic.lps().inner();
     let equations = symbolic.interning().values(level);
 
     let game = SymbolicParityGame::from_block_index(
@@ -69,7 +69,7 @@ pub fn explore_pbes_symbolic_game<B: LddBackend>(
         &result.groups,
         result.states.clone(),
         level,
-        |value| info[equations[value as usize]],
+        |value| explorer.equation_info(equations[value as usize]),
         compute_strategy,
     )?;
 

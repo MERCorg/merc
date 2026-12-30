@@ -1,3 +1,4 @@
+use std::collections::HashMap;
 use std::fmt;
 use std::mem::ManuallyDrop;
 use std::ops::ControlFlow;
@@ -16,6 +17,8 @@ use merc_aterm::Term;
 use merc_aterm::TermIterator;
 use merc_aterm::Transmutable;
 use merc_aterm::storage::Marker;
+use merc_data::BinderType;
+use merc_data::DataAbstraction;
 use merc_data::DataExpression;
 use merc_data::DataExpressionRef;
 use merc_data::DataVariable;
@@ -34,9 +37,15 @@ use merc_utilities::BinaryChain;
 use merc_utilities::Boolean;
 use merc_utilities::BooleanChain;
 use merc_utilities::TermTraverse;
+use merc_utilities::optimized_and;
 use merc_utilities::optimized_disjunction;
+use merc_utilities::optimized_implies;
 use merc_utilities::optimized_not;
+use merc_utilities::optimized_or;
 use merc_utilities::unique_chain_operands;
+
+use crate::PbesFold;
+use crate::fold_pbes_expr;
 
 thread_local! {
     static PBES_SYMBOLS: PbesSymbols = PbesSymbols::new();
@@ -366,6 +375,30 @@ impl<'a> PbesExpressionRef<'a> {
             PbesKind::Data(data) => Some(data.protect()),
             _ => None,
         }
+    }
+
+    /// The data expression with the same value, in which the connectives and quantifiers of the PBES are
+    /// those of the data language, or `None` iff an instantiation occurs in this expression. The
+    /// `cache` can be shared between expressions.
+    pub fn to_data_expression(
+        &self,
+        cache: &mut HashMap<PbesExpression, Option<DataExpression>>,
+    ) -> Option<DataExpression> {
+        let quantifier = |binder: BinderType, variables: Vec<DataVariable>, body: Option<DataExpression>| {
+            Some(DataAbstraction::new(binder, &variables, body?).into())
+        };
+        fold_pbes_expr(self, cache, |_, node| match node {
+            PbesFold::True => Some(DataExpression::bool_literal(true)),
+            PbesFold::False => Some(DataExpression::bool_literal(false)),
+            PbesFold::Data(data) => Some(data.protect()),
+            PbesFold::Instantiation(_) => None,
+            PbesFold::Not(body) => Some(optimized_not(body?)),
+            PbesFold::And(lhs, rhs) => Some(optimized_and(lhs?, rhs?)),
+            PbesFold::Or(lhs, rhs) => Some(optimized_or(lhs?, rhs?)),
+            PbesFold::Imp(lhs, rhs) => Some(optimized_implies(lhs?, rhs?)),
+            PbesFold::Forall(variables, body) => quantifier(BinderType::Forall, variables.to_vec(), body),
+            PbesFold::Exists(variables, body) => quantifier(BinderType::Exists, variables.to_vec(), body),
+        })
     }
 
     /// Returns true iff `predicate` holds for some subexpression of `self`, including itself.

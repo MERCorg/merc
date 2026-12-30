@@ -1,55 +1,43 @@
 use std::collections::HashMap;
 use std::ops::ControlFlow;
+use std::ops::Range;
 use std::sync::Arc;
 
 use merc_aterm::ConcurrentTermSet;
 use merc_aterm::Term;
-use merc_data::BinderType;
-use merc_data::DataAbstraction;
 use merc_data::DataExpression;
-use merc_data::DataVariable;
 use merc_data::is_bool_literal;
 use merc_data::mark_occurrences;
+use merc_enumerate::EnumerationError;
 use merc_enumerate::EnumerationPlans;
-use merc_enumerate::Outcome;
 use merc_explore::LPS;
 use merc_explore::StateEffect;
 use merc_explore::Summand;
 use merc_rewriter::DataRewriterContext;
 use merc_rewriter::InnerDataRewriter;
 use merc_sabre::InnerRewriter;
-use merc_sabre::utilities::SliceSubstitution;
+use merc_sabre::utilities::Shadowed;
+use merc_sabre::utilities::VecSubstitution;
 use merc_utilities::MercError;
-use merc_utilities::optimized_and;
-use merc_utilities::optimized_implies;
-use merc_utilities::optimized_not;
-use merc_utilities::optimized_or;
 use merc_vpg::Player;
 use merc_vpg::Priority;
 
 use crate::FixpointSymbol;
-use crate::PbesExpression;
-use crate::PbesFold;
-use crate::SrfEquation;
+use crate::PropositionalVariableInstantiation;
 use crate::SrfPbes;
 use crate::SrfSummand;
 use crate::explore::compute_priorities;
-use crate::fold_pbes_expr;
-use crate::is_counter_example_name;
 
 /// Instantiates a PBES in standard recursive form into a parity game, as an [LPS] whose states are
 /// the instantiations and whose transitions are the dependencies between them. [LPS::state_info]
 /// gives the owner and the priority of a state: a conjunctive equation belongs to [Player::Odd], and
 /// a disjunctive one to [Player::Even].
 ///
-/// All states have the same shape `[equation, v₁, …, vₙ]`, where `v₁, …, vₙ` are the indices of the
-/// values of the parameters of *all* equations together. Parameters of different equations with the
-/// same name and sort share a position. So every summand has a [StateEffect::Positions], which
-/// symbolic exploration needs, whereas the states of a [PbesExplorer](crate::PbesExplorer) have
-/// different shapes.
-///
-/// The values of the parameters that the equation of a state does not have are irrelevant. They never
-/// influence the owner, the priority or the successors, see [SrfExplorer::new].
+/// Every state is `[equation, v₁, …, vₙ]`, where `v₁, …, vₙ` are the indices of the values of the
+/// parameters. The equations all have the same parameters, see
+/// [unify_parameters](crate::unify_parameters), so every summand has a [StateEffect::Positions].
+/// Symbolic exploration needs that. The states of a [PbesExplorer](crate::PbesExplorer), of which
+/// the equations can have different parameters, have different shapes.
 ///
 /// An instantiation without successors is won by the player that does not own it: it is an empty
 /// conjunction or disjunction.
@@ -59,22 +47,25 @@ use crate::is_counter_example_name;
 pub struct SrfExplorer<'a> {
     rewriter: &'a InnerDataRewriter,
     summands: Vec<SrfExplorerSummand<'a>>,
-    /// For every equation, the indices of its summands.
-    equation_summands: Vec<Vec<usize>>,
-    /// For every equation, its owner and priority.
-    equation_info: Vec<(Player, Priority)>,
-    /// The parameters of all equations. The one at index `i` has position `i + 1` in the states.
-    parameters: Vec<DataVariable>,
+    equations: Vec<Equation>,
     /// The values of the parameters, in normal form.
     values: Arc<ConcurrentTermSet>,
     initial_state: Vec<usize>,
 }
 
+/// What the explorer needs to know about an equation.
+struct Equation {
+    owner: Player,
+    priority: Priority,
+    /// The indices of its summands.
+    summands: Range<usize>,
+}
+
 /// The per-thread context of an [SrfExplorer].
 pub struct SrfContext {
     rewriter: DataRewriterContext,
-    /// For every summand, the image of its substitution, see [SrfExplorerSummand::variables].
-    images: Vec<Vec<DataExpression>>,
+    /// For every summand, its substitution with the current values, see [SrfExplorerSummand::sigma].
+    substitutions: Vec<VecSubstitution>,
     values: Arc<ConcurrentTermSet>,
     /// The buffer in which a successor is reported.
     next_state: Vec<usize>,
@@ -87,9 +78,9 @@ pub struct SrfExplorerSummand<'a> {
     equation: usize,
     target: usize,
     condition: DataExpression,
-    /// The domain of the substitution: the variables of the summand, followed by the parameters that
-    /// are read.
-    variables: Vec<DataVariable>,
+    /// The variables of the summand, followed by the parameters that are read, with placeholders for
+    /// their values.
+    sigma: VecSubstitution,
     num_summation_variables: usize,
     /// The equation, followed by the positions of the parameters that are read.
     read_positions: Vec<usize>,
@@ -97,54 +88,12 @@ pub struct SrfExplorerSummand<'a> {
     write_positions: Vec<usize>,
     /// The positions of the parameters that can change, with their new values.
     writes: Vec<(usize, DataExpression)>,
-    /// The positions of the parameters that get the irrelevant value.
-    resets: Vec<usize>,
     rewriter: &'a InnerDataRewriter,
 }
-
-/// What an instantiation needs to know about the equation of its propositional variable.
-struct EquationSignature {
-    index: usize,
-    /// The positions of its parameters in the states, or `None` for a parameter that is not stored.
-    positions: Vec<Option<usize>>,
-}
-
-impl EquationSignature {
-    /// Whether `argument` is the parameter that is stored at `position`, where `parameters` are those
-    /// of this equation. Writing it to that position of one of its states changes nothing.
-    fn is_stored_at(&self, position: usize, parameters: &[DataVariable], argument: &DataExpression) -> bool {
-        self.positions
-            .iter()
-            .zip(parameters)
-            .any(|(own, parameter)| *own == Some(position) && DataExpression::from(parameter.clone()) == *argument)
-    }
-}
-
-/// The signatures of the equations of a PBES, by the names of their propositional variables.
-struct EquationSignatures(HashMap<String, EquationSignature>);
-
-impl EquationSignatures {
-    /// The signature of the equation for `name`, or an error if there is none.
-    fn get(&self, name: &str) -> Result<&EquationSignature, MercError> {
-        self.0
-            .get(name)
-            .ok_or_else(|| format!("The propositional variable {name} has no equation").into())
-    }
-}
-
-/// The index of the value of the parameters that have an irrelevant value. This value is never read.
-const IRRELEVANT: usize = 0;
 
 impl<'a> SrfExplorer<'a> {
     /// Creates the explorer for `pbes`. The `rewriter` evaluates the data expressions, also during the
     /// exploration.
-    ///
-    /// A summand leaves the parameters that its target equation does not have unchanged, or gives them
-    /// a fixed value if `reset` is true. That gives fewer states, since the instantiations that only
-    /// differ in irrelevant values are then equal, but every summand writes more parameters.
-    ///
-    /// The parameters of a counter-example equation are not stored when its right-hand side does not
-    /// use them, as these only serve to label the counter-example.
     ///
     /// # Preconditions
     ///
@@ -156,245 +105,142 @@ impl<'a> SrfExplorer<'a> {
     ///
     /// # Errors
     ///
-    /// Fails when `pbes` has global variables, or when a condition contains a propositional variable,
-    /// which only [pbes_to_pre_srf](crate::pbes_to_pre_srf) produces.
-    pub fn new(pbes: &SrfPbes, rewriter: &'a InnerDataRewriter, reset: bool) -> Result<Self, MercError> {
+    /// Fails when:
+    ///
+    /// - the equations do not all have the same parameters, which
+    ///   [unify_parameters](crate::unify_parameters) establishes;
+    /// - `pbes` has global variables;
+    /// - a condition contains a propositional variable, which only
+    ///   [pbes_to_pre_srf](crate::pbes_to_pre_srf) produces.
+    pub fn new(pbes: &SrfPbes, rewriter: &'a InnerDataRewriter) -> Result<Self, MercError> {
         if let Some(variable) = pbes.global_variables().first() {
             return Err(format!("The global variable {variable} must be instantiated before the exploration").into());
         }
+        let parameters = pbes.true_equation().variable().parameters().to_vec();
+        if let Some(equation) = pbes
+            .equations()
+            .find(|equation| equation.variable().parameters().to_vec() != parameters)
+        {
+            return Err(format!(
+                "The parameters of {} are not those of the other equations, so these must be unified first",
+                equation.variable().name()
+            )
+            .into());
+        }
+        let indices: HashMap<String, usize> = pbes
+            .equations()
+            .enumerate()
+            .map(|(index, equation)| (equation.variable().name().value().to_string(), index))
+            .collect();
+        let index_of = |variable: &PropositionalVariableInstantiation| -> Result<usize, MercError> {
+            let name = variable.name();
+            let index = indices.get(name.value());
+            Ok(*index.ok_or_else(|| format!("The propositional variable {name} has no equation"))?)
+        };
 
-        let equations: Vec<&SrfEquation> = pbes.equations().collect();
-        let symbols: Vec<FixpointSymbol> = equations.iter().map(|equation| equation.symbol()).collect();
-        let equation_info = equations
-            .iter()
-            .zip(compute_priorities(&symbols))
-            .map(|(equation, priority)| {
-                let player = if equation.is_conjunctive() {
+        let symbols: Vec<FixpointSymbol> = pbes.equations().map(|equation| equation.symbol()).collect();
+        let plans = EnumerationPlans::build(pbes.data_specification());
+        let mut cache = HashMap::new();
+        let mut prepare = |index: usize, source: usize, summand: &SrfSummand| -> Result<_, MercError> {
+            debug_assert!(
+                summand
+                    .parameters()
+                    .iter()
+                    .all(|variable| !parameters.contains(variable)),
+                "a variable of a summand shadows a parameter"
+            );
+            let condition = summand
+                .condition()
+                .copy()
+                .to_data_expression(&mut cache)
+                .ok_or_else(|| {
+                    let condition = summand.condition();
+                    format!("The condition {condition} of a summand contains a propositional variable")
+                })?;
+            let target = index_of(summand.variable())?;
+
+            // An argument `d` for the parameter `d` leaves it unchanged.
+            let writes: Vec<(usize, DataExpression)> = (1..)
+                .zip(summand.variable().arguments().iter())
+                .filter(|(position, argument)| *argument != parameters[position - 1].clone().into())
+                .collect();
+            let mut write_positions: Vec<usize> = writes.iter().map(|(position, _)| *position).collect();
+            if source != target {
+                write_positions.insert(0, 0);
+            }
+
+            let mut occurs = vec![false; parameters.len()];
+            mark_occurrences(&condition, &parameters, &mut occurs);
+            for (_, value) in &writes {
+                mark_occurrences(value, &parameters, &mut occurs);
+            }
+
+            let mut variables = summand.parameters().to_vec();
+            plans.order_for_enumeration(&mut variables);
+            let num_summation_variables = variables.len();
+            let mut read_positions = vec![0];
+            for (index, parameter) in parameters.iter().enumerate().filter(|(index, _)| occurs[*index]) {
+                read_positions.push(index + 1);
+                variables.push(parameter.clone());
+            }
+
+            let placeholder = DataExpression::bool_literal(false);
+            Ok(SrfExplorerSummand {
+                index,
+                equation: source,
+                target,
+                condition,
+                sigma: variables
+                    .into_iter()
+                    .map(|variable| (variable, placeholder.clone()))
+                    .collect(),
+                num_summation_variables,
+                read_positions,
+                write_positions,
+                writes,
+                rewriter,
+            })
+        };
+
+        let mut summands = Vec::new();
+        let mut equations = Vec::with_capacity(symbols.len());
+        for (source, (equation, priority)) in pbes.equations().zip(compute_priorities(&symbols)).enumerate() {
+            let first = summands.len();
+            for summand in equation.summands() {
+                summands.push(prepare(summands.len(), source, summand)?);
+            }
+            equations.push(Equation {
+                owner: if equation.is_conjunctive() {
                     Player::Odd
                 } else {
                     Player::Even
-                };
-                (player, Priority::new(priority))
-            })
-            .collect();
-
-        let mut cache = HashMap::new();
-        let conditions: Vec<Vec<DataExpression>> = equations
-            .iter()
-            .map(|equation| {
-                let summands = equation.summands().iter();
-                summands
-                    .map(|summand| data_condition(summand.condition(), &mut cache))
-                    .collect()
-            })
-            .collect::<Result<_, MercError>>()?;
-
-        let mut parameters = Vec::new();
-        let mut positions = HashMap::new();
-        let mut signatures = HashMap::new();
-        for (index, (equation, conditions)) in equations.iter().zip(&conditions).enumerate() {
-            let name = equation.variable().name().value().to_string();
-            let own = equation.variable().parameters().to_vec();
-            let is_stored = !is_counter_example_name(&name) || uses_parameters(equation, conditions, &own);
-            let positions = own
-                .into_iter()
-                .map(|parameter| {
-                    is_stored.then(|| {
-                        *positions.entry(parameter.clone()).or_insert_with(|| {
-                            parameters.push(parameter);
-                            parameters.len()
-                        })
-                    })
-                })
-                .collect();
-            signatures.insert(name, EquationSignature { index, positions });
-        }
-        let signatures = EquationSignatures(signatures);
-
-        let plans = EnumerationPlans::build(pbes.data_specification());
-        let mut summands = Vec::new();
-        let mut equation_summands = Vec::with_capacity(equations.len());
-        for (equation, conditions) in equations.iter().zip(conditions) {
-            let source = signatures.get(equation.variable().name().value())?;
-            let first = summands.len();
-            for (summand, condition) in equation.summands().iter().zip(conditions) {
-                let target = signatures.get(summand.variable().name().value())?;
-                summands.push(SrfExplorerSummand::new(
-                    summands.len(),
-                    summand,
-                    condition,
-                    (source, &equation.variable().parameters().to_vec()),
-                    target,
-                    if reset { parameters.len() } else { 0 },
-                    &plans,
-                    rewriter,
-                ));
-            }
-            equation_summands.push((first..summands.len()).collect());
+                },
+                priority: Priority::new(priority),
+                summands: first..summands.len(),
+            });
         }
 
-        // The first value is the one at [IRRELEVANT]. It does not matter that it can have another sort
-        // than a parameter, since it is never read.
         let values = Arc::new(ConcurrentTermSet::new());
-        let irrelevant = values.insert(&DataExpression::bool_literal(false));
-        debug_assert_eq!(irrelevant, IRRELEVANT, "the irrelevant value is the first one");
-
-        let initial = signatures.get(pbes.initial_state().name().value())?;
-        let mut initial_state = vec![IRRELEVANT; parameters.len() + 1];
-        initial_state[0] = initial.index;
+        let mut initial_state = vec![index_of(pbes.initial_state())?];
         let mut context = rewriter.create_context();
-        for (position, argument) in initial.positions.iter().zip(pbes.initial_state().arguments().iter()) {
-            if let Some(position) = position {
-                initial_state[*position] = values.insert(&rewriter.rewrite(&mut context, &argument));
-            }
+        for argument in pbes.initial_state().arguments().iter() {
+            initial_state.push(values.insert(&rewriter.rewrite(&mut context, &argument)));
         }
 
         Ok(SrfExplorer {
             rewriter,
             summands,
-            equation_summands,
-            equation_info,
-            parameters,
+            equations,
             values,
             initial_state,
         })
     }
 
-    /// The owner and priority of the states of every equation, by the index of the equation, which is
-    /// the first value of a state.
-    pub fn equation_info(&self) -> &[(Player, Priority)] {
-        &self.equation_info
-    }
-
-    /// The parameters of all equations together. The value of the one at index `i` is at position
-    /// `i + 1` of a state.
-    pub fn parameters(&self) -> &[DataVariable] {
-        &self.parameters
-    }
-}
-
-/// Whether one of the `parameters` of `equation` occurs in its right-hand side, where `conditions` are
-/// the conditions of its summands.
-fn uses_parameters(equation: &SrfEquation, conditions: &[DataExpression], parameters: &[DataVariable]) -> bool {
-    let mut occurs = vec![false; parameters.len()];
-    for condition in conditions {
-        mark_occurrences(condition, parameters, &mut occurs);
-    }
-    for summand in equation.summands() {
-        for argument in summand.variable().arguments().iter() {
-            mark_occurrences(&argument, parameters, &mut occurs);
-        }
-    }
-    occurs.contains(&true)
-}
-
-/// The condition of a summand as a data expression, in which the connectives and quantifiers of the
-/// PBES are those of the data language. The `cache` can be shared between conditions.
-///
-/// Fails when an instantiation occurs in `condition`.
-fn data_condition(
-    condition: &PbesExpression,
-    cache: &mut HashMap<PbesExpression, Option<DataExpression>>,
-) -> Result<DataExpression, MercError> {
-    let quantifier = |binder: BinderType, variables: Vec<DataVariable>, body: Option<DataExpression>| {
-        Some(DataAbstraction::new(binder, &variables, body?).into())
-    };
-    let result = fold_pbes_expr(&condition.copy(), cache, |_, node| match node {
-        PbesFold::True => Some(DataExpression::bool_literal(true)),
-        PbesFold::False => Some(DataExpression::bool_literal(false)),
-        PbesFold::Data(data) => Some(data.protect()),
-        PbesFold::Instantiation(_) => None,
-        PbesFold::Not(body) => Some(optimized_not(body?)),
-        PbesFold::And(lhs, rhs) => Some(optimized_and(lhs?, rhs?)),
-        PbesFold::Or(lhs, rhs) => Some(optimized_or(lhs?, rhs?)),
-        PbesFold::Imp(lhs, rhs) => Some(optimized_implies(lhs?, rhs?)),
-        PbesFold::Forall(variables, body) => quantifier(BinderType::Forall, variables.to_vec(), body),
-        PbesFold::Exists(variables, body) => quantifier(BinderType::Exists, variables.to_vec(), body),
-    });
-    result.ok_or_else(|| format!("The condition {condition} of a summand contains a propositional variable").into())
-}
-
-impl<'a> SrfExplorerSummand<'a> {
-    /// Prepares `summand`, whose condition as a data expression is `condition`. The `source` is its
-    /// equation with the parameters of that. The first `num_resets` parameters of the states are
-    /// reset when `target` does not have them.
-    #[expect(clippy::too_many_arguments, reason = "only called by the explorer, which has these")]
-    fn new(
-        index: usize,
-        summand: &SrfSummand,
-        condition: DataExpression,
-        (source, parameters): (&EquationSignature, &[DataVariable]),
-        target: &EquationSignature,
-        num_resets: usize,
-        plans: &EnumerationPlans,
-        rewriter: &'a InnerDataRewriter,
-    ) -> Self {
-        debug_assert!(
-            summand
-                .parameters()
-                .iter()
-                .all(|variable| !parameters.contains(variable)),
-            "a variable of a summand shadows a parameter"
-        );
-
-        let writes: Vec<(usize, DataExpression)> = target
-            .positions
-            .iter()
-            .zip(summand.variable().arguments().iter())
-            .filter_map(|(position, argument)| Some(((*position)?, argument)))
-            .filter(|(position, argument)| !source.is_stored_at(*position, parameters, argument))
-            .collect();
-        let resets: Vec<usize> = (1..=num_resets)
-            .filter(|position| !target.positions.contains(&Some(*position)))
-            .collect();
-
-        let mut occurs = vec![false; parameters.len()];
-        mark_occurrences(&condition, parameters, &mut occurs);
-        for (_, value) in &writes {
-            mark_occurrences(value, parameters, &mut occurs);
-        }
-        let mut read: Vec<(usize, DataVariable)> = source
-            .positions
-            .iter()
-            .zip(parameters)
-            .zip(occurs)
-            .filter(|(_, occurs)| *occurs)
-            .map(|((position, parameter), _)| {
-                let position = position.expect("a parameter that is used is stored");
-                (position, parameter.clone())
-            })
-            .collect();
-        read.sort_by_key(|(position, _)| *position);
-
-        let mut write_positions: Vec<usize> = writes.iter().map(|(position, _)| *position).collect();
-        write_positions.extend(&resets);
-        if source.index != target.index {
-            write_positions.push(0);
-        }
-        write_positions.sort();
-
-        let mut variables = summand.parameters().to_vec();
-        plans.order_for_enumeration(&mut variables);
-        let num_summation_variables = variables.len();
-        let mut read_positions = vec![0];
-        for (position, parameter) in read {
-            read_positions.push(position);
-            variables.push(parameter);
-        }
-
-        SrfExplorerSummand {
-            index,
-            equation: source.index,
-            target: target.index,
-            condition,
-            variables,
-            num_summation_variables,
-            read_positions,
-            write_positions,
-            writes,
-            resets,
-            rewriter,
-        }
+    /// The owner and the priority of the states of the equation with the given index, which is the first
+    /// value of these states.
+    pub fn equation_info(&self, equation: usize) -> (Player, Priority) {
+        let equation = &self.equations[equation];
+        (equation.owner, equation.priority)
     }
 }
 
@@ -415,25 +261,20 @@ impl<'a> LPS for SrfExplorer<'a> {
     }
 
     fn create_context(&self) -> SrfContext {
-        let placeholder = DataExpression::bool_literal(false);
         SrfContext {
             rewriter: self.rewriter.create_context(),
-            images: self
-                .summands
-                .iter()
-                .map(|summand| vec![placeholder.clone(); summand.variables.len()])
-                .collect(),
+            substitutions: self.summands.iter().map(|summand| summand.sigma.clone()).collect(),
             values: self.values.clone(),
             next_state: Vec::new(),
         }
     }
 
     fn prepare<'b>(&'b self, _context: &mut SrfContext, state: &'b [usize]) -> impl Iterator<Item = usize> + 'b {
-        self.equation_summands[state[0]].iter().copied()
+        self.equations[state[0]].summands.clone()
     }
 
     fn state_info(&self, state: &[usize], _context: &SrfContext) -> (Player, Priority) {
-        self.equation_info[state[0]]
+        self.equation_info(state[0])
     }
 }
 
@@ -457,16 +298,17 @@ impl Summand for SrfExplorerSummand<'_> {
         debug_assert_eq!(state[0], self.equation, "the state belongs to another equation");
         let SrfContext {
             rewriter: rewriter_context,
-            images,
+            substitutions,
             values,
             next_state,
         } = context;
-        let image = &mut images[self.index];
+        let sigma = &mut substitutions[self.index];
+        let summation_variables = &self.sigma.variables()[..self.num_summation_variables];
 
         {
             let values = values.read();
             // The first position is the equation, which is not a variable.
-            for (value, &position) in image[self.num_summation_variables..]
+            for (value, &position) in sigma.values_mut()[self.num_summation_variables..]
                 .iter_mut()
                 .zip(&self.read_positions[1..])
             {
@@ -481,10 +323,7 @@ impl Summand for SrfExplorerSummand<'_> {
         let condition = self.rewriter.rewrite_with(
             rewriter_context,
             &self.condition,
-            &SliceSubstitution::new(
-                &self.variables[self.num_summation_variables..],
-                &image[self.num_summation_variables..],
-            ),
+            &Shadowed::new(&*sigma, summation_variables),
         );
         if is_bool_literal(&condition, false) {
             return Ok(());
@@ -493,60 +332,52 @@ impl Summand for SrfExplorerSummand<'_> {
         next_state.clear();
         next_state.extend_from_slice(state);
         next_state[0] = self.target;
-        for &position in &self.resets {
-            next_state[position] = IRRELEVANT;
-        }
 
-        if self.num_summation_variables == 0 {
+        if summation_variables.is_empty() {
             if !is_bool_literal(&condition, true) {
-                return Err(undecided_condition(&condition));
+                return Err(enumeration_error(&EnumerationError::Undecided(condition)));
             }
-            self.write(rewriter_context, image, values, next_state);
+            self.write(rewriter_context, sigma, values, next_state);
             return report(&(), next_state);
         }
 
         let outcome = self.rewriter.enumerate_normalized(
             rewriter_context,
-            &self.variables[..self.num_summation_variables],
+            summation_variables,
             condition,
             |context, solution| {
-                image[..self.num_summation_variables].clone_from_slice(solution.values());
-                self.write(context, image, values, next_state);
+                sigma.values_mut()[..self.num_summation_variables].clone_from_slice(solution.values());
+                self.write(context, sigma, values, next_state);
                 match report(&(), next_state) {
                     Ok(()) => ControlFlow::Continue(()),
                     Err(error) => ControlFlow::Break(error),
                 }
             },
         );
-        match outcome {
-            Outcome::Exhausted => Ok(()),
-            Outcome::Stopped(error) => Err(error),
-            Outcome::LimitReached => Err("The enumeration of the variables of a summand hit a limit".into()),
-            Outcome::Undecided(condition) => Err(undecided_condition(&condition)),
-            Outcome::NotEnumerable(variable, reason) => {
-                Err(format!("Cannot enumerate the values of {variable}: {reason:?}").into())
-            }
+        match outcome.into_result() {
+            Ok(None) => Ok(()),
+            Ok(Some(error)) => Err(error),
+            Err(error) => Err(enumeration_error(&error)),
         }
     }
 }
 
 impl SrfExplorerSummand<'_> {
-    /// Writes the new values of the parameters under the substitution by `image` to `next_state`.
+    /// Writes the new values of the parameters under `sigma` to `next_state`.
     fn write(
         &self,
         context: &mut DataRewriterContext,
-        image: &[DataExpression],
+        sigma: &VecSubstitution,
         values: &ConcurrentTermSet,
         next_state: &mut [usize],
     ) {
-        let sigma = SliceSubstitution::new(&self.variables, image);
         for (position, value) in &self.writes {
-            next_state[*position] = values.insert(&self.rewriter.rewrite_with(context, value, &sigma));
+            next_state[*position] = values.insert(&self.rewriter.rewrite_with(context, value, sigma));
         }
     }
 }
 
-/// The error for a closed condition that did not rewrite to a Boolean.
-fn undecided_condition(condition: &DataExpression) -> MercError {
-    format!("The condition of a summand rewrites to {condition}, which is not true or false").into()
+/// The error when not all solutions of the condition of a summand are known.
+fn enumeration_error(error: &EnumerationError) -> MercError {
+    format!("Failed to enumerate the solutions of a summand: {error}").into()
 }

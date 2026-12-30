@@ -29,7 +29,24 @@ use crate::transformations::simplify::replace_instantiations;
 /// The simplification folds the constants `true` and `false`. It neither removes quantified
 /// variables that do not occur in the body nor merges two data operands into a single data
 /// expression; neither changes whether a subexpression simplifies to a constant.
+///
+/// # Preconditions
+///
+/// The right-hand side of every equation with a counter-example name is its solution, see
+/// [CounterExampleKind::solution]. This is only checked in debug builds.
+///
+/// # Postconditions
+///
+/// Every equation that remains has the same solution as in `pbes`.
 pub fn remove_counter_example_info(pbes: &Pbes, keep: Option<CounterExampleKind>) -> Pbes {
+    debug_assert!(
+        pbes.equations.iter().all(
+            |equation| CounterExampleKind::from_name(equation.variable.name().value())
+                .is_none_or(|kind| equation.formula == kind.solution())
+        ),
+        "the solution of a counter-example equation is not the one of its kind"
+    );
+
     let mut cache = HashMap::new();
     let equations = pbes
         .equations
