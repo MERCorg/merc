@@ -12,7 +12,6 @@ use merc_pbes::Pbes;
 use merc_pbes::PbesExpression;
 use merc_pbes::PbesGame;
 use merc_pbes::PbesTransformation;
-use merc_pbes::PbesVertexLabel;
 use merc_pbes::PropositionalVariable;
 use merc_pbes::PropositionalVariableInstantiation;
 use merc_pbes::RhsTransform;
@@ -86,10 +85,7 @@ fn instantiations(game: &PbesGame) -> Vec<String> {
     let mut result: Vec<String> = game
         .vertex_labels()
         .iter()
-        .filter_map(|label| match label {
-            PbesVertexLabel::Instantiation(instantiation) => Some(instantiation.to_string()),
-            _ => None,
-        })
+        .filter_map(|label| Some(label.instantiation()?.to_string()))
         .collect();
     result.sort();
     result
@@ -589,15 +585,10 @@ fn describe(game: &PbesGame) -> (Vec<String>, String, usize, usize) {
     let mut result: Vec<String> = game
         .iter_vertices()
         .filter_map(|vertex| {
-            let PbesVertexLabel::Instantiation(instantiation) = &labels[*vertex] else {
-                return None;
-            };
+            let instantiation = labels[*vertex].instantiation()?;
             let mut successors: Vec<String> = game
                 .outgoing_edges(vertex)
-                .map(|edge| match &labels[*edge.to()] {
-                    PbesVertexLabel::Instantiation(instantiation) => instantiation.to_string(),
-                    other => format!("{other:?}"),
-                })
+                .map(|edge| format!("{:?}", labels[*edge.to()]))
                 .collect();
             successors.sort();
             let is_true = solution[Player::Even.to_index()][*vertex];

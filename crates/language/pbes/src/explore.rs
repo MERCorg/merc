@@ -1,6 +1,7 @@
 use std::cell::Cell;
 use std::collections::HashMap;
 use std::collections::HashSet;
+use std::fmt;
 use std::iter;
 use std::ops::ControlFlow;
 use std::slice;
@@ -8,10 +9,9 @@ use std::sync::Arc;
 
 use ahash::AHashSet;
 use log::info;
-use merc_aterm::ATermRef;
+use merc_aterm::ATermSend;
 use merc_aterm::ATermString;
 use merc_aterm::ConcurrentTermSet;
-use merc_aterm::ProtectedSend;
 use merc_aterm::Term;
 use merc_data::DataExpression;
 use merc_data::DataVariable;
@@ -62,10 +62,12 @@ use crate::split_and;
 use crate::split_or;
 
 /// What a vertex of a parity game explored from a PBES stands for.
-#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+#[derive(Clone, PartialEq, Eq, Hash)]
 pub enum PbesVertexLabel {
-    /// A propositional variable instantiation `X(e)`, i.e. one BES equation.
-    Instantiation(PropositionalVariableInstantiation),
+    /// A propositional variable instantiation `X(e)`, i.e. one BES equation, see
+    /// [PbesVertexLabel::instantiation]. A label can be made on another thread than the one that
+    /// builds the game.
+    Instantiation(ATermSend),
 
     /// A nested and/or subformula that needs a vertex of its own, because a
     /// vertex has a single owner.
@@ -73,6 +75,32 @@ pub enum PbesVertexLabel {
 
     /// The `true` or `false` sink.
     Sink(bool),
+}
+
+impl PbesVertexLabel {
+    /// The instantiation that this vertex stands for, if any.
+    pub fn instantiation(&self) -> Option<PropositionalVariableInstantiation> {
+        match self {
+            PbesVertexLabel::Instantiation(term) => Some(term.protect().into()),
+            PbesVertexLabel::Subformula | PbesVertexLabel::Sink(_) => None,
+        }
+    }
+}
+
+impl fmt::Debug for PbesVertexLabel {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            PbesVertexLabel::Instantiation(term) => {
+                write!(
+                    f,
+                    "Instantiation({})",
+                    PropositionalVariableInstantiation::from(term.protect())
+                )
+            }
+            PbesVertexLabel::Subformula => write!(f, "Subformula"),
+            PbesVertexLabel::Sink(value) => write!(f, "Sink({value})"),
+        }
+    }
 }
 
 /// A parity game explored from a PBES, with a [PbesVertexLabel] for every vertex.
@@ -98,7 +126,7 @@ impl PbesVertex {
         PbesVertex {
             owner: owner(psi),
             priority,
-            label: PbesVertexLabel::Instantiation(instantiation),
+            label: PbesVertexLabel::Instantiation(ATermSend::from(instantiation.into())),
         }
     }
 
@@ -883,72 +911,8 @@ pub fn explore_pbes(
 /// The part of a parity game that one thread explores.
 #[derive(Default)]
 struct Partition {
-    vertices: Vec<PartitionVertex>,
-    /// The instantiations of the vertices with [PartitionLabel::Instantiation], in the same order. A
-    /// [PbesVertexLabel] cannot be sent to the thread that builds the game.
-    instantiations: ProtectedSend<Vec<ATermRef<'static>>>,
+    vertices: Vec<(VertexIndex, PbesVertex)>,
     edges: Vec<(VertexIndex, VertexIndex)>,
-}
-
-/// A [PbesVertex] with its index, without the instantiation.
-struct PartitionVertex {
-    index: VertexIndex,
-    owner: Player,
-    priority: Priority,
-    label: PartitionLabel,
-}
-
-/// The kinds of [PbesVertexLabel].
-enum PartitionLabel {
-    Instantiation,
-    Subformula,
-    Sink(bool),
-}
-
-impl Partition {
-    fn add_vertex(&mut self, index: VertexIndex, vertex: &PbesVertex) {
-        let label = match &vertex.label {
-            PbesVertexLabel::Instantiation(instantiation) => {
-                self.instantiations.write(|terms| terms.push(instantiation.get()));
-                PartitionLabel::Instantiation
-            }
-            PbesVertexLabel::Subformula => PartitionLabel::Subformula,
-            PbesVertexLabel::Sink(value) => PartitionLabel::Sink(*value),
-        };
-        self.vertices.push(PartitionVertex {
-            index,
-            owner: vertex.owner,
-            priority: vertex.priority,
-            label,
-        });
-    }
-
-    /// Adds the vertices and edges to `builder`.
-    fn add_to(self, builder: &mut GameBuilder) {
-        let terms = self.instantiations.read();
-        let mut instantiations = terms.iter();
-        for vertex in self.vertices {
-            let label = match vertex.label {
-                PartitionLabel::Instantiation => {
-                    let term = instantiations.next().expect("there is a term for every instantiation");
-                    PbesVertexLabel::Instantiation(term.protect().into())
-                }
-                PartitionLabel::Subformula => PbesVertexLabel::Subformula,
-                PartitionLabel::Sink(value) => PbesVertexLabel::Sink(value),
-            };
-            builder.add_vertex(
-                vertex.index,
-                PbesVertex {
-                    owner: vertex.owner,
-                    priority: vertex.priority,
-                    label,
-                },
-            );
-        }
-        for (from, to) in self.edges {
-            builder.game.add_edge(from, to);
-        }
-    }
 }
 
 /// As [explore_pbes], with `threads` worker threads, which are pinned to the processor cores when
@@ -980,7 +944,9 @@ pub fn explore_pbes_parallel(
                 Partition::default,
                 |partition: &mut Partition, state, vertex| {
                     vertices.increment();
-                    partition.add_vertex(VertexIndex::new(state.value()), vertex);
+                    partition
+                        .vertices
+                        .push((VertexIndex::new(state.value()), vertex.clone()));
                     Ok(())
                 },
                 |partition: &mut Partition, from, _label, to| {
@@ -1000,7 +966,12 @@ pub fn explore_pbes_parallel(
 
     let mut builder = GameBuilder::new();
     for partition in partitions {
-        partition.add_to(&mut builder);
+        for (index, vertex) in partition.vertices {
+            builder.add_vertex(index, vertex);
+        }
+        for (from, to) in partition.edges {
+            builder.game.add_edge(from, to);
+        }
     }
     Ok(builder.finish())
 }
