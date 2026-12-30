@@ -9,6 +9,7 @@ mod simplify;
 mod srf;
 mod srf_pbes;
 mod transformed_pbes;
+mod unify_parameters;
 
 pub use counter_example::pre_srf_to_srf;
 pub use counter_example::remove_counter_example_info;
@@ -33,3 +34,4 @@ pub use transformed_pbes::EXPLICIT_PBES_PREPROCESSING;
 pub use transformed_pbes::PbesTransformation;
 pub use transformed_pbes::SYMBOLIC_PBES_PREPROCESSING;
 pub use transformed_pbes::TransformedPbes;
+pub use unify_parameters::unify_parameters;

@@ -87,6 +87,7 @@ pub use transformations::replace_instantiations;
 pub use transformations::simplify;
 pub use transformations::simplify_pbes;
 pub use transformations::simplify_srf_pbes;
+pub use transformations::unify_parameters;
 pub use visitor::PbesFold;
 pub use visitor::fold_pbes_expr;
 pub use visitor::fold_pbes_expr_in_context;

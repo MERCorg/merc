@@ -25,6 +25,7 @@ use merc_pbes::explore_pbes_symbolic_game;
 use merc_pbes::pbes_to_srf;
 use merc_pbes::quantifiers_inside;
 use merc_pbes::read_pbes;
+use merc_pbes::unify_parameters;
 use merc_pbes::write_pbes;
 use merc_rewriter::InnerDataRewriter;
 use merc_rewriter::RewriterKind;
@@ -118,15 +119,20 @@ fn test_example() {
 
 /// The winner of the initial vertex of the symbolic game of `pbes`, and its number of vertices.
 fn solve_symbolic(pbes: &Pbes, reset: bool) -> (Player, String) {
+    solve_symbolic_with(pbes, SYMBOLIC_PBES_PREPROCESSING, reset)
+}
+
+/// As [solve_symbolic], after the given `transformations`.
+fn solve_symbolic_with(pbes: &Pbes, transformations: &[PbesTransformation], reset: bool) -> (Player, String) {
     let rewriter = rewriter(pbes);
-    let pbes = TransformedPbes::new(pbes, &rewriter, SYMBOLIC_PBES_PREPROCESSING)
+    let pbes = TransformedPbes::new(pbes, &rewriter, transformations)
         .unwrap()
         .to_pbes();
-    let srf = pbes_to_srf(&pbes, true).unwrap();
+    let srf = unify_parameters(&pbes_to_srf(&pbes, true).unwrap(), reset).unwrap();
     let storage = oxidd::ldd::new_manager(1 << 16, 1 << 14, 1);
     let result = explore_pbes_symbolic_game(
         &storage,
-        SrfExplorer::new(&srf, &rewriter, reset).unwrap(),
+        SrfExplorer::new(&srf, &rewriter).unwrap(),
         &SymbolicLpsOptions::default(),
         &ReachabilityOptions::default(),
         false,
@@ -173,6 +179,60 @@ fn test_symbolic_reset_of_irrelevant_parameters() {
     // X(1), X(2) and X(3), each with a Y of its own, or a shared one.
     assert_eq!(solve_symbolic(&pbes, false), (Player::Even, "6".to_string()));
     assert_eq!(solve_symbolic(&pbes, true), (Player::Even, "4".to_string()));
+}
+
+/// The explorer of an SRF PBES needs the same parameters for all equations.
+#[test]
+#[cfg_attr(miri, ignore)] // Rewriting is too slow under miri
+fn test_symbolic_exploration_requires_unified_parameters() {
+    let pbes = pbes("pbes nu X(n: Nat) = Y; nu Y = Y; init X(1);");
+    let srf = pbes_to_srf(&pbes, true).unwrap();
+    let rewriter = rewriter(&pbes);
+    let error = SrfExplorer::new(&srf, &rewriter).err().expect("Y has no parameters");
+    assert!(error.to_string().contains("unified"), "{error}");
+}
+
+/// The counter-example variables are explored like all others, unless the preprocessing removes
+/// them. The solution is the same.
+#[test]
+#[cfg_attr(miri, ignore)] // oxidd does not work with miri.
+fn test_counter_example_information_is_removed() {
+    let pbes = pbes(
+        "
+        pbes nu X(s: Nat) = val(s < 3) && (X((s + 1) mod 3) || Zneg_0_(s, s + 1)) && Zpos_0_(s, s + 1);
+             nu Zpos_0_(s, s1: Nat) = true;
+             mu Zneg_0_(s, s1: Nat) = false;
+        init X(0);
+        ",
+    );
+    let has_counter_example = |game: &PbesGame| {
+        instantiations(game)
+            .iter()
+            .any(|instantiation| instantiation.starts_with('Z'))
+    };
+
+    let full = explore_with(&pbes, false).unwrap();
+    assert!(has_counter_example(&full));
+    assert_eq!(solve(&full), Player::Even);
+
+    let core = explore_with(&pbes, true).unwrap();
+    assert!(!has_counter_example(&core));
+    assert_eq!(solve(&core), Player::Even);
+
+    for reset in [false, true] {
+        let (winner, count) = solve_symbolic(&pbes, reset);
+        assert_eq!(winner, Player::Even);
+        let without = |transformation: &&PbesTransformation| {
+            **transformation != PbesTransformation::RemoveCounterExampleInformation
+        };
+        let transformations: Vec<_> = SYMBOLIC_PBES_PREPROCESSING.iter().filter(without).copied().collect();
+        let (full_winner, full_count) = solve_symbolic_with(&pbes, &transformations, reset);
+        assert_eq!(full_winner, Player::Even);
+        assert!(
+            count.parse::<usize>().unwrap() < full_count.parse::<usize>().unwrap(),
+            "{count} vertices, and {full_count} with counter-example information"
+        );
+    }
 }
 
 /// `m` does not occur, so the explorer removes it instead of enumerating all of `Nat`. The guard has

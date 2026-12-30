@@ -22,6 +22,7 @@ use merc_pbes::explore_pbes_symbolic;
 use merc_pbes::explore_pbes_symbolic_game;
 use merc_pbes::pbes_to_srf;
 use merc_pbes::read_pbes;
+use merc_pbes::unify_parameters;
 use merc_rewriter::InnerDataRewriter;
 use merc_rewriter::RewriterKind;
 use merc_symbolic::BddBackend;
@@ -192,12 +193,12 @@ struct ExploreSymbolicArgs {
     #[arg(long)]
     cached: bool,
 
-    /// Give the parameters that an equation does not have a fixed value, instead of leaving them
-    /// unchanged.
+    /// Give the parameters that the target of a summand does not have a fixed value, instead of leaving
+    /// them unchanged.
     #[arg(long, default_value_t = false)]
     reset: bool,
 
-    /// Write the PBES in standard recursive form that is explored to this file, as mCRL2 text.
+    /// Write the PBES that is explored, in standard recursive form and with unified parameters, to this file, as mCRL2 text.
     #[arg(long, value_name = "FILE")]
     dump_srf: Option<PathBuf>,
 }
@@ -207,7 +208,8 @@ fn parse_grouping(text: &str) -> Result<SummandGrouping, String> {
     text.parse::<SummandGrouping>().map_err(|error| error.to_string())
 }
 
-/// What the symbolic subcommands explore: the input PBES in standard recursive form, with its rewriter.
+/// What the symbolic subcommands explore: the input PBES in standard recursive form
+/// with unified parameters, with its rewriter.
 struct SymbolicInput {
     srf: SrfPbes,
     rewriter: InnerDataRewriter,
@@ -237,7 +239,7 @@ impl ExploreSymbolicArgs {
             SYMBOLIC_PBES_PREPROCESSING
         };
         let pbes = TransformedPbes::new(&pbes, &rewriter, transformations)?.to_pbes();
-        let srf = pbes_to_srf(&pbes, true)?;
+        let srf = unify_parameters(&pbes_to_srf(&pbes, true)?, self.reset)?;
 
         if let Some(output) = &self.dump_srf {
             write!(File::create(output)?, "{}", srf.to_pbes())?;
@@ -340,12 +342,11 @@ fn handle_solve_explicit(cli: &Cli, args: &SolveArgs, timing: &Timing) -> Result
 /// Explores the input PBES symbolically with the decision diagram library of `--backend`.
 fn handle_explore_symbolic(cli: &Cli, args: &ExploreSymbolicArgs, timing: &Timing) -> Result<(), MercError> {
     let input = args.prepare(cli, timing)?;
-    cli.symbolic.with_backend(ExploreSymbolic { args, input, timing })
+    cli.symbolic.with_backend(ExploreSymbolic { input, timing })
 }
 
 /// Explores a PBES symbolically, and prints the number of reachable instantiations.
 struct ExploreSymbolic<'a> {
-    args: &'a ExploreSymbolicArgs,
     input: SymbolicInput,
     timing: &'a Timing,
 }
@@ -354,8 +355,8 @@ impl WithBackend for ExploreSymbolic<'_> {
     type Output = ();
 
     fn run<L: LddBackend, B: BddBackend>(self, storage: &L, _new_bdd: &dyn Fn() -> B) -> Result<(), MercError> {
-        let ExploreSymbolic { args, input, timing } = self;
-        let explorer = SrfExplorer::new(&input.srf, &input.rewriter, args.reset)?;
+        let ExploreSymbolic { input, timing } = self;
+        let explorer = SrfExplorer::new(&input.srf, &input.rewriter)?;
         let states = explore_pbes_symbolic(storage, explorer, &input.encoding, &input.options, timing)?;
         println!(
             "Number of states: {}",
@@ -384,7 +385,7 @@ impl WithBackend for SolveSymbolic<'_> {
 
     fn run<L: LddBackend, B: BddBackend>(self, storage: &L, _new_bdd: &dyn Fn() -> B) -> Result<(), MercError> {
         let SolveSymbolic { args, input, timing } = self;
-        let explorer = SrfExplorer::new(&input.srf, &input.rewriter, args.explore.reset)?;
+        let explorer = SrfExplorer::new(&input.srf, &input.rewriter)?;
         let symbolic = explore_pbes_symbolic_game(
             storage,
             explorer,
