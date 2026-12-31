@@ -104,6 +104,7 @@ mod tests {
 
     /// A small version of [test_random_concurrent_inserts] for miri.
     #[test]
+    #[cfg_attr(all(miri, windows), ignore)] // A contended parking_lot lock uses an operation that miri does not support on Windows.
     fn test_concurrent_inserts() {
         check_concurrent_inserts(&[vec![0, 1, 0, 2], vec![2, 0, 3, 2]], 2);
     }

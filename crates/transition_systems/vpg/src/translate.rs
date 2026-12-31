@@ -452,7 +452,10 @@ impl<'a, L: LTS, E> Translation<'a, L, E> {
                         let s_psi_2 = self.queue_vertex(s, Formula::StateFrm(rhs));
 
                         self.edges.push((vertex_index, labelling(None), s_psi_1));
-                        self.edges.push((vertex_index, labelling(None), s_psi_2));
+                        if s_psi_1 != s_psi_2 {
+                            // Equal operands are the same vertex, and the game has no duplicate edges.
+                            self.edges.push((vertex_index, labelling(None), s_psi_2));
+                        }
                     }
                     StateFrmOp::Disjunction => {
                         // (s, Ψ_1 ∨ Ψ_2) →_P even, (s, Ψ_1) and (s, Ψ_2), 0
@@ -461,7 +464,10 @@ impl<'a, L: LTS, E> Translation<'a, L, E> {
                         let s_psi_2 = self.queue_vertex(s, Formula::StateFrm(rhs));
 
                         self.edges.push((vertex_index, labelling(None), s_psi_1));
-                        self.edges.push((vertex_index, labelling(None), s_psi_2));
+                        if s_psi_1 != s_psi_2 {
+                            // Equal operands are the same vertex, and the game has no duplicate edges.
+                            self.edges.push((vertex_index, labelling(None), s_psi_2));
+                        }
                     }
                     _ => {
                         unimplemented!("Cannot translate binary operator in {}", formula);
@@ -847,6 +853,33 @@ mod tests {
                 formula.to_spec()
             );
         });
+    }
+
+    /// Equal operands of a connective are the same vertex, which gives a single edge.
+    #[test]
+    #[cfg_attr(miri, ignore)] // Test is too slow under miri
+    fn test_translate_equal_operands() {
+        let lts = read_aut(b"des (0, 1, 1)\n(0, \"a\", 0)\n" as &[u8]).unwrap();
+
+        for (formula, expected) in [
+            ("<a>true && <a>true", true),
+            ("[a]false && [a]false", false),
+            ("<a>true || <a>true", true),
+            ("[a]false || [a]false", false),
+        ] {
+            let game = translate(&lts, UntypedStateFrmSpec::parse(formula).unwrap()).unwrap();
+
+            for vertex in game.iter_vertices() {
+                let mut targets: Vec<_> = game.outgoing_edges(vertex).map(|edge| edge.to()).collect();
+                let num_of_edges = targets.len();
+                targets.sort();
+                targets.dedup();
+                assert_eq!(targets.len(), num_of_edges, "{formula}: duplicate edge from {vertex}");
+            }
+
+            let (solution, _) = solve_zielonka(&game, false);
+            assert_eq!(solution[0][0], expected, "{formula}");
+        }
     }
 
     #[merc_test]
