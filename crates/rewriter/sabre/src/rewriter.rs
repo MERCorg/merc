@@ -21,12 +21,8 @@ pub trait Rewriter {
     /// replacements are spliced in without being rewritten again; substitution happens exactly
     /// once per free variable occurrence, but rewrite rules can still fire across the
     /// substitution boundary, so `rewrite_with(plus(x, 0), {x -> 5})` yields `5` rather than
-    /// `plus(5, 0)`. Variables outside the domain of `sigma` are left unchanged.
-    ///
-    /// # Panics
-    ///
-    /// Panics if `term` contains a binder or where clause, whose bound variables would need
-    /// capture-avoiding renaming.
+    /// `plus(5, 0)`. Variables outside the domain of `sigma` are left unchanged. The
+    /// variables of the images are not captured by the binders of `term`.
     fn rewrite_with<S: RewriteSubstitution>(&mut self, term: &DataExpression, sigma: &S) -> DataExpression {
         self.rewrite(&apply_substitution(term, sigma))
     }

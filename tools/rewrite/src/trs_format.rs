@@ -11,6 +11,7 @@ use merc_data::DataExpressionRef;
 use merc_data::DataVariableRef;
 use merc_data::is_data_variable;
 use merc_sabre::RewriteSpecification;
+use merc_sabre::is_first_order_rule;
 use merc_sabre::is_supported_rule;
 
 /// Finds all data symbols in the term and adds them to the symbol index.
@@ -107,7 +108,7 @@ impl fmt::Display for TrsFormatter<'_> {
         // Print the list of rules.
         writeln!(f, "(RULES ")?;
         for rule in self.spec.rewrite_rules().iter() {
-            if is_supported_rule(rule) {
+            if is_supported_rule(rule) && is_first_order_rule(rule) {
                 let mut output = format!(
                     "\t {} -> {}",
                     SimpleTermFormatter::new(&rule.lhs),
