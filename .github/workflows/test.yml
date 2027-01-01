@@ -41,7 +41,7 @@ jobs:
     # The minimal supported version, equal to `rust-version` in Cargo.toml, since the expected compiler
     # diagnostics in the tests depend on the version. The nightly build tests with the latest stable version.
     - name: Install rust
-      uses: dtolnay/rust-toolchain@1.95.0
+      uses: dtolnay/rust-toolchain@1.120.0
       
     - name: Install nextest
       uses: taiki-e/install-action@nextest
