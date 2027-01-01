@@ -91,7 +91,7 @@ env_logger = { version = "0.11", features = ["kv"] }
 equivalent = "1.0"
 hashbrown = "0.17"
 html-escape = "0.3"
-itertools = "0.15"
+itertools = "0.16"
 log = { version = "0.4", features = ["kv"] }
 num = "0.4"
 oxidd = { version = "0.13", features = ["multi-threading"] }
@@ -124,7 +124,7 @@ allocator-api2 =  "0.4"
 crossbeam-deque = "0.8"
 crossbeam-utils = "0.8"
 loom = { version = "0.7", features = ["checkpoint"] }
-mimalloc = "0.1"
+mimalloc = "3.7"
 quanta = "0.13"
 streaming-iterator = "0.1"
 thread_local = "1.1"
