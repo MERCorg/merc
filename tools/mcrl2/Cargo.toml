@@ -28,7 +28,7 @@ version = "1.0.0"
 [workspace.dependencies]
 clap = { version = "4.6", features = ["derive"] }
 env_logger = { version = "0.11", features = ["kv"] }
-itertools = "0.15"
+itertools = "0.16"
 log = { version = "0.4", features = ["kv"] }
 parking_lot = "0.13"
 petgraph = "0.8"
