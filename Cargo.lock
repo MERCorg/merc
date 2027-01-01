@@ -18,6 +18,12 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "320119579fcad9c21884f5c4861d16174d0e06250625266f50fe6898340abefa"
 
 [[package]]
+name = "adler32furious"
+version = "0.1.3"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "50728490b66730cd4c31f60e94bcc7e28cbbecd088a0896fa4356eae549dbcaf"
+
+[[package]]
 name = "ahash"
 version = "0.8.17"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -266,7 +272,7 @@ dependencies = [
  "merc_unsafety",
  "rand",
  "rustc-hash 1.1.0",
- "rustc-hash 2.1.4",
+ "rustc-hash 2.1.5",
 ]
 
 [[package]]
@@ -304,9 +310,9 @@ dependencies = [
  "proc-macro2",
  "quote",
  "regex",
- "rustc-hash 2.1.4",
+ "rustc-hash 2.1.5",
  "shlex",
- "syn 3.0.10",
+ "syn 2.0.119",
 ]
 
 [[package]]
@@ -467,7 +473,7 @@ dependencies = [
  "heck",
  "proc-macro2",
  "quote",
- "syn 3.0.10",
+ "syn 3.0.15",
 ]
 
 [[package]]
@@ -652,7 +658,7 @@ checksum = "2e2b94854e8576378ccda7c8de8a66ed8b4e8acbd2c50ec3418ea6c8aaf4b567"
 dependencies = [
  "proc-macro2",
  "quote",
- "syn 3.0.10",
+ "syn 3.0.15",
 ]
 
 [[package]]
@@ -792,12 +798,13 @@ checksum = "5905ec755cc8386d7928353e4d356d2be3e89e81e5ca01fe630a1ca4d08dc175"
 
 [[package]]
 name = "flate2"
-version = "1.1.11"
+version = "1.2.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "626d4928326b646e70f65ed36fc7cf9f206bdb68a0019ee7c6b4709da4e084c4"
+checksum = "975a0ab832310b6b56696e262b2e54af2f39ef6bdf51a5b82a2f559d5e3986c7"
 dependencies = [
  "crc32fast",
  "miniz_oxide",
+ "sirocco",
  "zlib-rs",
 ]
 
@@ -962,9 +969,9 @@ dependencies = [
 
 [[package]]
 name = "indoc"
-version = "2.0.8"
+version = "2.0.9"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "a37b2691796cffeb8a8cd305ac66e65841559f147f4e63231d0eafa4db5384d1"
+checksum = "76e7217d10630ccd0e2f599fb4093264334839c620648a103ac60b863438b05d"
 dependencies = [
  "rustversion",
 ]
@@ -989,6 +996,15 @@ name = "itertools"
 version = "0.15.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "8b4baf93f58d4425749ca49a51c50ebab072c5df6994d08fed93541c331481dc"
+dependencies = [
+ "either",
+]
+
+[[package]]
+name = "itertools"
+version = "0.16.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "de7aab33a5f321dcd218eee5771b2b5fab21fcc09c39b40b7e2adb8fd882bfe8"
 dependencies = [
  "either",
 ]
@@ -1031,7 +1047,7 @@ dependencies = [
  "jiff-core",
  "proc-macro2",
  "quote",
- "syn 3.0.10",
+ "syn 3.0.15",
 ]
 
 [[package]]
@@ -1109,11 +1125,12 @@ dependencies = [
 
 [[package]]
 name = "libmimalloc-sys"
-version = "0.1.49"
+version = "3.7.3"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "6a45a52f43e1c16f667ccfe4dd8c85b7f7c204fd5e3bf46c5b0db9a5c3c0b8e9"
+checksum = "0c332fe7553efa50a4235f786c4d1c4f84c7d22ad125e0d5eeaaaf2bea28bbd2"
 dependencies = [
  "cc",
+ "rustversion",
 ]
 
 [[package]]
@@ -1276,7 +1293,7 @@ dependencies = [
  "clap",
  "duct",
  "env_logger",
- "itertools 0.15.0",
+ "itertools 0.16.0",
  "log",
  "merc_io",
  "merc_lts",
@@ -1284,7 +1301,7 @@ dependencies = [
  "merc_tools",
  "merc_unsafety",
  "merc_utilities",
- "rustc-hash 2.1.4",
+ "rustc-hash 2.1.5",
  "which",
 ]
 
@@ -1295,7 +1312,7 @@ dependencies = [
  "clap",
  "duct",
  "env_logger",
- "itertools 0.15.0",
+ "itertools 0.16.0",
  "log",
  "merc_lts",
  "merc_symbolic",
@@ -1315,7 +1332,7 @@ dependencies = [
  "allocator-api2 0.4.0",
  "delegate",
  "equivalent",
- "itertools 0.15.0",
+ "itertools 0.16.0",
  "log",
  "merc_collections",
  "merc_io",
@@ -1326,7 +1343,7 @@ dependencies = [
  "merc_utilities",
  "parking_lot 0.13.0",
  "rand",
- "rustc-hash 2.1.4",
+ "rustc-hash 2.1.5",
  "rustversion",
  "thiserror",
  "trybuild",
@@ -1339,12 +1356,12 @@ dependencies = [
  "bitvec",
  "delegate",
  "hashbrown 0.17.2",
- "itertools 0.15.0",
+ "itertools 0.16.0",
  "log",
  "merc_io",
  "merc_utilities",
  "rand",
- "rustc-hash 2.1.4",
+ "rustc-hash 2.1.5",
 ]
 
 [[package]]
@@ -1365,7 +1382,7 @@ name = "merc_enumerate"
 version = "1.0.0"
 dependencies = [
  "ahash",
- "itertools 0.15.0",
+ "itertools 0.16.0",
  "log",
  "merc_aterm",
  "merc_data",
@@ -1403,7 +1420,7 @@ dependencies = [
  "crossbeam-utils",
  "equivalent",
  "hashbrown 0.17.2",
- "itertools 0.15.0",
+ "itertools 0.16.0",
  "log",
  "merc_aterm",
  "merc_collections",
@@ -1417,7 +1434,7 @@ dependencies = [
  "quanta",
  "rand",
  "rayon",
- "rustc-hash 2.1.4",
+ "rustc-hash 2.1.5",
  "streaming-iterator",
  "tempfile",
 ]
@@ -1468,7 +1485,7 @@ version = "3.0.0"
 dependencies = [
  "ahash",
  "delegate",
- "itertools 0.15.0",
+ "itertools 0.16.0",
  "log",
  "merc_aterm",
  "merc_data",
@@ -1504,7 +1521,7 @@ dependencies = [
  "cargo-emit",
  "clap",
  "delegate",
- "itertools 0.15.0",
+ "itertools 0.16.0",
  "log",
  "merc_aterm",
  "merc_collections",
@@ -1514,7 +1531,7 @@ dependencies = [
  "merc_utilities",
  "rand",
  "regex",
- "rustc-hash 2.1.4",
+ "rustc-hash 2.1.5",
  "streaming-iterator",
  "tempfile",
  "test-log",
@@ -1527,7 +1544,7 @@ version = "3.0.0"
 dependencies = [
  "proc-macro2",
  "quote",
- "syn 3.0.10",
+ "syn 3.0.15",
 ]
 
 [[package]]
@@ -1547,7 +1564,7 @@ dependencies = [
  "ahash",
  "delegate",
  "ena",
- "itertools 0.15.0",
+ "itertools 0.16.0",
  "log",
  "merc_aterm",
  "merc_collections",
@@ -1568,7 +1585,7 @@ dependencies = [
  "merc_vpg",
  "oxidd",
  "rand",
- "rustc-hash 2.1.4",
+ "rustc-hash 2.1.5",
  "test-case",
  "thiserror",
 ]
@@ -1591,7 +1608,7 @@ source = "git+https://github.com/MERCorg/pest_consume#3e52337cbc414ae4212eb44546
 dependencies = [
  "proc-macro2",
  "quote",
- "syn 3.0.10",
+ "syn 3.0.15",
 ]
 
 [[package]]
@@ -1641,14 +1658,14 @@ dependencies = [
  "bumpalo",
  "clap",
  "delegate",
- "itertools 0.15.0",
+ "itertools 0.16.0",
  "log",
  "merc_collections",
  "merc_io",
  "merc_lts",
  "merc_utilities",
  "rand",
- "rustc-hash 2.1.4",
+ "rustc-hash 2.1.5",
  "tempfile",
  "test-log",
 ]
@@ -1660,7 +1677,7 @@ dependencies = [
  "bitvec",
  "bumpalo",
  "clap",
- "itertools 0.15.0",
+ "itertools 0.16.0",
  "log",
  "merc_collections",
  "merc_io",
@@ -1668,7 +1685,7 @@ dependencies = [
  "merc_reduction",
  "merc_utilities",
  "rand",
- "rustc-hash 2.1.4",
+ "rustc-hash 2.1.5",
  "tempfile",
  "test-log",
 ]
@@ -1698,7 +1715,7 @@ dependencies = [
  "bitvec",
  "env_logger",
  "html-escape",
- "itertools 0.15.0",
+ "itertools 0.16.0",
  "log",
  "merc_aterm",
  "merc_data",
@@ -1708,7 +1725,7 @@ dependencies = [
  "merc_typecheck",
  "merc_utilities",
  "rand",
- "rustc-hash 2.1.4",
+ "rustc-hash 2.1.5",
  "smallvec",
  "test-case",
  "test-log",
@@ -1722,7 +1739,7 @@ dependencies = [
  "duct",
  "env_logger",
  "indoc",
- "itertools 0.15.0",
+ "itertools 0.16.0",
  "libloading 0.9.1",
  "log",
  "merc_aterm",
@@ -1764,7 +1781,7 @@ dependencies = [
  "clap",
  "delegate",
  "duct",
- "itertools 0.15.0",
+ "itertools 0.16.0",
  "log",
  "merc_aterm",
  "merc_collections",
@@ -1786,7 +1803,7 @@ dependencies = [
  "parking_lot 0.13.0",
  "rand",
  "rayon",
- "rustc-hash 2.1.4",
+ "rustc-hash 2.1.5",
  "streaming-iterator",
  "sylvan-rs",
  "which",
@@ -1798,7 +1815,7 @@ version = "4.0.0"
 dependencies = [
  "env_logger",
  "indoc",
- "itertools 0.15.0",
+ "itertools 0.16.0",
  "log",
  "merc_lts",
  "merc_pest_consume",
@@ -1835,7 +1852,7 @@ dependencies = [
  "merc_syntax",
  "merc_utilities",
  "rand",
- "rustc-hash 2.1.4",
+ "rustc-hash 2.1.5",
  "test-case",
  "thiserror",
 ]
@@ -1855,7 +1872,7 @@ dependencies = [
  "mimalloc",
  "parking_lot 0.13.0",
  "rand",
- "rustc-hash 2.1.4",
+ "rustc-hash 2.1.5",
  "thread_local",
  "tikv-jemallocator",
 ]
@@ -1879,7 +1896,7 @@ dependencies = [
  "bitvec",
  "clap",
  "delegate",
- "itertools 0.15.0",
+ "itertools 0.16.0",
  "log",
  "merc_collections",
  "merc_formula",
@@ -1895,18 +1912,19 @@ dependencies = [
  "oxidd-core",
  "rand",
  "regex",
- "rustc-hash 2.1.4",
+ "rustc-hash 2.1.5",
  "streaming-iterator",
  "thiserror",
 ]
 
 [[package]]
 name = "mimalloc"
-version = "0.1.52"
+version = "3.7.3"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "2d4139bb28d14ad1facf21d5eb8825051b326e172d216b39f6d31df53cc97862"
+checksum = "e946aba5f3f43cc5637f603fb533f7506a17908d3a0a23a9c034892fb6602217"
 dependencies = [
  "libmimalloc-sys",
+ "rustversion",
 ]
 
 [[package]]
@@ -2006,7 +2024,7 @@ checksum = "e4e98dc3b890f6c23a0f9d3d491a2823d0dea0fa656302a13dd225fa924112a8"
 dependencies = [
  "proc-macro2",
  "quote",
- "syn 3.0.10",
+ "syn 3.0.15",
 ]
 
 [[package]]
@@ -2154,7 +2172,7 @@ dependencies = [
  "proc-macro-error",
  "proc-macro2",
  "quote",
- "syn 3.0.10",
+ "syn 3.0.15",
 ]
 
 [[package]]
@@ -2360,7 +2378,7 @@ dependencies = [
  "pest_meta",
  "proc-macro2",
  "quote",
- "syn 3.0.10",
+ "syn 3.0.15",
 ]
 
 [[package]]
@@ -2450,7 +2468,7 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "2bfe0f4c752e450fc2faf62654f1c134747922825d5b04ca717b8874f41a40c0"
 dependencies = [
  "proc-macro2",
- "syn 3.0.10",
+ "syn 3.0.15",
 ]
 
 [[package]]
@@ -2478,9 +2496,9 @@ dependencies = [
 
 [[package]]
 name = "proc-macro2"
-version = "1.0.107"
+version = "1.0.113"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "985e7ec9bb745e6ce6535b544d84d6cd6f7ad8bd711c398938ae983b91a766d9"
+checksum = "00f528c9ee4b908f08eb962dc889d0131b4f10de6eecd9e83c18fbaee1bef229"
 dependencies = [
  "unicode-ident",
 ]
@@ -2672,9 +2690,9 @@ checksum = "08d43f7aa6b08d49f382cde6a7982047c3426db949b1424bc4b7ec9ae12c6ce2"
 
 [[package]]
 name = "rustc-hash"
-version = "2.1.4"
+version = "2.1.5"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "ca420ddf5554e546a707e0ecb8bd311d505ee00b40982a7064b8bdc48aa59336"
+checksum = "2af34bff64b5830c0d8e220b4e63492bc310b6abc7a97cd7dd4e28899b98ffbf"
 
 [[package]]
 name = "rustix"
@@ -2743,7 +2761,7 @@ checksum = "b0ae7ca74a3d1f19b1f0505dd53c9be96d8f4b54175516764124da7422cfb85e"
 dependencies = [
  "proc-macro2",
  "quote",
- "syn 3.0.10",
+ "syn 3.0.15",
 ]
 
 [[package]]
@@ -2870,6 +2888,16 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "3a219298ac11a56ea9a6d2120044824d6f01aeb034955e7af7bc16858527deea"
 
 [[package]]
+name = "sirocco"
+version = "0.4.3"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "fe0bb60b4d32f2b470fe03345e9595395ea33f6ae1e41d2b2d83a8d7efe03fab"
+dependencies = [
+ "adler32furious",
+ "crc32fast",
+]
+
+[[package]]
 name = "slab"
 version = "0.4.12"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -2877,9 +2905,9 @@ checksum = "0c790de23124f9ab44544d7ac05d60440adc586479ce501c1d6d7da3cd8c9cf5"
 
 [[package]]
 name = "smallvec"
-version = "1.16.6"
+version = "1.16.8"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "3244542535d5de959d90ec55d1b5ff0fd2bb7b1310223907d5f11932847f7b59"
+checksum = "b6aa7f1a21ff270100763253ce249fb77ec7838eb9cf1607f9ce5c900478484e"
 
 [[package]]
 name = "sptr"
@@ -2961,9 +2989,9 @@ dependencies = [
 
 [[package]]
 name = "syn"
-version = "3.0.10"
+version = "3.0.15"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "4ae9ccbea3a7b0b09443036490c8f34a8b1b760fd345e5c0dae0aac718faea79"
+checksum = "6748d478e5cb88a3b8c8c10c8fc0923473780cb4dd5daab8a4218d868aa75347"
 dependencies = [
  "proc-macro2",
  "quote",
@@ -2978,9 +3006,9 @@ checksum = "55937e1799185b12863d447f42597ed69d9928686b8d88a1df17376a097d8369"
 
 [[package]]
 name = "tar"
-version = "0.4.46"
+version = "0.4.47"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "3f6221d9a6003c78398e3b239969f352578258df48c8eb051caadae0015bc840"
+checksum = "371538b942cd836601a670383ddda29bd103594ebfeec5b0aa66e3de8365287c"
 dependencies = [
  "filetime",
  "libc",
@@ -3032,7 +3060,7 @@ dependencies = [
  "cfg-if",
  "proc-macro2",
  "quote",
- "syn 3.0.10",
+ "syn 3.0.15",
 ]
 
 [[package]]
@@ -3043,7 +3071,7 @@ checksum = "802d6165a14df1598b7290a8c546df402940d3cfbe82d15c0fd35de176771693"
 dependencies = [
  "proc-macro2",
  "quote",
- "syn 3.0.10",
+ "syn 3.0.15",
  "test-case-core",
 ]
 
@@ -3081,22 +3109,23 @@ dependencies = [
 
 [[package]]
 name = "thiserror"
-version = "2.0.21"
+version = "2.0.31"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "09e52cb86a36cede5cb101bf8908837b3e4c6e5e59fe7fd85c23fb56200d189e"
+checksum = "57fbff919f794f6ba95147b59dae8081ef492bc1074df2c8b37ce353e448a76c"
 dependencies = [
  "thiserror-impl",
 ]
 
 [[package]]
 name = "thiserror-impl"
-version = "2.0.21"
+version = "2.0.31"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "fe5197923287db20a58125f0bc85c062f7f2c892de97b18c356f9efb14b28524"
+checksum = "297f3dfdf5dc109245ee931890ac18b1c6f7402c64f9d30f011c9130f85afe1e"
 dependencies = [
  "proc-macro2",
  "quote",
- "syn 3.0.10",
+ "syn 3.0.15",
+ "unicode-ident",
 ]
 
 [[package]]
@@ -3228,9 +3257,9 @@ dependencies = [
 
 [[package]]
 name = "trybuild"
-version = "1.0.127"
+version = "1.0.128"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "4cffd62fb9c4de6cf29d1245b175a02a0e758731e63dec0eaaf25c5ad78fe259"
+checksum = "0bd7cc68bc02c186badf1590aeb00882eb8349d397f952517ffb4d2273d38db1"
 dependencies = [
  "glob",
  "serde",
@@ -3348,7 +3377,7 @@ dependencies = [
  "bumpalo",
  "proc-macro2",
  "quote",
- "syn 3.0.10",
+ "syn 3.0.15",
  "wasm-bindgen-shared",
 ]
 
